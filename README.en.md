@@ -50,16 +50,16 @@
 
 > **Zero Forced Flashing**: Install and control your stock MM3A speaker immediately with no firmware changes. Whenever you want 18-band hardware EQ, pop-free source switching, and precision L/R balance, upgrade wirelessly over Bluetooth—and restore stock firmware anytime.
 
-| Feature           | Stock App      | No-Flash Stock       | With v2 Firmware         |
-| :---------------- | :------------- | :------------------- | :----------------------- |
-| Platforms         | Mobile only    | Desktop, Mobile, CLI | All + live telemetry     |
-| Hardware EQ       | 9-band sliders | 8-band FR + AutoEQ   | 18-band + room cal       |
-| Source Switching  | Pops & drops   | Dual USB + BT link   | Pop-free, rock-solid     |
-| Hardware Controls | Basic only     | L/R swap, mute beeps | OS vol, balance, LED     |
-| Community & AI    | Overwrites EQ  | Safe audition + AI   | 18-band AI guidance      |
-| Safety & Privacy  | Closed source  | Open source, private | 1-click fetch & rollback |
+| Feature           | Stock App                                        | No-Flash Stock       | With v2 Firmware           |
+| :---------------- | :----------------------------------------------- | :------------------- | :------------------------- |
+| Platforms         | Mobile & [Web Hub](https://hub.moondroplab.tech) | Desktop, Mobile, CLI | All + live telemetry       |
+| Hardware EQ       | Official 8-band PEQ                              | 8-band FR + AutoEQ   | 18-band + room cal         |
+| Source Switching  | Pops & drops                                     | Dual USB + BT link   | Pop-free, rock-solid       |
+| Hardware Controls | BT vol, no balance                               | L/R swap, mute beeps | USB vol keys, balance, LED |
+| Community & AI    | Overwrites EQ                                    | Safe audition + AI   | 18-band AI guidance        |
+| Safety & Privacy  | Closed source                                    | Open source, private | 1-click fetch & rollback   |
 
-Two optional wireless firmware tracks are available: **v2-lite** focuses on pop-free soft-mute switching, direct 5-input switching, and native OS volume keys; **v2-full** unlocks full 18-band hardware EQ, 0.05 dB L/R balance, mono monitoring, and LED dimming/blackout. All 5 platforms support one-click verified fetch of the official `1.2.5` baseline, lossless stock rollback anytime, and automatic compatibility when MOONDROP releases newer official firmware.
+Two optional wireless firmware tracks are available: **v2-lite** unlocks pop-free soft-mute switching, direct 5-input switching, native USB keyboard volume keys, and persistent L/R channel swap; **v2-full** adds full 18-band hardware EQ, 0.05 dB L/R balance, mono monitoring, and LED dimming/blackout. All custom firmware tracks share PEQ anti-pop safeguards, and all 5 platforms support one-click verified fetch of the official `1.2.5` baseline; one-click rollback to stock `1.2.5` automatically cleans custom PEQ settings and restores flat Monitor mode. If your speaker stays on a solid blue light or powers off after the first upgrade from stock `1.2.5`, hold the speaker knob for 2–3 seconds to boot cleanly into the new firmware.
 
 👉 **[View the Full 8-Category Feature & Firmware Comparison Matrix (including Developer Debug track) →](https://awsl1414.github.io/mm3a-studio/compare.html)**
 
@@ -97,23 +97,23 @@ Download pre-built official packages from [**GitHub Releases (v1.0.0)**](https:/
 
 ### Platform Support & Verification Status
 
-| Platform                  | Verification Status         | Notes                                              |
-| :------------------------ | :-------------------------- | :------------------------------------------------- |
-| **macOS (Apple Silicon)** | Hardware verified           | Tested on physical MM3A via USB, BLE & v2 OTA      |
-| **Android (ARM64)**       | Hardware verified           | Tested on physical MM3A via BLE, USB-C & v2 OTA    |
-| **iOS (Sideload)**        | Simulator & CI verified     | Personal Apple ID sideload, BLE feedback welcome   |
-| **Windows (x64)**         | CI build / feedback welcome | Automated builds pass, awaiting more real hardware |
-| **Linux (x64)**           | CI build / feedback welcome | Automated builds pass, awaiting more distros       |
-| **CLI (`mm3a-cli`)**      | Verified on macOS           | Windows and Linux binaries built via CI            |
+| Platform                  | Verification Status         | Notes                                                                                                              |
+| :------------------------ | :-------------------------- | :----------------------------------------------------------------------------------------------------------------- |
+| **macOS (Apple Silicon)** | Hardware verified           | Tested on physical MM3A via USB, BLE & v2 OTA                                                                      |
+| **Android (ARM64)**       | Hardware verified           | Tested on physical MM3A via BLE, USB-C & v2 OTA                                                                    |
+| **iOS (Sideload)**        | Simulator & CI verified     | Personal Apple ID sideload; feedback welcome on [GitHub Issues](https://github.com/awsl1414/mm3a-studio/issues)    |
+| **Windows (x64)**         | CI build / feedback welcome | Automated builds pass; hardware reports welcome on [GitHub Issues](https://github.com/awsl1414/mm3a-studio/issues) |
+| **Linux (x64)**           | CI build / feedback welcome | Automated builds pass; distro reports welcome on [GitHub Issues](https://github.com/awsl1414/mm3a-studio/issues)   |
+| **CLI (`mm3a-cli`)**      | Verified on macOS           | Windows and Linux binaries built via CI                                                                            |
 
 ### Two Ways to Use It (Decide in 10 Seconds)
 
-- **Plug-and-Play on Stock Firmware (Recommended for Beginners)**: Install the app, connect over USB-C or Bluetooth, and start right away—no firmware changes needed to control your speaker, tune 8-band EQ with AutoEQ, audition MOONDROP community presets safely, and consult the read-only AI acoustic advisor.
+- **Plug-and-Play on Stock Firmware (Recommended for Beginners)**: Install the app, connect over USB-C or Bluetooth, and start right away—no firmware changes needed to control your speaker, tune 8-band EQ with AutoEQ, audition MOONDROP community presets ([hub.moondroplab.tech](https://hub.moondroplab.tech)) safely, and consult the read-only AI acoustic advisor. On stock `1.2.5`, Bluetooth supports system volume keys while USB mode locks volume control to the speaker knob (with no USB volume step readback); L/R channel swap over Bluetooth applies for the current power session only.
 - **Unlock Full Hardware Potential Wirelessly (Recommended for Enthusiasts)**: Open the built-in Firmware Upgrade Wizard on desktop, Android, or iOS, unplug the USB-C cable as guided, and upgrade safely over Bluetooth:
   - **One-Click Official Baseline Fetch & Verification (All 5 Platforms)**: No need to hunt down `.fot` files—anonymously download the official `1.2.5` baseline from MOONDROP inside the app, verify integrity and SHA-256 automatically, cache it locally, and build your target image or restore stock (zero proprietary binaries are bundled in the repo or installers; offline local `.fot` import remains available as a fallback).
-  - **`v2-lite` (Clean & Pop-Free)**: Smooth soft-mute transitions that eliminate switching pops and thumps, native desktop keyboard volume keys, and direct 5-input switching.
-  - **`v2-full` (Full Unlock)**: Includes everything in `v2-lite` plus 18-band hardware EQ (real-time preview runs in speaker memory without wearing out storage chip lifespan), 0.05 dB precision L/R balance, mono monitoring, LED dimming/blackout, and low-latency Bluetooth gaming mode.
-  - **Newer Official Firmware Awareness & Rollback**: When MOONDROP releases a newer official firmware, the app detects it automatically and avoids applying incompatible patches; speakers on newer stock firmware run in safe compatibility mode while the project watches the upstream catalog daily. One-click rollback to official `1.2.5` over Bluetooth is available anytime.
+  - **`v2-lite` (Clean & Pop-Free)**: Smooth soft-mute transitions that eliminate switching pops and thumps, native desktop USB keyboard volume keys, direct 5-input switching, persistent L/R channel swap across reboots, and shared PEQ anti-pop safeguards.
+  - **`v2-full` (Full Unlock)**: Includes everything in `v2-lite` (including shared PEQ anti-pop safeguards) plus 18-band hardware EQ (real-time preview runs in speaker memory without wearing out storage chip lifespan), 0.05 dB precision L/R balance, mono monitoring, LED dimming/blackout, and low-latency Bluetooth gaming mode.
+  - **Newer Official Firmware Awareness, Safe Rollback & Blue-LED Tip**: When MOONDROP releases a newer official firmware, the app detects it automatically and avoids applying incompatible patches; speakers on newer stock firmware run in safe compatibility mode while the project watches the upstream catalog daily. One-click rollback to official `1.2.5` over Bluetooth automatically cleans custom PEQ settings and restores flat Monitor mode. After the first upgrade from stock `1.2.5`, if the speaker remains on a solid blue light or powered off, hold the speaker knob for 2–3 seconds (no need to replug power) to boot cleanly into the new firmware.
 
 ---
 
@@ -142,7 +142,7 @@ Download pre-built official packages from [**GitHub Releases (v1.0.0)**](https:/
 ## 🛡️ Built for Peace of Mind
 
 - **Lightweight & Effortless**: Virtually zero background power draw on desktop, quick connection on launch, and fluid real-time dragging across all 18 EQ bands—with native macOS Liquid Glass, one-click Pure Monitor mode, and battery-friendly mobile apps.
-- **Multi-Layer Anti-Brick Safety & Upstream Compatibility**: All 5 platforms support one-click anonymous fetch of the official `1.2.5` baseline with SHA-256 verification and local synthesis (zero proprietary binaries bundled, offline import fallback kept). Connection checks block risky AUX or wired USB states; tweeter crossover safety limits and anti-clipping pre-gain protect drivers; every firmware release passes offline simulation checks and restores stock in one click. Newer official firmware automatically runs in safe stock compatibility mode, backed by daily upstream catalog monitoring.
+- **Multi-Layer Anti-Brick Safety & Upstream Compatibility**: All 5 platforms support one-click anonymous fetch of the official `1.2.5` baseline with SHA-256 verification and local synthesis (zero proprietary binaries bundled, offline import fallback kept). Connection checks block risky AUX or wired USB states; tweeter crossover safety limits, anti-clipping pre-gain, and shared PEQ anti-pop safeguards across all custom tracks protect drivers; every firmware release passes offline simulation checks and restores stock in one click after automatically cleaning custom PEQ settings and returning to flat Monitor mode. Newer official firmware automatically runs in safe stock compatibility mode, backed by daily upstream catalog monitoring.
 - **Read-Only AI Advisor — Suggestions Only**: Supports OpenAI, Anthropic, Gemini, and local models to explain frequency curves and diagnose muddy vocals or boomy bass; architecturally isolated from hardware writes so it only provides tuning suggestions.
 - **100% Open Source, Free & Zero Telemetry**: Credentials and API keys stay encrypted in your operating system keychain and are never sent to third parties; exiting community preset previews restores your previous tuning completely; honest hardware controls with zero fake switches. _(Independent community project, not affiliated with MOONDROP.)_
 
@@ -278,6 +278,8 @@ node scripts/verify.mjs --only firmware
 | [docs/RELEASE_SIGNING.md](./docs/RELEASE_SIGNING.md)                           | Release signing status, SLSA attestation commands & maintainer setup                  |
 | [CONTRIBUTING.md](./CONTRIBUTING.md)                                           | Contributor guide, workflow rules & verification gates                                |
 | [SECURITY.md](./SECURITY.md)                                                   | Hardware safety boundaries, OTA precautions & private vulnerability reporting         |
+| [GitHub Releases](https://github.com/awsl1414/mm3a-studio/releases)            | Release installers for all 6 platforms & provenance verification                      |
+| [GitHub Issues](https://github.com/awsl1414/mm3a-studio/issues)                | Bug reports, real-hardware compatibility feedback & feature requests                  |
 | [CHANGELOG.md](./CHANGELOG.md)                                                 | Release history & detailed engineering changelog                                      |
 
 <div align="center">
