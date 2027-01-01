@@ -61,6 +61,7 @@ zeroize.workspace = true
 [dev-dependencies]
 mm3a-fot = { workspace = true, features = ["test-utils"] }
 mm3a-transport = { workspace = true, features = ["mock"] }
+tokio = { workspace = true, features = ["test-util"] }
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 keyring.workspace = true

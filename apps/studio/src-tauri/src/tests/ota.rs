@@ -1175,7 +1175,7 @@ async fn ota_active_blocks_all_control_and_automation_writes_in_all_three_phases
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn concurrent_controller_ota_start_rejects_second_call_with_ota_in_progress_blocked() {
     use crate::dto::{OtaTargetProfile, StartBleOtaRequest};
 
