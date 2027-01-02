@@ -841,10 +841,8 @@ async fn high_05_15_17_med_14_17_channel_eviction_snapshot_prompt_and_cache_cohe
         Some(healthy_ble.clone()),
         ControllerTiming::fast_for_tests(),
     );
-    let err_hid = dual_ctrl
-        .read_device_snapshot("1.2.5-v2-full")
-        .await
-        .unwrap_err();
+    // USB-only 命令遇断连 HID 返回 Hid 通道错误且不连杀健康 BLE（双链快照容灾由 dual_link_failover.rs 专项验证）。
+    let err_hid = dual_ctrl.set_off_timer(true, 10).await.unwrap_err();
     assert_eq!(err_hid.transport_channel(), Some(TransportChannel::Hid));
     assert!(dual_ctrl.transport_status().await.1 && healthy_ble.is_connected());
 

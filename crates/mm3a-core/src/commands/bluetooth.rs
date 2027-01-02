@@ -4,11 +4,11 @@ use mm3a_protocol::{
     DangerousActionConfirm, DeviceCapabilities, FirmwareTrack, PersistenceMode, ProtocolError,
     SwitchFeature, gaia, gaia_ops, hid, switch_persistence_policy,
 };
-use mm3a_transport::TransportError;
+use mm3a_transport::{HidTransport, TransportError};
 
-use super::require_v2_full_capability;
 use super::snapshot::read_v2_snapshot_locked;
 use super::system::read_boot_config_locked;
+use super::{require_v2_full_capability, try_failover_hid_to_ble};
 use crate::error::CoreError;
 use crate::probe::ble_mandatory_read_timeout_ms;
 use crate::session::{
@@ -175,6 +175,31 @@ pub(crate) async fn clear_bt_pair_and_power_off_locked(
     Ok(())
 }
 
+async fn set_bt_game_mode_hid(
+    hid: &dyn HidTransport,
+    timing: ControllerTiming,
+    enabled: bool,
+    resolved: PersistenceMode,
+) -> Result<(bool, u16), CoreError> {
+    let frame = hid::encode_bt_game_mode_write_with_persistence(enabled, resolved)?;
+    hid_write_locked(hid, &frame).await?;
+    let req = hid::encode_bt_game_mode_read()?;
+    let rsp = hid_exchange_locked(hid, &req, timing.hid_read_timeout_ms)
+        .await?
+        .ok_or(CoreError::Transport(TransportError::Timeout {
+            timeout_ms: timing.hid_read_timeout_ms,
+        }))?;
+    let (actual, latency_ms) = hid::decode_bt_game_mode_response(&rsp)?;
+    if actual != enabled {
+        return Err(CoreError::ReadbackVerificationFailed {
+            field: "HID 0x3C BT_GAME_MODE",
+            expected: enabled.to_string(),
+            actual: actual.to_string(),
+        });
+    }
+    Ok((actual, latency_ms))
+}
+
 pub(crate) async fn set_bt_game_mode_with_persistence_locked(
     state: &mut SessionState,
     caps: &DeviceCapabilities,
@@ -189,23 +214,17 @@ pub(crate) async fn set_bt_game_mode_with_persistence_locked(
         ensure_bt_stack_alive_on_usb_locked(state, caps, timing, "bt_game_mode").await?;
     }
     if let Some(hid) = state.hid.as_deref() {
-        let frame = hid::encode_bt_game_mode_write_with_persistence(enabled, resolved)?;
-        hid_write_locked(hid, &frame).await?;
-        let req = hid::encode_bt_game_mode_read()?;
-        let rsp = hid_exchange_locked(hid, &req, timing.hid_read_timeout_ms)
-            .await?
-            .ok_or(CoreError::Transport(TransportError::Timeout {
-                timeout_ms: timing.hid_read_timeout_ms,
-            }))?;
-        let (actual, latency_ms) = hid::decode_bt_game_mode_response(&rsp)?;
-        if actual != enabled {
-            return Err(CoreError::ReadbackVerificationFailed {
-                field: "HID 0x3C BT_GAME_MODE",
-                expected: enabled.to_string(),
-                actual: actual.to_string(),
-            });
+        match set_bt_game_mode_hid(hid, timing, enabled, resolved).await {
+            Ok(res) => return Ok(res),
+            Err(err)
+                if try_failover_hid_to_ble(
+                    state,
+                    caps.supports_ble_gaia_f31,
+                    &err,
+                    "set_bt_game_mode",
+                ) => {}
+            Err(err) => return Err(err),
         }
-        return Ok((actual, latency_ms));
     }
     let ble = state
         .ble
@@ -259,7 +278,17 @@ pub(crate) async fn bt_enter_pairing_locked(
     ensure_bt_stack_alive_on_usb_locked(state, caps, timing, "bt_enter_pairing").await?;
     if let Some(hid) = state.hid.as_deref() {
         let frame = hid::encode_bt_enter_pairing()?;
-        return hid_write_locked(hid, &frame).await;
+        match hid_write_locked(hid, &frame).await {
+            Ok(()) => return Ok(()),
+            Err(err)
+                if try_failover_hid_to_ble(
+                    state,
+                    caps.supports_ble_gaia_f31,
+                    &err,
+                    "bt_enter_pairing",
+                ) => {}
+            Err(err) => return Err(err),
+        }
     }
     let ble = state
         .ble
@@ -290,7 +319,17 @@ pub(crate) async fn bt_clear_pdl_locked(
     ensure_bt_stack_alive_on_usb_locked(state, caps, timing, "bt_clear_pdl").await?;
     if let Some(hid) = state.hid.as_deref() {
         let frame = hid::encode_bt_clear_pdl()?;
-        return hid_write_locked(hid, &frame).await;
+        match hid_write_locked(hid, &frame).await {
+            Ok(()) => return Ok(()),
+            Err(err)
+                if try_failover_hid_to_ble(
+                    state,
+                    caps.supports_ble_gaia_f31,
+                    &err,
+                    "bt_clear_pdl",
+                ) => {}
+            Err(err) => return Err(err),
+        }
     }
     let ble = state
         .ble
@@ -388,6 +427,28 @@ async fn resolve_ldac_enabled_fail_closed(
     Ok(true)
 }
 
+async fn set_multipoint_labs_hid(
+    hid: &dyn HidTransport,
+    timing: ControllerTiming,
+    enabled: bool,
+    force_disable_ldac: bool,
+    resolved: PersistenceMode,
+) -> Result<(bool, bool), CoreError> {
+    let frame = hid::encode_bt_multipoint_labs_write_with_persistence(
+        enabled,
+        force_disable_ldac,
+        resolved,
+    )?;
+    hid_write_locked(hid, &frame).await?;
+    let req = hid::encode_bt_multipoint_labs_read()?;
+    let rsp = hid_exchange_locked(hid, &req, timing.hid_read_timeout_ms)
+        .await?
+        .ok_or(CoreError::Transport(TransportError::Timeout {
+            timeout_ms: timing.hid_read_timeout_ms,
+        }))?;
+    Ok(hid::decode_bt_multipoint_labs_response(&rsp)?)
+}
+
 pub(crate) async fn set_multipoint_labs_with_persistence_locked(
     state: &mut SessionState,
     caps: &DeviceCapabilities,
@@ -426,20 +487,22 @@ pub(crate) async fn set_multipoint_labs_with_persistence_locked(
     let force_disable_ldac = enabled;
     state.ble_static_cache.legacy_ldac_hires = None;
 
-    let result = if let Some(hid) = state.hid.as_deref() {
-        let frame = hid::encode_bt_multipoint_labs_write_with_persistence(
-            enabled,
-            force_disable_ldac,
-            resolved,
-        )?;
-        hid_write_locked(hid, &frame).await?;
-        let req = hid::encode_bt_multipoint_labs_read()?;
-        let rsp = hid_exchange_locked(hid, &req, timing.hid_read_timeout_ms)
-            .await?
-            .ok_or(CoreError::Transport(TransportError::Timeout {
-                timeout_ms: timing.hid_read_timeout_ms,
-            }))?;
-        hid::decode_bt_multipoint_labs_response(&rsp)?
+    let mut hid_result = None;
+    if let Some(hid) = state.hid.as_deref() {
+        match set_multipoint_labs_hid(hid, timing, enabled, force_disable_ldac, resolved).await {
+            Ok(res) => hid_result = Some(res),
+            Err(err)
+                if try_failover_hid_to_ble(
+                    state,
+                    caps.supports_ble_gaia_f31,
+                    &err,
+                    "set_multipoint_labs",
+                ) => {}
+            Err(err) => return Err(err),
+        }
+    }
+    let result = if let Some(res) = hid_result {
+        res
     } else {
         let ble = state
             .ble

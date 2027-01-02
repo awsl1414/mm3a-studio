@@ -5,14 +5,28 @@ use mm3a_protocol::{
     SwitchFeature, V2_FLAG_AUTO_SLEEP, V2_FLAG_PROMPT_TONE_MUTED, gaia, hid,
     switch_persistence_policy,
 };
-use mm3a_transport::TransportError;
+use mm3a_transport::{HidTransport, TransportError};
 
+use super::try_failover_hid_to_ble;
 use crate::error::CoreError;
 use crate::probe::ble_mandatory_read_timeout_ms;
 use crate::session::{
     ControllerTiming, SessionState, ble_gaia_exchange_locked, ble_gaia_write_exchange_locked,
     ble_gaia_write_locked, hid_exchange_locked, hid_write_locked,
 };
+
+async fn read_boot_config_hid(
+    hid: &dyn HidTransport,
+    timing: ControllerTiming,
+) -> Result<BootConfig, CoreError> {
+    let req = hid::encode_boot_config_read()?;
+    let rsp = hid_exchange_locked(hid, &req, timing.hid_read_timeout_ms)
+        .await?
+        .ok_or(CoreError::Transport(TransportError::Timeout {
+            timeout_ms: timing.hid_read_timeout_ms,
+        }))?;
+    Ok(hid::decode_boot_config_response(&rsp)?)
+}
 
 pub(crate) async fn read_boot_config_locked(
     state: &mut SessionState,
@@ -27,13 +41,17 @@ pub(crate) async fn read_boot_config_locked(
         });
     }
     if let Some(hid) = state.hid.as_deref() {
-        let req = hid::encode_boot_config_read()?;
-        let rsp = hid_exchange_locked(hid, &req, timing.hid_read_timeout_ms)
-            .await?
-            .ok_or(CoreError::Transport(TransportError::Timeout {
-                timeout_ms: timing.hid_read_timeout_ms,
-            }))?;
-        return Ok(hid::decode_boot_config_response(&rsp)?);
+        match read_boot_config_hid(hid, timing).await {
+            Ok(cfg) => return Ok(cfg),
+            Err(err)
+                if try_failover_hid_to_ble(
+                    state,
+                    caps.supports_ble_gaia_f31,
+                    &err,
+                    "read_boot_config",
+                ) => {}
+            Err(err) => return Err(err),
+        }
     }
     let ble = state.ble.as_deref().ok_or(CoreError::BleNotConnected)?;
     let timeout_ms = ble_mandatory_read_timeout_ms(timing.hid_read_timeout_ms);
@@ -66,7 +84,17 @@ pub(crate) async fn set_led_config_locked(
     state.ble_static_cache.v2_boot_config = None;
     if let Some(hid) = state.hid.as_deref() {
         let frame = hid::encode_led_ctrl_write(cfg)?;
-        return hid_write_locked(hid, &frame).await;
+        match hid_write_locked(hid, &frame).await {
+            Ok(()) => return Ok(()),
+            Err(err)
+                if try_failover_hid_to_ble(
+                    state,
+                    caps.supports_ble_gaia_f31,
+                    &err,
+                    "set_led_config",
+                ) => {}
+            Err(err) => return Err(err),
+        }
     }
     let ble = state.ble.as_deref().ok_or(CoreError::BleNotConnected)?;
     let timeout_ms = ble_mandatory_read_timeout_ms(timing.hid_read_timeout_ms);
@@ -100,7 +128,17 @@ pub(crate) async fn set_auto_sleep_with_persistence_locked(
     if let Some(hid) = state.hid.as_deref() {
         state.ble_static_cache.v2_auto_sleep = None;
         let frame = hid::encode_auto_sleep_write_with_persistence(enabled, resolved)?;
-        return hid_write_locked(hid, &frame).await;
+        match hid_write_locked(hid, &frame).await {
+            Ok(()) => return Ok(()),
+            Err(err)
+                if try_failover_hid_to_ble(
+                    state,
+                    caps.supports_ble_gaia_f31,
+                    &err,
+                    "set_auto_sleep",
+                ) => {}
+            Err(err) => return Err(err),
+        }
     }
     let cached_timeout = state.ble_static_cache.v2_auto_sleep.map(|(_, tmo)| tmo);
     let ble = state.ble.as_deref().ok_or(CoreError::BleNotConnected)?;
@@ -168,7 +206,17 @@ pub(crate) async fn set_sleep_timeout_with_persistence_locked(
     let frame = hid::encode_sleep_timeout_write_with_persistence(timeout_sec, resolved)?;
     if let Some(hid) = state.hid.as_deref() {
         state.ble_static_cache.v2_auto_sleep = None;
-        return hid_write_locked(hid, &frame).await;
+        match hid_write_locked(hid, &frame).await {
+            Ok(()) => return Ok(()),
+            Err(err)
+                if try_failover_hid_to_ble(
+                    state,
+                    caps.supports_ble_gaia_f31,
+                    &err,
+                    "set_sleep_timeout",
+                ) => {}
+            Err(err) => return Err(err),
+        }
     }
     let cached_enabled = state.ble_static_cache.v2_auto_sleep.map(|(en, _)| en);
     let ble = state.ble.as_deref().ok_or(CoreError::BleNotConnected)?;
@@ -219,6 +267,30 @@ pub(crate) async fn set_sleep_timeout_locked(
     .await
 }
 
+async fn set_boot_config_hid(
+    hid: &dyn HidTransport,
+    timing: ControllerTiming,
+    boot_default_source: Option<InputSource>,
+    flags_mask: u8,
+    flags_val: u8,
+    resolved: PersistenceMode,
+) -> Result<BootConfig, CoreError> {
+    let frame = hid::encode_boot_config_write_with_persistence(
+        boot_default_source,
+        flags_mask,
+        flags_val,
+        resolved,
+    )?;
+    hid_write_locked(hid, &frame).await?;
+    let req = hid::encode_boot_config_read()?;
+    let rsp = hid_exchange_locked(hid, &req, timing.hid_read_timeout_ms)
+        .await?
+        .ok_or(CoreError::Transport(TransportError::Timeout {
+            timeout_ms: timing.hid_read_timeout_ms,
+        }))?;
+    Ok(hid::decode_boot_config_response(&rsp)?)
+}
+
 pub(crate) async fn set_boot_config_with_persistence_locked(
     state: &mut SessionState,
     caps: &DeviceCapabilities,
@@ -242,20 +314,26 @@ pub(crate) async fn set_boot_config_with_persistence_locked(
         state.ble_static_cache.v2_auto_sleep = None;
     }
     if let Some(hid) = state.hid.as_deref() {
-        let frame = hid::encode_boot_config_write_with_persistence(
+        match set_boot_config_hid(
+            hid,
+            timing,
             boot_default_source,
             flags_mask,
             flags_val,
             resolved,
-        )?;
-        hid_write_locked(hid, &frame).await?;
-        let req = hid::encode_boot_config_read()?;
-        let rsp = hid_exchange_locked(hid, &req, timing.hid_read_timeout_ms)
-            .await?
-            .ok_or(CoreError::Transport(TransportError::Timeout {
-                timeout_ms: timing.hid_read_timeout_ms,
-            }))?;
-        return Ok(hid::decode_boot_config_response(&rsp)?);
+        )
+        .await
+        {
+            Ok(cfg) => return Ok(cfg),
+            Err(err)
+                if try_failover_hid_to_ble(
+                    state,
+                    caps.supports_ble_gaia_f31,
+                    &err,
+                    "set_boot_config",
+                ) => {}
+            Err(err) => return Err(err),
+        }
     }
     let ble = state.ble.as_deref().ok_or(CoreError::BleNotConnected)?;
     let timeout_ms = ble_mandatory_read_timeout_ms(timing.hid_read_timeout_ms);
@@ -298,6 +376,7 @@ pub(crate) async fn set_boot_config_locked(
 
 pub(crate) async fn set_prompt_tone_locked(
     state: &mut SessionState,
+    caps: &DeviceCapabilities,
     muted: bool,
     volume: u8,
 ) -> Result<(), CoreError> {
@@ -306,7 +385,17 @@ pub(crate) async fn set_prompt_tone_locked(
     if let Some(hid) = state.hid.as_deref() {
         // 勘误 E-12：原厂 HID 0x2B 极性为 muted=true 写 1、muted=false 写 0。
         let frame = hid::encode_prompt_tone_write_stock_hid(muted, volume)?;
-        return hid_write_locked(hid, &frame).await;
+        match hid_write_locked(hid, &frame).await {
+            Ok(()) => return Ok(()),
+            Err(err)
+                if try_failover_hid_to_ble(
+                    state,
+                    caps.supports_ble_gaia_f14,
+                    &err,
+                    "set_prompt_tone",
+                ) => {}
+            Err(err) => return Err(err),
+        }
     }
     let ble = state.ble.as_deref().ok_or(CoreError::BleNotConnected)?;
     // 勘误 E-12：BLE GAIA F14 极性与 HID 0x2B 相反（enabled = !muted）。
@@ -354,10 +443,21 @@ pub(crate) async fn set_prompt_tone_with_persistence_locked(
         )
         .await?;
         if let Some(hid) = state.hid.as_deref() {
-            // HID 0x2B 仅改运行态 RAM 音量，零 Flash 磨损。
+            // HID 0x2B 仅改运行态 RAM 音量，零 Flash 磨损；若 HID 在此时失效且 BLE 在线则驱逐 HID 并转入 BLE 路径。
             let frame = hid::encode_prompt_tone_write_stock_hid(muted, volume)?;
-            hid_write_locked(hid, &frame).await?;
-        } else if persistence == PersistenceMode::Persistent
+            match hid_write_locked(hid, &frame).await {
+                Ok(()) => return Ok(()),
+                Err(err)
+                    if try_failover_hid_to_ble(
+                        state,
+                        caps.supports_ble_gaia_f14,
+                        &err,
+                        "set_prompt_tone_with_persistence",
+                    ) => {}
+                Err(err) => return Err(err),
+            }
+        }
+        if persistence == PersistenceMode::Persistent
             && let Some(ble) = state.ble.as_deref()
         {
             let pdu = gaia::f14_set_prompt_tone(!muted, volume, 0)?;
@@ -414,12 +514,26 @@ pub(crate) async fn set_off_timer_locked(
     hid_write_locked(hid, &frame).await
 }
 
-pub(crate) async fn power_off_locked(state: &mut SessionState) -> Result<(), CoreError> {
+pub(crate) async fn power_off_locked(
+    state: &mut SessionState,
+    caps: &DeviceCapabilities,
+) -> Result<(), CoreError> {
     if let Some(hid) = state.hid.as_deref() {
         let frame = hid::encode_power_off_write()?;
-        hid_write_locked(hid, &frame).await?;
-        state.reset_volatile_bt_session_state();
-        return Ok(());
+        match hid_write_locked(hid, &frame).await {
+            Ok(()) => {
+                state.reset_volatile_bt_session_state();
+                return Ok(());
+            }
+            Err(err)
+                if try_failover_hid_to_ble(
+                    state,
+                    caps.supports_ble_gaia_f24,
+                    &err,
+                    "power_off",
+                ) => {}
+            Err(err) => return Err(err),
+        }
     }
     let ble = state.ble.as_deref().ok_or(CoreError::BleNotConnected)?;
     let pdu = gaia::f24_power_off();

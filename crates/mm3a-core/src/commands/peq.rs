@@ -15,6 +15,7 @@ use mm3a_transport::{HidTransport, TransportError};
 use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
 
+use super::try_failover_hid_to_ble;
 use crate::error::{CoreError, TransportChannel};
 use crate::probe::ble_mandatory_read_timeout_ms;
 use crate::session::{
@@ -146,29 +147,47 @@ pub(crate) async fn step_pre_gain_db_locked(
     Ok(next_db)
 }
 
+async fn read_all_peq_bands_hid(
+    hid: &dyn HidTransport,
+    max_bands: usize,
+    timing: ControllerTiming,
+) -> Result<Vec<PeqBand>, CoreError> {
+    let mut bands = Vec::with_capacity(max_bands);
+    for idx in 0..max_bands {
+        if idx > 0 && timing.peq_read_gap_ms > 0 {
+            tokio::time::sleep(Duration::from_millis(timing.peq_read_gap_ms)).await;
+        }
+        #[allow(clippy::cast_possible_truncation)]
+        let req = hid::encode_peq_band_read(idx as u8)?;
+        let rsp = hid_exchange_locked(hid, &req, timing.hid_read_timeout_ms)
+            .await?
+            .ok_or(CoreError::Transport(TransportError::Timeout {
+                timeout_ms: timing.hid_read_timeout_ms,
+            }))?;
+        bands.push(hid::decode_peq_band_response(&rsp)?);
+    }
+    Ok(bands)
+}
+
 /// 按设备真实 `caps.max_peq_bands`（`8` 或 `18`）读取全部硬件 `PEQ` 频段（支持 USB `HID 0x09` 与 BLE `F5 0x0A05 page=0/1`）。
 pub(crate) async fn read_all_peq_bands_locked(
-    state: &SessionState,
+    state: &mut SessionState,
     caps: &DeviceCapabilities,
     timing: ControllerTiming,
 ) -> Result<Vec<PeqBand>, CoreError> {
     let max_bands = usize::from(caps.max_peq_bands).clamp(PEQ_BAND_COUNT, PEQ_BAND_COUNT_MAX);
     if let Some(hid) = state.hid.as_deref() {
-        let mut bands = Vec::with_capacity(max_bands);
-        for idx in 0..max_bands {
-            if idx > 0 && timing.peq_read_gap_ms > 0 {
-                tokio::time::sleep(Duration::from_millis(timing.peq_read_gap_ms)).await;
-            }
-            #[allow(clippy::cast_possible_truncation)]
-            let req = hid::encode_peq_band_read(idx as u8)?;
-            let rsp = hid_exchange_locked(hid, &req, timing.hid_read_timeout_ms)
-                .await?
-                .ok_or(CoreError::Transport(TransportError::Timeout {
-                    timeout_ms: timing.hid_read_timeout_ms,
-                }))?;
-            bands.push(hid::decode_peq_band_response(&rsp)?);
+        match read_all_peq_bands_hid(hid, max_bands, timing).await {
+            Ok(bands) => return Ok(bands),
+            Err(err)
+                if try_failover_hid_to_ble(
+                    state,
+                    caps.supports_ble_gaia_f5,
+                    &err,
+                    "read_all_peq_bands",
+                ) => {}
+            Err(err) => return Err(err),
         }
-        return Ok(bands);
     }
 
     let ble = state
@@ -277,6 +296,14 @@ fn compute_final_pre_gain_db(
     }
 }
 
+enum UsbPeqWriteOutcome {
+    Done(f32),
+    /// 中途频段写入失败但 HID 仍存活并已将 `PRE_GAIN` 安全回滚至写前值，不得误驱逐存活 HID。
+    RolledBackOnLiveHid(CoreError),
+    /// HID 通道已僵死/断连（或回滚写同样失败），允许上层透明驱逐 HID 并切至健康 BLE 完成写入。
+    HidTransportFailed(CoreError),
+}
+
 async fn apply_peq_bands_usb(
     state: &mut SessionState,
     caps: &DeviceCapabilities,
@@ -284,7 +311,7 @@ async fn apply_peq_bands_usb(
     full_bands: &[PeqBand],
     final_pre_gain_db: f32,
     persist: bool,
-) -> Result<f32, CoreError> {
+) -> Result<UsbPeqWriteOutcome, CoreError> {
     let mut encoded_bands = Vec::with_capacity(full_bands.len());
     for band in full_bands {
         encoded_bands.push(hid::encode_peq_band_write(band)?);
@@ -296,37 +323,46 @@ async fn apply_peq_bands_usb(
     if caps.has_stock_pre_gain_flash_wear_bug {
         // 原厂 Stock125 收到 HID 0x23 会立即 msg 0x794 落盘 Flash，严禁写入 -128.0 dB 闪避，
         // 否则会造成 3 次 Flash 擦写并在中途拔线/超时时留下永久静音砖。
-        write_pre_gain_and_reconcile(hid, final_pre_gain_db, timing).await?;
+        if let Err(err) = write_pre_gain_and_reconcile(hid, final_pre_gain_db, timing).await {
+            return Ok(UsbPeqWriteOutcome::HidTransportFailed(err));
+        }
         for band_frame in &encoded_bands {
-            hid_write_locked(hid, band_frame).await?;
+            if let Err(err) = hid_write_locked(hid, band_frame).await {
+                return Ok(UsbPeqWriteOutcome::HidTransportFailed(err));
+            }
             if timing.peq_band_delay_ms > 0 {
                 tokio::time::sleep(Duration::from_millis(timing.peq_band_delay_ms)).await;
             }
         }
-        return Ok(final_pre_gain_db);
+        return Ok(UsbPeqWriteOutcome::Done(final_pre_gain_db));
     }
 
     // 进入闪避前读取当前 PRE_GAIN，超时立即中止而非假定 0 dB，防止异常回滚触发突然爆响。
     let prev_pre_gain_db = {
         let read_req = hid::encode_hid_read(HidCommand::PreGain, &[])?;
-        match hid_exchange_locked(hid, &read_req, timing.hid_read_timeout_ms).await? {
-            Some(buf) => {
+        match hid_exchange_locked(hid, &read_req, timing.hid_read_timeout_ms).await {
+            Ok(Some(buf)) => {
                 let q88 = hid::decode_pre_gain_response(&buf)?;
                 q88_to_db(q88).clamp(PRE_GAIN_MIN_DB, PRE_GAIN_MAX_DB)
             }
-            None => {
-                return Err(CoreError::transport_on(
-                    TransportChannel::Hid,
-                    TransportError::Timeout {
-                        timeout_ms: timing.hid_read_timeout_ms,
-                    },
+            Ok(None) => {
+                return Ok(UsbPeqWriteOutcome::HidTransportFailed(
+                    CoreError::transport_on(
+                        TransportChannel::Hid,
+                        TransportError::Timeout {
+                            timeout_ms: timing.hid_read_timeout_ms,
+                        },
+                    ),
                 ));
             }
+            Err(err) => return Ok(UsbPeqWriteOutcome::HidTransportFailed(err)),
         }
     };
 
     let duck_frame = hid::encode_pre_gain_write(PRE_GAIN_MIN_DB)?;
-    hid_write_locked(hid, &duck_frame).await?;
+    if let Err(err) = hid_write_locked(hid, &duck_frame).await {
+        return Ok(UsbPeqWriteOutcome::HidTransportFailed(err));
+    }
 
     let mut write_err: Option<CoreError> = None;
     for band_frame in &encoded_bands {
@@ -340,30 +376,45 @@ async fn apply_peq_bands_usb(
     }
 
     if let Some(err) = write_err {
-        // 中途失败：尽力恢复进入前的 PRE_GAIN，绝不将音箱留在 -128 dB 永久静音态。
-        if let Ok(restore_prev) = hid::encode_pre_gain_write(prev_pre_gain_db) {
-            let _ = hid_write_locked(hid, &restore_prev).await;
-        }
-        return Err(err);
+        // 中途失败：尽力恢复进入前的 PRE_GAIN，绝不将音箱留在 -128 dB 永久静音态；
+        // 若恢复写成功则表明 HID 仍存活，返回 RolledBackOnLiveHid 保持回滚契约。
+        let restore_ok = if let Ok(restore_prev) = hid::encode_pre_gain_write(prev_pre_gain_db) {
+            hid_write_locked(hid, &restore_prev).await.is_ok()
+        } else {
+            false
+        };
+        return Ok(if restore_ok {
+            UsbPeqWriteOutcome::RolledBackOnLiveHid(err)
+        } else {
+            UsbPeqWriteOutcome::HidTransportFailed(err)
+        });
     }
 
     if let Err(err) = write_pre_gain_and_reconcile(hid, final_pre_gain_db, timing).await {
         // 写回余量或读回对账失败时同样恢复进入前的 PRE_GAIN，绝不遗留 -128 dB 静音态。
-        if let Ok(restore_prev) = hid::encode_pre_gain_write(prev_pre_gain_db) {
-            let _ = hid_write_locked(hid, &restore_prev).await;
-        }
-        return Err(err);
+        let restore_ok = if let Ok(restore_prev) = hid::encode_pre_gain_write(prev_pre_gain_db) {
+            hid_write_locked(hid, &restore_prev).await.is_ok()
+        } else {
+            false
+        };
+        return Ok(if restore_ok {
+            UsbPeqWriteOutcome::RolledBackOnLiveHid(err)
+        } else {
+            UsbPeqWriteOutcome::HidTransportFailed(err)
+        });
     }
 
     if persist && caps.supports_explicit_flash_save {
         let save_eq = hid::encode_hid_write(HidCommand::EqSaveFlash, &[])?;
-        hid_write_locked(hid, &save_eq).await?;
+        if let Err(err) = hid_write_locked(hid, &save_eq).await {
+            return Ok(UsbPeqWriteOutcome::HidTransportFailed(err));
+        }
         if timing.flash_commit_settle_ms > 0 {
             tokio::time::sleep(Duration::from_millis(timing.flash_commit_settle_ms)).await;
         }
     }
 
-    Ok(final_pre_gain_db)
+    Ok(UsbPeqWriteOutcome::Done(final_pre_gain_db))
 }
 
 async fn apply_peq_bands_ble(
@@ -473,25 +524,49 @@ pub(crate) async fn apply_peq_bands_with_pre_gain_locked(
         compute_final_pre_gain_db(&full_bands, sample_rate_hz, override_pre_gain_db);
 
     if state.hid.is_some() {
-        return apply_peq_bands_usb(state, caps, timing, &full_bands, final_pre_gain_db, persist)
-            .await;
+        match apply_peq_bands_usb(state, caps, timing, &full_bands, final_pre_gain_db, persist)
+            .await?
+        {
+            UsbPeqWriteOutcome::Done(pg) => return Ok(pg),
+            UsbPeqWriteOutcome::HidTransportFailed(err)
+                if try_failover_hid_to_ble(
+                    state,
+                    caps.supports_ble_gaia_f5,
+                    &err,
+                    "apply_peq_bands",
+                ) => {}
+            UsbPeqWriteOutcome::RolledBackOnLiveHid(err)
+            | UsbPeqWriteOutcome::HidTransportFailed(err) => return Err(err),
+        }
     }
 
     apply_peq_bands_ble(state, caps, timing, &full_bands, final_pre_gain_db, persist).await
 }
 
 pub(crate) async fn set_eq_preset_locked(
-    state: &SessionState,
+    state: &mut SessionState,
+    caps: &DeviceCapabilities,
     timing: ControllerTiming,
     preset: EqPreset,
 ) -> Result<(), CoreError> {
     if let Some(hid) = state.hid.as_deref() {
         let frame = hid::encode_eq_active_write(preset)?;
-        hid_write_locked(hid, &frame).await?;
-        if timing.eq_preset_settle_ms > 0 {
-            tokio::time::sleep(Duration::from_millis(timing.eq_preset_settle_ms)).await;
+        match hid_write_locked(hid, &frame).await {
+            Ok(()) => {
+                if timing.eq_preset_settle_ms > 0 {
+                    tokio::time::sleep(Duration::from_millis(timing.eq_preset_settle_ms)).await;
+                }
+                return Ok(());
+            }
+            Err(err)
+                if try_failover_hid_to_ble(
+                    state,
+                    caps.supports_ble_gaia_f5,
+                    &err,
+                    "set_eq_preset",
+                ) => {}
+            Err(err) => return Err(err),
         }
-        return Ok(());
     }
     let ble = state.ble.as_deref().ok_or(CoreError::BleNotConnected)?;
     let pdu = gaia::f5_set_eq_preset(preset);

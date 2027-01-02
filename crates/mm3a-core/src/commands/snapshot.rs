@@ -7,10 +7,11 @@ use mm3a_protocol::{
     DeviceCapabilities, DeviceSnapshot, EqPreset, FirmwareTrack, HidCommand, InputSource,
     LedConfig, ProtocolError, StereoVuTelemetry, gaia, hid, q88_to_db,
 };
-use mm3a_transport::TransportError;
+use mm3a_transport::{HidTransport, TransportError};
 
+use super::try_failover_hid_to_ble;
 use crate::error::{CoreError, TransportChannel};
-use crate::probe::ble_mandatory_read_timeout_ms;
+use crate::probe::{ProbedSnapshotCache, ble_mandatory_read_timeout_ms};
 use crate::session::{
     ControllerTiming, HID_VU_V21_SUPPORTED, HID_VU_V21_UNSUPPORTED, SessionState,
     ble_gaia_exchange_locked, hid_exchange_locked,
@@ -47,41 +48,29 @@ pub(crate) async fn probe_ble_liveness_locked(
         .is_some())
 }
 
-pub(crate) async fn read_v2_snapshot_locked(
-    state: &mut SessionState,
+async fn read_v2_snapshot_hid(
+    hid: &dyn HidTransport,
     caps: &DeviceCapabilities,
     timing: ControllerTiming,
     fw_version: &str,
 ) -> Result<DeviceSnapshot, CoreError> {
-    if !caps.supports_hid_snapshot && !caps.supports_ble_gaia_f31 {
-        return Err(CoreError::UnsupportedByFirmwareTrack {
-            feature: "status_snapshot",
-            required: FirmwareTrack::V2Full,
-            current: caps.track,
-        });
-    }
-    if let Some(hid) = state.hid.as_deref() {
-        let req = hid::encode_status_snapshot_read(HID_SNAPSHOT_PAGE_STATUS)?;
-        let rsp = hid_exchange_locked(hid, &req, timing.hid_read_timeout_ms)
-            .await?
-            .ok_or(CoreError::Transport(TransportError::Timeout {
-                timeout_ms: timing.hid_read_timeout_ms,
-            }))?;
-        let mut snap = hid::decode_status_snapshot_response(&rsp, fw_version)?;
-        snap.master_volume_max = caps.master_vol_max;
-        return Ok(snap);
-    }
-    let ble = state.ble.as_deref().ok_or(CoreError::BleNotConnected)?;
-    let timeout_ms = ble_mandatory_read_timeout_ms(timing.hid_read_timeout_ms);
-    let req = gaia::f31_get_compact_snapshot();
-    let rsp = ble_gaia_exchange_locked(ble, &req, timeout_ms)
+    let req = hid::encode_status_snapshot_read(HID_SNAPSHOT_PAGE_STATUS)?;
+    let rsp = hid_exchange_locked(hid, &req, timing.hid_read_timeout_ms)
         .await?
-        .ok_or(CoreError::BleResponseTimeout {
-            operation: "GAIA F31 op 0x07 紧凑快照",
-            timeout_ms,
-        })?;
-    let mut snap = gaia::decode_f31_compact_snapshot_response(&rsp, fw_version)?;
+        .ok_or(CoreError::Transport(TransportError::Timeout {
+            timeout_ms: timing.hid_read_timeout_ms,
+        }))?;
+    let mut snap = hid::decode_status_snapshot_response(&rsp, fw_version)?;
+    snap.master_volume_max = caps.master_vol_max;
+    Ok(snap)
+}
 
+async fn enrich_ble_v2_snapshot_static_fields_locked(
+    state: &mut SessionState,
+    timeout_ms: u64,
+    snap: &mut DeviceSnapshot,
+) -> Result<(), CoreError> {
+    let ble = state.ble.as_deref().ok_or(CoreError::BleNotConnected)?;
     // 纯 BLE 动静分离（BUG-H2）：仅当缓存中的布尔状态与本次实时 op 0x07 标志位一致时才复用静态字段，
     // 防止外部/切配置导致 op 0x07 标志位变化后被旧缓存覆盖。
     if let Some((cached_enabled, timeout_sec)) = state.ble_static_cache.v2_auto_sleep
@@ -106,6 +95,7 @@ pub(crate) async fn read_v2_snapshot_locked(
         }
     }
 
+    let ble = state.ble.as_deref().ok_or(CoreError::BleNotConnected)?;
     if let Some(boot_cfg) = state.ble_static_cache.v2_boot_config.as_ref()
         && boot_cfg.prompt_tone_muted == snap.prompt_tone_muted
         && boot_cfg.usb_keepalive_enabled() == snap.usb_keepalive_enabled
@@ -127,6 +117,67 @@ pub(crate) async fn read_v2_snapshot_locked(
             _ => {}
         }
     }
+    Ok(())
+}
+
+/// 消费能力探测阶段顺带解码的一次性初始快照：
+/// - USB 来源于 `0x26 page=0`（已含完整字段），直接零往返返回；
+/// - BLE 来源于 `F31 op 0x07` 紧凑快照，跳过重复 `op 0x07` 并按动静缓存补齐 `op 0x01`/`op 0x08`。
+pub(crate) async fn consume_probed_v2_snapshot_locked(
+    state: &mut SessionState,
+    caps: &DeviceCapabilities,
+    timing: ControllerTiming,
+    fw_version: &str,
+    cached: ProbedSnapshotCache,
+) -> Result<DeviceSnapshot, CoreError> {
+    let mut snap = cached.snapshot;
+    snap.firmware_version = fw_version.to_owned();
+    snap.master_volume_max = caps.master_vol_max;
+    snap.max_peq_bands = Some(caps.max_peq_bands);
+    if cached.from_ble_compact && state.ble.is_some() {
+        let timeout_ms = ble_mandatory_read_timeout_ms(timing.hid_read_timeout_ms);
+        enrich_ble_v2_snapshot_static_fields_locked(state, timeout_ms, &mut snap).await?;
+    }
+    Ok(snap)
+}
+
+pub(crate) async fn read_v2_snapshot_locked(
+    state: &mut SessionState,
+    caps: &DeviceCapabilities,
+    timing: ControllerTiming,
+    fw_version: &str,
+) -> Result<DeviceSnapshot, CoreError> {
+    if !caps.supports_hid_snapshot && !caps.supports_ble_gaia_f31 {
+        return Err(CoreError::UnsupportedByFirmwareTrack {
+            feature: "status_snapshot",
+            required: FirmwareTrack::V2Full,
+            current: caps.track,
+        });
+    }
+    if let Some(hid) = state.hid.as_deref() {
+        match read_v2_snapshot_hid(hid, caps, timing, fw_version).await {
+            Ok(snap) => return Ok(snap),
+            Err(err)
+                if try_failover_hid_to_ble(
+                    state,
+                    caps.supports_ble_gaia_f31,
+                    &err,
+                    "read_v2_snapshot",
+                ) => {}
+            Err(err) => return Err(err),
+        }
+    }
+    let ble = state.ble.as_deref().ok_or(CoreError::BleNotConnected)?;
+    let timeout_ms = ble_mandatory_read_timeout_ms(timing.hid_read_timeout_ms);
+    let req = gaia::f31_get_compact_snapshot();
+    let rsp = ble_gaia_exchange_locked(ble, &req, timeout_ms)
+        .await?
+        .ok_or(CoreError::BleResponseTimeout {
+            operation: "GAIA F31 op 0x07 紧凑快照",
+            timeout_ms,
+        })?;
+    let mut snap = gaia::decode_f31_compact_snapshot_response(&rsp, fw_version)?;
+    enrich_ble_v2_snapshot_static_fields_locked(state, timeout_ms, &mut snap).await?;
     Ok(snap)
 }
 
@@ -386,46 +437,126 @@ pub(crate) async fn read_stock_or_lite_snapshot_locked(
     };
 
     if let Some(hid) = state.hid.as_deref() {
-        if !ble_read_lr_reverse && caps.supports_hid_lr_reverse {
-            let lr_req = hid::encode_hid_read(HidCommand::LrReverse, &[])?;
-            match hid_exchange_locked(hid, &lr_req, timing.hid_read_timeout_ms).await? {
-                Some(lr_rsp) => {
-                    if let Ok(lr) = hid::decode_lr_reverse_v2_response(&lr_rsp) {
-                        snap.lr_reverse = lr;
-                    }
+        let hid_res = populate_stock_or_lite_hid_snapshot(
+            hid,
+            caps,
+            timing,
+            has_ble,
+            ble_read_lr_reverse,
+            &mut snap,
+        )
+        .await;
+        match hid_res {
+            Ok(()) => {}
+            Err(err)
+                if try_failover_hid_to_ble(state, has_ble, &err, "read_stock_or_lite_snapshot") =>
+            {
+                if !caps.supports_ble_gaia_f23 && snap.source == InputSource::Usb {
+                    snap.source = InputSource::Bluetooth;
+                    snap.internal_mode = InputSource::Bluetooth.internal_mode();
                 }
-                None if !has_ble => {
-                    return Err(CoreError::transport_on(
-                        TransportChannel::Hid,
-                        TransportError::Timeout {
-                            timeout_ms: timing.hid_read_timeout_ms,
-                        },
-                    ));
-                }
-                None => {}
             }
+            Err(err) => return Err(err),
         }
-        // 无论 Stock125 还是 V2Lite（纯 USB 或双链），只要 USB HID 挂载就执行只读 HID 0x23 回读（零 Flash 磨损），
-        // 同步获取真实 PRE_GAIN 并触发物理身份校验与拔线断连检测。
-        let pg_req = hid::encode_hid_read(HidCommand::PreGain, &[])?;
-        let pg_rsp = hid_exchange_locked(hid, &pg_req, timing.hid_read_timeout_ms)
-            .await?
-            .ok_or_else(|| {
-                CoreError::transport_on(
-                    TransportChannel::Hid,
-                    TransportError::Timeout {
-                        timeout_ms: timing.hid_read_timeout_ms,
-                    },
-                )
-            })?;
-        snap.pre_gain_db = q88_to_db(hid::decode_pre_gain_response(&pg_rsp)?);
     }
 
     Ok(snap)
 }
 
+async fn populate_stock_or_lite_hid_snapshot(
+    hid: &dyn HidTransport,
+    caps: &DeviceCapabilities,
+    timing: ControllerTiming,
+    has_ble: bool,
+    ble_read_lr_reverse: bool,
+    snap: &mut DeviceSnapshot,
+) -> Result<(), CoreError> {
+    if !ble_read_lr_reverse && caps.supports_hid_lr_reverse {
+        let lr_req = hid::encode_hid_read(HidCommand::LrReverse, &[])?;
+        match hid_exchange_locked(hid, &lr_req, timing.hid_read_timeout_ms).await? {
+            Some(lr_rsp) => {
+                if let Ok(lr) = hid::decode_lr_reverse_v2_response(&lr_rsp) {
+                    snap.lr_reverse = lr;
+                }
+            }
+            None if !has_ble => {
+                return Err(CoreError::transport_on(
+                    TransportChannel::Hid,
+                    TransportError::Timeout {
+                        timeout_ms: timing.hid_read_timeout_ms,
+                    },
+                ));
+            }
+            None => {}
+        }
+    }
+    // 无论 Stock125 还是 V2Lite（纯 USB 或双链），只要 USB HID 挂载就执行只读 HID 0x23 回读（零 Flash 磨损），
+    // 同步获取真实 PRE_GAIN 并触发物理身份校验与拔线断连检测。
+    let pg_req = hid::encode_hid_read(HidCommand::PreGain, &[])?;
+    let pg_rsp = hid_exchange_locked(hid, &pg_req, timing.hid_read_timeout_ms)
+        .await?
+        .ok_or_else(|| {
+            CoreError::transport_on(
+                TransportChannel::Hid,
+                TransportError::Timeout {
+                    timeout_ms: timing.hid_read_timeout_ms,
+                },
+            )
+        })?;
+    snap.pre_gain_db = q88_to_db(hid::decode_pre_gain_response(&pg_rsp)?);
+    Ok(())
+}
+
+async fn read_vu_telemetry_hid(
+    hid: &dyn HidTransport,
+    hid_vu_v21_support: &std::sync::atomic::AtomicU8,
+    timing: ControllerTiming,
+) -> Result<StereoVuTelemetry, CoreError> {
+    let cached = hid_vu_v21_support.load(Ordering::Acquire);
+    let mut timed_out_unconfirmed = false;
+
+    // 优先查询 v2.1 HID 0x3B（只读遥测，严禁用活跃流 bt_codec 或 bt_link_count 污染配置态开关）。
+    // 一旦在当前会话内确认设备不支持 0x3B，后续轮询直接走 0x26 page=1，消除重复 250 ms 超时损耗。
+    if cached != HID_VU_V21_UNSUPPORTED {
+        let v21_req = hid::encode_vu_telemetry_v21_read()?;
+        match hid_exchange_locked(hid, &v21_req, timing.hid_read_timeout_ms).await? {
+            Some(v21_rsp) => match hid::decode_vu_telemetry_v21_response(&v21_rsp) {
+                Ok(vu) => {
+                    hid_vu_v21_support.store(HID_VU_V21_SUPPORTED, Ordering::Release);
+                    return Ok(vu);
+                }
+                Err(ProtocolError::HidResponseMismatch {
+                    expected_cmd,
+                    actual_cmd,
+                    ..
+                }) if expected_cmd == actual_cmd => {
+                    hid_vu_v21_support.store(HID_VU_V21_UNSUPPORTED, Ordering::Release);
+                }
+                Err(err) => return Err(CoreError::Protocol(err)),
+            },
+            None => {
+                timed_out_unconfirmed = cached != HID_VU_V21_SUPPORTED;
+            }
+        }
+    }
+
+    // 回退至 v2.0 HID 0x26 page=1 立体声 VU 遥测。
+    let req = hid::encode_status_snapshot_read(HID_SNAPSHOT_PAGE_VU)?;
+    let rsp = hid_exchange_locked(hid, &req, timing.hid_read_timeout_ms)
+        .await?
+        .ok_or(CoreError::Transport(TransportError::Timeout {
+            timeout_ms: timing.hid_read_timeout_ms,
+        }))?;
+    let vu = hid::decode_vu_telemetry_response(&rsp)?;
+    if timed_out_unconfirmed {
+        // 首次探测 0x3B 超时但 0x26 page=1 正常应答，说明设备为 v2.0 固件，缓存避免后续反复超时。
+        hid_vu_v21_support.store(HID_VU_V21_UNSUPPORTED, Ordering::Release);
+    }
+    Ok(vu)
+}
+
 pub(crate) async fn read_vu_telemetry_locked(
-    state: &SessionState,
+    state: &mut SessionState,
     caps: &DeviceCapabilities,
     timing: ControllerTiming,
 ) -> Result<StereoVuTelemetry, CoreError> {
@@ -437,53 +568,17 @@ pub(crate) async fn read_vu_telemetry_locked(
         });
     }
     if let Some(hid) = state.hid.as_deref() {
-        let cached = state.hid_vu_v21_support.load(Ordering::Acquire);
-        let mut timed_out_unconfirmed = false;
-
-        // 优先查询 v2.1 HID 0x3B（只读遥测，严禁用活跃流 bt_codec 或 bt_link_count 污染配置态开关）。
-        // 一旦在当前会话内确认设备不支持 0x3B，后续轮询直接走 0x26 page=1，消除重复 250 ms 超时损耗。
-        if cached != HID_VU_V21_UNSUPPORTED {
-            let v21_req = hid::encode_vu_telemetry_v21_read()?;
-            match hid_exchange_locked(hid, &v21_req, timing.hid_read_timeout_ms).await? {
-                Some(v21_rsp) => match hid::decode_vu_telemetry_v21_response(&v21_rsp) {
-                    Ok(vu) => {
-                        state
-                            .hid_vu_v21_support
-                            .store(HID_VU_V21_SUPPORTED, Ordering::Release);
-                        return Ok(vu);
-                    }
-                    Err(ProtocolError::HidResponseMismatch {
-                        expected_cmd,
-                        actual_cmd,
-                        ..
-                    }) if expected_cmd == actual_cmd => {
-                        state
-                            .hid_vu_v21_support
-                            .store(HID_VU_V21_UNSUPPORTED, Ordering::Release);
-                    }
-                    Err(err) => return Err(CoreError::Protocol(err)),
-                },
-                None => {
-                    timed_out_unconfirmed = cached != HID_VU_V21_SUPPORTED;
-                }
-            }
+        match read_vu_telemetry_hid(hid, &state.hid_vu_v21_support, timing).await {
+            Ok(vu) => return Ok(vu),
+            Err(err)
+                if try_failover_hid_to_ble(
+                    state,
+                    caps.supports_ble_gaia_f31,
+                    &err,
+                    "read_vu_telemetry",
+                ) => {}
+            Err(err) => return Err(err),
         }
-
-        // 回退至 v2.0 HID 0x26 page=1 立体声 VU 遥测。
-        let req = hid::encode_status_snapshot_read(HID_SNAPSHOT_PAGE_VU)?;
-        let rsp = hid_exchange_locked(hid, &req, timing.hid_read_timeout_ms)
-            .await?
-            .ok_or(CoreError::Transport(TransportError::Timeout {
-                timeout_ms: timing.hid_read_timeout_ms,
-            }))?;
-        let vu = hid::decode_vu_telemetry_response(&rsp)?;
-        if timed_out_unconfirmed {
-            // 首次探测 0x3B 超时但 0x26 page=1 正常应答，说明设备为 v2.0 固件，缓存避免后续反复超时。
-            state
-                .hid_vu_v21_support
-                .store(HID_VU_V21_UNSUPPORTED, Ordering::Release);
-        }
-        return Ok(vu);
     }
 
     let ble = state

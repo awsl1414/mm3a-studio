@@ -15,7 +15,7 @@ use mm3a_transport::{
 use serde::{Deserialize, Serialize};
 
 use crate::Mm3aController;
-use crate::error::CoreError;
+use crate::error::{CoreError, TransportChannel};
 use crate::session::{DEFAULT_OPEN_OR_WAKE_SETTLE_MS, SessionGeneration};
 
 /// 发现到的传输拓扑类别。
@@ -335,29 +335,7 @@ impl ReconnectCoordinator {
 
         let unit_key = bundle.info.unit_key;
         let generation = self.controller.reactivate();
-        let capabilities = match self.controller.probe_capabilities().await {
-            Ok(caps) => caps,
-            Err(err) => {
-                let (_, ble_live) = self.controller.transport_status().await;
-                if matches!(err, CoreError::BleResponseTimeout { .. }) && ble_live {
-                    // 仅对“BLE 仍在线且首次探测瞬态超时”保留句柄供下轮补探，并同步写入 active_unit_key，
-                    // 确保后续 Detached 事件能准确卸载，不会出现 active_unit_key=None 的句柄泄漏。
-                    *self
-                        .active_unit_key
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(unit_key);
-                } else {
-                    // 其余探针失败（断连/身份拒收/USB 超时/串包等）立即回滚卸载刚挂载的句柄。
-                    self.controller.detach_hid().await;
-                    self.controller.detach_ble().await;
-                    *self
-                        .active_unit_key
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
-                }
-                return Err(err);
-            }
-        };
+        let capabilities = self.probe_with_selective_eviction(&unit_key).await?;
 
         *self
             .active_unit_key
@@ -376,6 +354,119 @@ impl ReconnectCoordinator {
             generation,
             capabilities,
         })
+    }
+
+    /// 通道精准驱逐探测：若 `probe_capabilities()` 仍返回单通道错误，仅卸载故障通道并尝试在健康对端通道完成探测，
+    /// 严禁因 USB HID 超时或 I/O 异常连杀健康 BLE 句柄（ADR-007 身份拒绝始终 Fail-Closed）。
+    async fn probe_with_selective_eviction(
+        &self,
+        unit_key: &str,
+    ) -> Result<DeviceCapabilities, CoreError> {
+        let err = match self.controller.probe_capabilities().await {
+            Ok(caps) => return Ok(caps),
+            Err(err) => err,
+        };
+
+        let failed_channel = err.transport_channel();
+        let (hid_live, ble_live) = self.controller.transport_status().await;
+
+        if err.is_identity_rejected() {
+            match failed_channel {
+                Some(TransportChannel::Hid) => self.controller.detach_hid().await,
+                Some(TransportChannel::Ble) => self.controller.detach_ble().await,
+                None => {
+                    self.controller.detach_hid().await;
+                    self.controller.detach_ble().await;
+                }
+            }
+            let (still_hid, still_ble) = self.controller.transport_status().await;
+            if !still_hid && !still_ble {
+                self.set_active_unit_key(None);
+            }
+            return Err(err);
+        }
+
+        if matches!(err, CoreError::BleResponseTimeout { .. }) && ble_live && !hid_live {
+            // 仅对“BLE 仍在线且首次探测瞬态超时”保留句柄供下轮补探，并同步写入 active_unit_key，
+            // 确保后续 Detached 事件能准确卸载，不会出现 active_unit_key=None 的句柄泄漏。
+            self.set_active_unit_key(Some(unit_key.to_owned()));
+            return Err(err);
+        }
+
+        match failed_channel {
+            Some(TransportChannel::Hid) => {
+                self.controller.detach_hid().await;
+                let (_, ble_peer_live) = self.controller.transport_status().await;
+                if ble_peer_live {
+                    tracing::warn!(
+                        unit_key = %unit_key,
+                        error = %err,
+                        "HID 探测失败，已精准驱逐 HID 并回落至健康 BLE 重试能力探测"
+                    );
+                    return self
+                        .finalize_peer_probe_after_eviction(unit_key, false)
+                        .await;
+                }
+                self.set_active_unit_key(None);
+                Err(err)
+            }
+            Some(TransportChannel::Ble) => {
+                self.controller.detach_ble().await;
+                let (hid_peer_live, _) = self.controller.transport_status().await;
+                if hid_peer_live {
+                    tracing::warn!(
+                        unit_key = %unit_key,
+                        error = %err,
+                        "BLE 探测失败，已精准驱逐 BLE 并保留健康 USB HID 重试能力探测"
+                    );
+                    return self
+                        .finalize_peer_probe_after_eviction(unit_key, true)
+                        .await;
+                }
+                self.set_active_unit_key(None);
+                Err(err)
+            }
+            None => {
+                self.controller.detach_hid().await;
+                self.controller.detach_ble().await;
+                self.set_active_unit_key(None);
+                Err(err)
+            }
+        }
+    }
+
+    async fn finalize_peer_probe_after_eviction(
+        &self,
+        unit_key: &str,
+        peer_is_hid: bool,
+    ) -> Result<DeviceCapabilities, CoreError> {
+        match self.controller.probe_capabilities().await {
+            Ok(caps) => Ok(caps),
+            Err(peer_err) => {
+                let (_, ble_live) = self.controller.transport_status().await;
+                if !peer_is_hid
+                    && matches!(peer_err, CoreError::BleResponseTimeout { .. })
+                    && ble_live
+                {
+                    self.set_active_unit_key(Some(unit_key.to_owned()));
+                } else {
+                    if peer_is_hid {
+                        self.controller.detach_hid().await;
+                    } else {
+                        self.controller.detach_ble().await;
+                    }
+                    self.set_active_unit_key(None);
+                }
+                Err(peer_err)
+            }
+        }
+    }
+
+    fn set_active_unit_key(&self, key: Option<String>) {
+        *self
+            .active_unit_key
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = key;
     }
 }
 

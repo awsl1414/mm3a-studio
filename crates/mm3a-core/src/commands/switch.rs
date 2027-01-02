@@ -7,10 +7,13 @@ use mm3a_protocol::{
     DeviceCapabilities, FirmwareTrack, HidCommand, InputSource, PersistenceMode, ProtocolError,
     SwitchFeature, gaia, hid, switch_persistence_policy, switch_persistence_policy_for_track,
 };
-use mm3a_transport::TransportError;
+use mm3a_transport::{HidTransport, TransportError};
 use tokio::time::Instant;
 
-use super::{ble_i2c_reinit_timeout_ms, hid_i2c_reinit_timeout_ms, require_v2_full_capability};
+use super::{
+    ble_i2c_reinit_timeout_ms, hid_i2c_reinit_timeout_ms, require_v2_full_capability,
+    try_failover_hid_to_ble,
+};
 use crate::error::{CoreError, TransportChannel};
 use crate::probe::ble_mandatory_read_timeout_ms;
 use crate::session::{
@@ -133,6 +136,34 @@ where
     })
 }
 
+async fn set_lr_reverse_hid(
+    hid: &dyn HidTransport,
+    timing: ControllerTiming,
+    reversed: bool,
+    resolved: PersistenceMode,
+) -> Result<(), CoreError> {
+    let frame = hid::encode_lr_reverse_write_with_persistence(reversed, resolved)?;
+    hid_write_locked(hid, &frame)
+        .await
+        .map_err(|err| err.with_transport_channel(TransportChannel::Hid))?;
+    // HID 0x30 会触发双 ACM8625S I2C 寄存器重刷，读回必须使用专用长超时（>= 1,200 ms）。
+    let timeout_ms = hid_i2c_reinit_timeout_ms(timing);
+    let read_req = hid::encode_hid_read(HidCommand::LrReverse, &[])?;
+    let rsp = hid_exchange_locked(hid, &read_req, timeout_ms)
+        .await
+        .map_err(|err| err.with_transport_channel(TransportChannel::Hid))?
+        .ok_or(CoreError::Transport(TransportError::Timeout { timeout_ms }))?;
+    let actual = hid::decode_lr_reverse_v2_response(&rsp)?;
+    if actual != reversed {
+        return Err(CoreError::ReadbackVerificationFailed {
+            field: "HID 0x30 LR_REVERSE",
+            expected: reversed.to_string(),
+            actual: actual.to_string(),
+        });
+    }
+    Ok(())
+}
+
 pub(crate) async fn set_lr_reverse_with_persistence_locked(
     state: &mut SessionState,
     caps: &DeviceCapabilities,
@@ -156,29 +187,17 @@ pub(crate) async fn set_lr_reverse_with_persistence_locked(
     // 写入前先失效纯 BLE 静态配置缓存，避免写失败/超时后残留旧配置。
     state.ble_static_cache.v2_boot_config = None;
     state.ble_static_cache.legacy_lr_reverse = None;
+    let ble_supports_mode = caps.supports_ble_gaia_f30
+        && (caps.track == FirmwareTrack::Stock125 || resolved == PersistenceMode::Persistent);
     if caps.supports_hid_lr_reverse
         && let Some(hid) = state.hid.as_deref()
     {
-        let frame = hid::encode_lr_reverse_write_with_persistence(reversed, resolved)?;
-        hid_write_locked(hid, &frame)
-            .await
-            .map_err(|err| err.with_transport_channel(TransportChannel::Hid))?;
-        // HID 0x30 会触发双 ACM8625S I2C 寄存器重刷，读回必须使用专用长超时（>= 1,200 ms）。
-        let timeout_ms = hid_i2c_reinit_timeout_ms(timing);
-        let read_req = hid::encode_hid_read(HidCommand::LrReverse, &[])?;
-        let rsp = hid_exchange_locked(hid, &read_req, timeout_ms)
-            .await
-            .map_err(|err| err.with_transport_channel(TransportChannel::Hid))?
-            .ok_or(CoreError::Transport(TransportError::Timeout { timeout_ms }))?;
-        let actual = hid::decode_lr_reverse_v2_response(&rsp)?;
-        if actual != reversed {
-            return Err(CoreError::ReadbackVerificationFailed {
-                field: "HID 0x30 LR_REVERSE",
-                expected: reversed.to_string(),
-                actual: actual.to_string(),
-            });
+        match set_lr_reverse_hid(hid, timing, reversed, resolved).await {
+            Ok(()) => return Ok(()),
+            Err(err)
+                if try_failover_hid_to_ble(state, ble_supports_mode, &err, "set_lr_reverse") => {}
+            Err(err) => return Err(err),
         }
-        return Ok(());
     }
 
     let ble = state.ble.as_deref().ok_or(CoreError::BleNotConnected)?;
@@ -273,24 +292,12 @@ pub(crate) async fn set_input_source_locked(
                 return Ok(None);
             }
             Err(err) => {
-                let recoverable_hid_err = matches!(
-                    err,
-                    CoreError::Transport(TransportError::Io { .. } | TransportError::Disconnected)
-                );
-                let has_healthy_ble = caps.supports_ble_gaia_f23
-                    && state.ble.as_ref().is_some_and(|ble| ble.is_connected());
-                if recoverable_hid_err && has_healthy_ble {
-                    tracing::warn!(
-                        ?source,
-                        error = %err,
-                        "USB HID 切源写入失败，仅卸载失效 HID 句柄并在当次调用内透明回落至 BLE GAIA F23"
-                    );
-                    state.hid = None;
-                    state.invalidate_ble_static_cache();
-                    state
-                        .hid_vu_v21_support
-                        .store(HID_VU_V21_UNKNOWN, Ordering::Release);
-                } else {
+                if !try_failover_hid_to_ble(
+                    state,
+                    caps.supports_ble_gaia_f23,
+                    &err,
+                    "set_input_source",
+                ) {
                     return Err(err.with_transport_channel(TransportChannel::Hid));
                 }
             }
@@ -339,21 +346,38 @@ pub(crate) async fn set_input_source_locked(
     })
 }
 
+async fn read_lr_balance_hid(
+    hid: &dyn HidTransport,
+    timing: ControllerTiming,
+) -> Result<(f32, f32), CoreError> {
+    let req = hid::encode_lr_balance_read()?;
+    let rsp = hid_exchange_locked(hid, &req, timing.hid_read_timeout_ms)
+        .await
+        .map_err(|err| err.with_transport_channel(TransportChannel::Hid))?
+        .ok_or(CoreError::Transport(TransportError::Timeout {
+            timeout_ms: timing.hid_read_timeout_ms,
+        }))?;
+    Ok(hid::decode_lr_balance_response(&rsp)?)
+}
+
 pub(crate) async fn read_lr_balance_locked(
-    state: &SessionState,
+    state: &mut SessionState,
     caps: &DeviceCapabilities,
     timing: ControllerTiming,
 ) -> Result<(f32, f32), CoreError> {
     require_v2_full_capability(caps, "lr_balance")?;
     if let Some(hid) = state.hid.as_deref() {
-        let req = hid::encode_lr_balance_read()?;
-        let rsp = hid_exchange_locked(hid, &req, timing.hid_read_timeout_ms)
-            .await
-            .map_err(|err| err.with_transport_channel(TransportChannel::Hid))?
-            .ok_or(CoreError::Transport(TransportError::Timeout {
-                timeout_ms: timing.hid_read_timeout_ms,
-            }))?;
-        return Ok(hid::decode_lr_balance_response(&rsp)?);
+        match read_lr_balance_hid(hid, timing).await {
+            Ok(bal) => return Ok(bal),
+            Err(err)
+                if try_failover_hid_to_ble(
+                    state,
+                    caps.supports_ble_gaia_f31,
+                    &err,
+                    "read_lr_balance",
+                ) => {}
+            Err(err) => return Err(err),
+        }
     }
     let ble = state
         .ble
@@ -371,8 +395,29 @@ pub(crate) async fn read_lr_balance_locked(
     Ok(gaia::decode_f31_lr_balance_response(&rsp)?)
 }
 
+async fn set_lr_balance_hid(
+    hid: &dyn HidTransport,
+    timing: ControllerTiming,
+    left_db: f32,
+    right_db: f32,
+    resolved: PersistenceMode,
+) -> Result<(f32, f32), CoreError> {
+    let frame = hid::encode_lr_balance_write_with_persistence(left_db, right_db, resolved)?;
+    hid_write_locked(hid, &frame)
+        .await
+        .map_err(|err| err.with_transport_channel(TransportChannel::Hid))?;
+    // HID 0x3D sub 1 会经 I2C 重写双片 ACM8625S 衰减寄存器，使用专用长超时。
+    let timeout_ms = hid_i2c_reinit_timeout_ms(timing);
+    let req = hid::encode_lr_balance_read()?;
+    let rsp = hid_exchange_locked(hid, &req, timeout_ms)
+        .await
+        .map_err(|err| err.with_transport_channel(TransportChannel::Hid))?
+        .ok_or(CoreError::Transport(TransportError::Timeout { timeout_ms }))?;
+    Ok(hid::decode_lr_balance_response(&rsp)?)
+}
+
 pub(crate) async fn set_lr_balance_with_persistence_locked(
-    state: &SessionState,
+    state: &mut SessionState,
     caps: &DeviceCapabilities,
     timing: ControllerTiming,
     left_db: f32,
@@ -383,18 +428,17 @@ pub(crate) async fn set_lr_balance_with_persistence_locked(
     let resolved =
         switch_persistence_policy(SwitchFeature::LrBalance).resolve(Some(persistence))?;
     if let Some(hid) = state.hid.as_deref() {
-        let frame = hid::encode_lr_balance_write_with_persistence(left_db, right_db, resolved)?;
-        hid_write_locked(hid, &frame)
-            .await
-            .map_err(|err| err.with_transport_channel(TransportChannel::Hid))?;
-        // HID 0x3D sub 1 会经 I2C 重写双片 ACM8625S 衰减寄存器，使用专用长超时。
-        let timeout_ms = hid_i2c_reinit_timeout_ms(timing);
-        let req = hid::encode_lr_balance_read()?;
-        let rsp = hid_exchange_locked(hid, &req, timeout_ms)
-            .await
-            .map_err(|err| err.with_transport_channel(TransportChannel::Hid))?
-            .ok_or(CoreError::Transport(TransportError::Timeout { timeout_ms }))?;
-        return Ok(hid::decode_lr_balance_response(&rsp)?);
+        match set_lr_balance_hid(hid, timing, left_db, right_db, resolved).await {
+            Ok(bal) => return Ok(bal),
+            Err(err)
+                if try_failover_hid_to_ble(
+                    state,
+                    caps.supports_ble_gaia_f31,
+                    &err,
+                    "set_lr_balance",
+                ) => {}
+            Err(err) => return Err(err),
+        }
     }
     let ble = state
         .ble
@@ -413,34 +457,52 @@ pub(crate) async fn set_lr_balance_with_persistence_locked(
     Ok(gaia::decode_f31_lr_balance_response(&rsp)?)
 }
 
+async fn set_mono_downmix_hid(
+    hid: &dyn HidTransport,
+    timing: ControllerTiming,
+    enabled: bool,
+) -> Result<bool, CoreError> {
+    let frame = hid::encode_mono_downmix_write(enabled)?;
+    hid_write_locked(hid, &frame)
+        .await
+        .map_err(|err| err.with_transport_channel(TransportChannel::Hid))?;
+    // HID 0x3D sub 2 会触发双 ACM8625S I2C 重初始化，读回必须使用专用长超时（>= 1,200 ms）。
+    let timeout_ms = hid_i2c_reinit_timeout_ms(timing);
+    let req = hid::encode_mono_downmix_read()?;
+    let rsp = hid_exchange_locked(hid, &req, timeout_ms)
+        .await
+        .map_err(|err| err.with_transport_channel(TransportChannel::Hid))?
+        .ok_or(CoreError::Transport(TransportError::Timeout { timeout_ms }))?;
+    let actual = hid::decode_mono_downmix_response(&rsp)?;
+    if actual != enabled {
+        return Err(CoreError::ReadbackVerificationFailed {
+            field: "HID 0x3D MONO_DOWNMIX",
+            expected: enabled.to_string(),
+            actual: actual.to_string(),
+        });
+    }
+    Ok(actual)
+}
+
 pub(crate) async fn set_mono_downmix_locked(
-    state: &SessionState,
+    state: &mut SessionState,
     caps: &DeviceCapabilities,
     timing: ControllerTiming,
     enabled: bool,
 ) -> Result<bool, CoreError> {
     require_v2_full_capability(caps, "mono_downmix")?;
     if let Some(hid) = state.hid.as_deref() {
-        let frame = hid::encode_mono_downmix_write(enabled)?;
-        hid_write_locked(hid, &frame)
-            .await
-            .map_err(|err| err.with_transport_channel(TransportChannel::Hid))?;
-        // HID 0x3D sub 2 会触发双 ACM8625S I2C 重初始化，读回必须使用专用长超时（>= 1,200 ms）。
-        let timeout_ms = hid_i2c_reinit_timeout_ms(timing);
-        let req = hid::encode_mono_downmix_read()?;
-        let rsp = hid_exchange_locked(hid, &req, timeout_ms)
-            .await
-            .map_err(|err| err.with_transport_channel(TransportChannel::Hid))?
-            .ok_or(CoreError::Transport(TransportError::Timeout { timeout_ms }))?;
-        let actual = hid::decode_mono_downmix_response(&rsp)?;
-        if actual != enabled {
-            return Err(CoreError::ReadbackVerificationFailed {
-                field: "HID 0x3D MONO_DOWNMIX",
-                expected: enabled.to_string(),
-                actual: actual.to_string(),
-            });
+        match set_mono_downmix_hid(hid, timing, enabled).await {
+            Ok(actual) => return Ok(actual),
+            Err(err)
+                if try_failover_hid_to_ble(
+                    state,
+                    caps.supports_ble_gaia_f31,
+                    &err,
+                    "set_mono_downmix",
+                ) => {}
+            Err(err) => return Err(err),
         }
-        return Ok(actual);
     }
     let ble = state
         .ble

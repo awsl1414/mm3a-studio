@@ -288,13 +288,28 @@ pub(crate) struct SessionState {
     pub ldac_enabled: Option<bool>,
     /// 纯 BLE 连接代际内的静态/低频配置缓存。
     pub ble_static_cache: BleStaticConfigCache,
+    /// 最近一次能力探测顺带解析的一次性初始快照缓存（消费或任意写命令立即清空）。
+    pub probed_snapshot: Option<crate::probe::ProbedSnapshotCache>,
     /// 本次 USB HID 会话内对 `v2.1 HID 0x3B` 的探测缓存（`UNKNOWN`/`SUPPORTED`/`UNSUPPORTED`）。
     pub hid_vu_v21_support: AtomicU8,
 }
 
 impl SessionState {
+    pub fn invalidate_probed_snapshot(&mut self) {
+        self.probed_snapshot = None;
+    }
+
     pub fn invalidate_ble_static_cache(&mut self) {
         self.ble_static_cache.clear();
+        self.probed_snapshot = None;
+    }
+
+    /// 驱逐异常 USB HID 句柄并重置 HID 侧瞬态缓存，严禁触碰健康 BLE 句柄。
+    pub fn evict_hid(&mut self) {
+        self.hid = None;
+        self.invalidate_ble_static_cache();
+        self.hid_vu_v21_support
+            .store(HID_VU_V21_UNKNOWN, Ordering::Release);
     }
 
     /// 传输热插拔、断连、OTA 或重启边界统一清空易失蓝牙会话状态与纯 BLE 静态配置缓存。
@@ -337,6 +352,7 @@ impl SessionManager {
                     generation: initial_gen,
                     ..BleStaticConfigCache::default()
                 },
+                probed_snapshot: None,
                 hid_vu_v21_support: AtomicU8::new(HID_VU_V21_UNKNOWN),
             }),
             fence,

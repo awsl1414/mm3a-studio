@@ -324,12 +324,12 @@ async fn high_06_capabilities_toctou_cannot_bypass_stock125_flash_wear_guard() {
         FirmwareTrack::V2Full
     );
 
-    // 1. 先让一个快照读持住 session.state 异步锁。
+    // 1. 先让一个实机快照读（read_v2_snapshot 始终直查硬件）持住 session.state 异步锁。
     v2_hid
         .should_block
         .store(true, std::sync::atomic::Ordering::Release);
     let c_hold = Arc::clone(&ctrl);
-    let holder = tokio::spawn(async move { c_hold.read_device_snapshot("1.2.5-v2-full").await });
+    let holder = tokio::spawn(async move { c_hold.read_v2_snapshot("1.2.5-v2-full").await });
     entered.notified().await;
 
     // 2. 在锁仍被占用时先排队 attach_hid(Stock125)，再排队 InteractiveVolume 写 PRE_GAIN。

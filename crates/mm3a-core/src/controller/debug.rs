@@ -24,8 +24,9 @@ impl Mm3aController {
     /// 显式武装或解除 `v2-debug` `HID 0x3E sub 0` 调试代理。
     pub async fn debug_agent_arm(&self, armed: bool) -> Result<DebugAgentStatus, CoreError> {
         self.session.verify_current_live()?;
-        let st = self.session.state.lock().await;
+        let mut st = self.session.state.lock().await;
         self.session.verify_current_live()?;
+        st.invalidate_probed_snapshot();
         let caps = self.capabilities();
         commands::debug_agent_arm_locked(&st, &caps, self.timing, armed).await
     }
@@ -66,8 +67,9 @@ impl Mm3aController {
         req: &AcmI2cWriteRequest,
     ) -> Result<AcmI2cWriteResult, CoreError> {
         self.session.verify_current_live()?;
-        let st = self.session.state.lock().await;
+        let mut st = self.session.state.lock().await;
         self.session.verify_current_live()?;
+        st.invalidate_probed_snapshot();
         let caps = self.capabilities();
         commands::debug_acm_i2c_write_locked(&st, &caps, self.timing, req).await
     }
@@ -92,6 +94,7 @@ impl Mm3aController {
         self.session.verify_current_live()?;
         let mut st = self.lock_session_state().await;
         self.session.verify_current_live()?;
+        st.invalidate_probed_snapshot();
         let caps = self.capabilities();
         commands::execute_debug_hid_locked(&mut st, &caps, self.timing, cmd).await
     }

@@ -9,7 +9,7 @@ mod system;
 mod volume;
 
 use mm3a_protocol::{DeviceCapabilities, FirmwareTrack};
-use mm3a_transport::HidTransport;
+use mm3a_transport::{HidTransport, TransportError};
 
 use crate::error::CoreError;
 use crate::probe::ble_mandatory_read_timeout_ms;
@@ -34,8 +34,8 @@ pub(crate) use peq::{
     step_pre_gain_db_locked,
 };
 pub(crate) use snapshot::{
-    probe_ble_liveness_locked, read_stock_or_lite_snapshot_locked, read_v2_snapshot_locked,
-    read_vu_telemetry_locked,
+    consume_probed_v2_snapshot_locked, probe_ble_liveness_locked,
+    read_stock_or_lite_snapshot_locked, read_v2_snapshot_locked, read_vu_telemetry_locked,
 };
 pub(crate) use switch::{
     read_lr_balance_locked, set_input_source_locked, set_lr_balance_with_persistence_locked,
@@ -74,6 +74,44 @@ pub(super) fn require_v2_full_capability(
         });
     }
     Ok(())
+}
+
+/// 判断是否为可安全触发 USB HID → BLE 透明容灾的传输层故障。
+///
+/// 明确排除身份校验拒绝（ADR-007 Fail-Closed）、WebHID 串包冲突、固件协议/业务错误与 I2C 硬件 NACK，
+/// 仅在底层 USB HID 管道发生 `Io` / `Timeout` / `Disconnected` 时允许驱逐 HID 并透明回落至健康 BLE。
+pub(crate) fn is_recoverable_hid_transport_error(err: &CoreError) -> bool {
+    matches!(
+        err,
+        CoreError::Transport(
+            TransportError::Io { .. }
+                | TransportError::Timeout { .. }
+                | TransportError::Disconnected
+        )
+    )
+}
+
+/// 当双链路中 USB HID 发生可恢复传输故障且对端 BLE 仍在线并具备对应能力时，
+/// 仅驱逐故障 HID 句柄、记录告警日志并返回 `true` 指示调用方立即在 BLE 上重试。
+pub(crate) fn try_failover_hid_to_ble(
+    state: &mut SessionState,
+    ble_supported: bool,
+    err: &CoreError,
+    operation: &'static str,
+) -> bool {
+    if !ble_supported || !is_recoverable_hid_transport_error(err) {
+        return false;
+    }
+    if !state.ble.as_ref().is_some_and(|ble| ble.is_connected()) {
+        return false;
+    }
+    tracing::warn!(
+        operation,
+        error = %err,
+        "USB HID 传输异常，仅驱逐失效 HID 句柄并在本次调用内透明回落至健康 BLE"
+    );
+    state.evict_hid();
+    true
 }
 
 pub(super) fn require_hid_for_debug<'a>(

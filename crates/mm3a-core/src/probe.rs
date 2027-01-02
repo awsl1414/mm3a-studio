@@ -6,8 +6,11 @@ use mm3a_protocol::constants::{
     HID_CAP_PEQ_18BAND, HID_SNAPSHOT_PAGE_STATUS, HID_SNAPSHOT_PAGE_VU, PEQ_BAND_COUNT,
     PEQ_BAND_COUNT_MAX,
 };
-use mm3a_protocol::{DeviceCapabilities, FirmwareTrack, HidCommand, ProtocolError, gaia, hid};
+use mm3a_protocol::{
+    DeviceCapabilities, DeviceSnapshot, FirmwareTrack, HidCommand, ProtocolError, gaia, hid,
+};
 use mm3a_transport::{BleTransport, HidTransport, TransportError};
+use tokio::time::Instant;
 
 use crate::error::{CoreError, TransportChannel};
 use crate::session::{
@@ -23,12 +26,36 @@ const BLE_MANDATORY_GAIA_READ_TIMEOUT_MS: u64 = 1_000;
 /// `probe_via_ble` 中 `F31 op 0x07` 首次超时抖动时的短退避复探等待时长（ms）。
 const BLE_F31_PROBE_RETRY_BACKOFF_MS: u64 = 250;
 
-/// 能力探测结构化结果（同时保留探测过程中实测读取到的设备型号与固件版本）。
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// 能力探测阶段顺带获取的初始快照一次性缓存有效期（ms）。
+pub(crate) const PROBED_SNAPSHOT_FRESHNESS_MS: u64 = 1_500;
+
+/// 能力探测阶段顺带解码的一次性快照缓存（USB 场景同步附带 `0x26 page=1` 初始 VU 遥测），
+/// 避免启动紧接探测后的重复硬件往返。
+#[derive(Debug, Clone)]
+pub(crate) struct ProbedSnapshotCache {
+    pub generation: u64,
+    pub snapshot: DeviceSnapshot,
+    pub probed_at: Instant,
+    /// `true` 表示来源于 BLE `F31 op 0x07` 紧凑快照，消费时仍需补齐 `op 0x01`/`op 0x08` 静态配置。
+    pub from_ble_compact: bool,
+}
+
+impl ProbedSnapshotCache {
+    pub fn is_fresh(&self, generation: u64, expected_track: FirmwareTrack) -> bool {
+        self.generation == generation
+            && self.snapshot.track == expected_track
+            && self.probed_at.elapsed() <= Duration::from_millis(PROBED_SNAPSHOT_FRESHNESS_MS)
+    }
+}
+
+/// 能力探测结构化结果（同时保留探测过程中实测读取到的设备型号、固件版本与初始快照）。
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ProbeOutcome {
     pub capabilities: DeviceCapabilities,
     pub model_name: Option<String>,
     pub firmware_version: Option<String>,
+    pub initial_snapshot: Option<DeviceSnapshot>,
+    pub initial_snapshot_from_ble_compact: bool,
 }
 
 /// 计算 BLE 必回包只读查询超时：生产时序（`>= 250 ms`）下至少保证 `1,000 ms`，单测快时序原样保留。
@@ -81,8 +108,9 @@ pub(crate) async fn probe_via_usb(
     if let Some(snap_buf) = hid_exchange_locked(hid, &snap_req, timing.hid_read_timeout_ms).await? {
         any_hid_response = true;
         match hid::decode_status_snapshot_response(&snap_buf, &fw_version) {
-            Ok(snapshot) => {
+            Ok(mut snapshot) => {
                 let mut capabilities = DeviceCapabilities::for_track(snapshot.track);
+                let mut initial_vu = None;
                 if matches!(
                     snapshot.track,
                     FirmwareTrack::V2Full | FirmwareTrack::V2Debug
@@ -104,7 +132,9 @@ pub(crate) async fn probe_via_usb(
                                 let max_expected = PEQ_BAND_COUNT_MAX as u8;
                                 let has_18band = vu.max_peq_bands == Some(max_expected)
                                     && (vu.ext_cap_bits.unwrap_or(0) & HID_CAP_PEQ_18BAND) != 0;
-                                (has_18band, vu.reported_master_vol_max())
+                                let max_vol = vu.reported_master_vol_max();
+                                initial_vu = Some(vu);
+                                (has_18band, max_vol)
                             }
                             Err(ProtocolError::HidResponseMismatch {
                                 expected_cmd,
@@ -137,10 +167,15 @@ pub(crate) async fn probe_via_usb(
                         }
                     }
                 }
+                snapshot.master_volume_max = capabilities.master_vol_max;
+                snapshot.max_peq_bands = Some(capabilities.max_peq_bands);
+                snapshot.vu = initial_vu;
                 return Ok(ProbeOutcome {
                     capabilities,
                     model_name,
                     firmware_version: probed_fw,
+                    initial_snapshot: Some(snapshot),
+                    initial_snapshot_from_ble_compact: false,
                 });
             }
             Err(ProtocolError::HidResponseMismatch {
@@ -180,6 +215,8 @@ pub(crate) async fn probe_via_usb(
                     capabilities,
                     model_name,
                     firmware_version: probed_fw,
+                    initial_snapshot: None,
+                    initial_snapshot_from_ble_compact: false,
                 });
             }
             Err(ProtocolError::HidResponseMismatch {
@@ -205,6 +242,8 @@ pub(crate) async fn probe_via_usb(
                     capabilities: DeviceCapabilities::for_track(FirmwareTrack::V2Lite),
                     model_name,
                     firmware_version: probed_fw,
+                    initial_snapshot: None,
+                    initial_snapshot_from_ble_compact: false,
                 });
             }
             Err(ProtocolError::HidResponseMismatch {
@@ -231,6 +270,8 @@ pub(crate) async fn probe_via_usb(
         capabilities: DeviceCapabilities::for_track(FirmwareTrack::Stock125),
         model_name,
         firmware_version: probed_fw,
+        initial_snapshot: None,
+        initial_snapshot_from_ble_compact: false,
     })
 }
 
@@ -311,6 +352,8 @@ async fn try_probe_f31_compact_snapshot(
             capabilities,
             model_name: model_name.map(str::to_owned),
             firmware_version: probed_fw.map(str::to_owned),
+            initial_snapshot: Some(snapshot),
+            initial_snapshot_from_ble_compact: true,
         }));
     }
     Ok(None)
@@ -430,6 +473,8 @@ pub(crate) async fn probe_via_ble(
             capabilities,
             model_name,
             firmware_version: probed_fw,
+            initial_snapshot: None,
+            initial_snapshot_from_ble_compact: false,
         });
     }
 
@@ -442,6 +487,8 @@ pub(crate) async fn probe_via_ble(
                     capabilities: DeviceCapabilities::for_track(FirmwareTrack::V2Lite),
                     model_name,
                     firmware_version: probed_fw,
+                    initial_snapshot: None,
+                    initial_snapshot_from_ble_compact: false,
                 });
             }
             Err(_) => {}
@@ -461,6 +508,8 @@ pub(crate) async fn probe_via_ble(
         capabilities: DeviceCapabilities::for_track(FirmwareTrack::Stock125),
         model_name,
         firmware_version: probed_fw,
+        initial_snapshot: None,
+        initial_snapshot_from_ble_compact: false,
     })
 }
 

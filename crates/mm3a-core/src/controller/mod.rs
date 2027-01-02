@@ -44,6 +44,8 @@ pub struct Mm3aController {
     pub(super) ble_attached: AtomicBool,
     /// 热插拔挂载或传输拓扑变更后置位，提示守护进程尽快复探真实固件轨道。
     pub(super) capabilities_stale: AtomicBool,
+    /// 已有经探测确认的健康 BLE 会话时二次挂载 HID 后置位，指示按需非破坏性验证 HID 而不降级能力矩阵。
+    pub(super) hid_probe_pending: AtomicBool,
     /// 本控制器实例最近一次成功执行输入源切换的 Unix 毫秒时间戳（用于实例级切源静默保护窗，零跨测试污染）。
     pub(super) last_input_switch_ms: AtomicU64,
     /// 纯 BLE 连续切源冷却追踪器（锁外读取剩余等待时长，绝不持有 `session.state` 睡眠）。
@@ -65,6 +67,10 @@ impl std::fmt::Debug for Mm3aController {
             .field("hid_attached", &self.hid_attached.load(Ordering::Acquire))
             .field("ble_attached", &self.ble_attached.load(Ordering::Acquire))
             .field("capabilities_stale", &self.needs_capability_probe())
+            .field(
+                "hid_probe_pending",
+                &self.hid_probe_pending.load(Ordering::Acquire),
+            )
             .field(
                 "last_input_switch_ms",
                 &self.last_input_switch_ms.load(Ordering::Acquire),
@@ -95,6 +101,7 @@ impl Mm3aController {
             hid_attached: AtomicBool::new(hid_attached),
             ble_attached: AtomicBool::new(ble_attached),
             capabilities_stale: AtomicBool::new(true),
+            hid_probe_pending: AtomicBool::new(false),
             last_input_switch_ms: AtomicU64::new(0),
             ble_switch_cooldown: Mutex::new(BleInputSwitchCooldown::default()),
         }
@@ -113,6 +120,7 @@ impl Mm3aController {
     /// 并标记能力轨道失效，确保唤醒重连后重新实测硬件而不是读取休眠前缓存。
     pub fn invalidate_for_sleep(&self) -> u64 {
         self.capabilities_stale.store(true, Ordering::Release);
+        self.hid_probe_pending.store(false, Ordering::Release);
         self.session.fence.invalidate_for_sleep()
     }
 
@@ -251,6 +259,7 @@ impl Mm3aController {
         self.clear_probed_meta();
         self.clear_ble_switch_cooldown();
         self.capabilities_stale.store(true, Ordering::Release);
+        self.hid_probe_pending.store(false, Ordering::Release);
     }
 
     pub(super) fn sync_transport_mirrors_locked(&self, st: &session::SessionState) {
@@ -286,7 +295,11 @@ impl Mm3aController {
         )
     }
 
-    /// 运行时热插拔替换 USB HID 传输句柄，并重置能力矩阵为保守 `Stock125`。
+    /// 运行时热插拔替换 USB HID 传输句柄。
+    ///
+    /// - 当已有经实机探测确认的健康 BLE 会话（`!needs_capability_probe()`）时，保留既有能力矩阵与元数据
+    ///   （杜绝二次挂载异常 HID 引发 `V2Full -> Stock125` 降级闪烁），仅标记 `hid_probe_pending` 待按需核验；
+    /// - 否则将能力矩阵重置为保守 `Stock125` 等待实机探测。
     pub async fn attach_hid(&self, hid: Arc<dyn HidTransport>) {
         let mut st = self.session.state.lock().await;
         st.hid = Some(hid);
@@ -294,7 +307,13 @@ impl Mm3aController {
         st.hid_vu_v21_support
             .store(session::HID_VU_V21_UNKNOWN, Ordering::Release);
         self.sync_transport_mirrors_locked(&st);
-        self.reset_capabilities_conservative();
+        let has_verified_ble =
+            st.ble.as_ref().is_some_and(|ble| ble.is_connected()) && !self.needs_capability_probe();
+        if has_verified_ble {
+            self.hid_probe_pending.store(true, Ordering::Release);
+        } else {
+            self.reset_capabilities_conservative();
+        }
     }
 
     pub async fn detach_hid(&self) {
@@ -303,6 +322,7 @@ impl Mm3aController {
         st.reset_volatile_bt_session_state();
         st.hid_vu_v21_support
             .store(session::HID_VU_V21_UNKNOWN, Ordering::Release);
+        self.hid_probe_pending.store(false, Ordering::Release);
         self.sync_transport_mirrors_locked(&st);
         if st.ble.is_none() {
             self.reset_capabilities_conservative();
@@ -408,7 +428,7 @@ impl Mm3aController {
         }
     }
 
-    /// 统一收尾可走 BLE 通道的控制/查询操作：在持锁期内驱逐失效 BLE 句柄并在锁外调用幂等 `disconnect()`。
+    /// 统一收尾可走 BLE 通道的控制/查询操作：在持锁期内同步无锁镜像并驱逐失效 BLE 句柄，锁外调用幂等 `disconnect()`。
     pub(super) async fn finish_ble_op<T>(
         &self,
         mut st: tokio::sync::MutexGuard<'_, session::SessionState>,
@@ -418,6 +438,10 @@ impl Mm3aController {
             Err(err) => self.evict_ble_if_disconnected(&mut st, err),
             Ok(_) => None,
         };
+        if st.hid.is_none() {
+            self.hid_probe_pending.store(false, Ordering::Release);
+        }
+        self.sync_transport_mirrors_locked(&st);
         drop(st);
         if let Some(ble) = evicted {
             let _ = ble.disconnect().await;
@@ -464,20 +488,54 @@ impl Mm3aController {
     async fn probe_capabilities_locked(
         &self,
         st: &mut session::SessionState,
+        preserve_verified_ble_on_hid_fail: bool,
     ) -> Result<DeviceCapabilities, CoreError> {
-        st.ble_static_cache
-            .ensure_generation(self.session.current_bound_generation());
+        let current_gen = self.session.current_bound_generation();
+        st.ble_static_cache.ensure_generation(current_gen);
         st.invalidate_ble_static_cache();
+
         let outcome = if let Some(hid) = st.hid.as_deref() {
             st.hid_vu_v21_support
                 .store(session::HID_VU_V21_UNKNOWN, Ordering::Release);
-            probe::probe_via_usb(hid, self.timing).await?
+            match probe::probe_via_usb(hid, self.timing).await {
+                Ok(outcome) => outcome,
+                Err(hid_err)
+                    if commands::is_recoverable_hid_transport_error(&hid_err)
+                        && st.ble.as_ref().is_some_and(|ble| ble.is_connected()) =>
+                {
+                    tracing::warn!(
+                        error = %hid_err,
+                        "USB HID 能力探测失败，仅驱逐异常 HID 句柄并保持健康 BLE 在线"
+                    );
+                    st.evict_hid();
+                    self.hid_probe_pending.store(false, Ordering::Release);
+                    self.sync_transport_mirrors_locked(st);
+                    if preserve_verified_ble_on_hid_fail && !self.needs_capability_probe() {
+                        return Ok(self.capabilities());
+                    }
+                    let ble = st.ble.as_deref().ok_or(CoreError::BleNotConnected)?;
+                    probe::probe_via_ble(ble, self.timing).await?
+                }
+                Err(err) => return Err(err),
+            }
         } else if let Some(ble) = st.ble.as_deref() {
+            if preserve_verified_ble_on_hid_fail && !self.needs_capability_probe() {
+                self.hid_probe_pending.store(false, Ordering::Release);
+                return Ok(self.capabilities());
+            }
             probe::probe_via_ble(ble, self.timing).await?
         } else {
             return Err(CoreError::NoTransportConnected);
         };
 
+        st.probed_snapshot = outcome
+            .initial_snapshot
+            .map(|snapshot| probe::ProbedSnapshotCache {
+                generation: current_gen,
+                snapshot,
+                probed_at: Instant::now(),
+                from_ble_compact: outcome.initial_snapshot_from_ble_compact,
+            });
         *self
             .capabilities
             .lock()
@@ -490,6 +548,7 @@ impl Mm3aController {
             firmware_version: outcome.firmware_version,
         };
         self.capabilities_stale.store(false, Ordering::Release);
+        self.hid_probe_pending.store(false, Ordering::Release);
         tracing::debug!(
             track = ?outcome.capabilities.track,
             max_peq_bands = outcome.capabilities.max_peq_bands,
@@ -504,23 +563,27 @@ impl Mm3aController {
         self.session.verify_current_live()?;
         let mut st = self.session.state.lock().await;
         self.session.verify_current_live()?;
-        let res = self.probe_capabilities_locked(&mut st).await;
+        let res = self.probe_capabilities_locked(&mut st, false).await;
         self.finish_ble_op(st, res).await
     }
 
-    /// 仅在当前连接代际尚未完成有效能力探测（`needs_capability_probe() == true`）时执行探测；
-    /// 通过会话锁内双重检查消除冷启动并发刷新与热插拔补链触发的重复 USB HID 探测。
+    /// 仅在当前连接代际尚未完成有效能力探测（`needs_capability_probe() == true`）
+    /// 或二次挂载 HID 尚待核验时执行探测；通过会话锁内双重检查消除冷启动并发刷新与热插拔补链触发的重复探测。
     pub async fn probe_capabilities_if_needed(&self) -> Result<DeviceCapabilities, CoreError> {
         self.session.verify_current_live()?;
-        if !self.needs_capability_probe() {
+        if !self.needs_capability_probe() && !self.hid_probe_pending.load(Ordering::Acquire) {
             return Ok(self.capabilities());
         }
         let mut st = self.session.state.lock().await;
         self.session.verify_current_live()?;
-        if !self.needs_capability_probe() {
+        let stale = self.needs_capability_probe();
+        let hid_pending = self.hid_probe_pending.load(Ordering::Acquire);
+        if !stale && !hid_pending {
             return Ok(self.capabilities());
         }
-        let res = self.probe_capabilities_locked(&mut st).await;
+        let res = self
+            .probe_capabilities_locked(&mut st, !stale && hid_pending)
+            .await;
         self.finish_ble_op(st, res).await
     }
 }

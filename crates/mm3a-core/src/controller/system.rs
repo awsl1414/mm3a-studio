@@ -4,8 +4,10 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use mm3a_protocol::{
-    BootConfig, DeviceSnapshot, InputSource, LedConfig, PersistenceMode, StereoVuTelemetry,
+    BootConfig, DeviceSnapshot, HidCommand, InputSource, LedConfig, PersistenceMode,
+    StereoVuTelemetry, hid,
 };
+use mm3a_transport::HidTransport;
 use tokio::sync::watch;
 
 use super::Mm3aController;
@@ -15,6 +17,7 @@ use crate::ota::{
     OtaConfig, OtaError, OtaPreFlightContext, OtaProgress, OtaReport,
     run_ble_ota_with_progress_and_caps,
 };
+use crate::session;
 
 /// `flash_fot_ble` 取消安全 RAII 守卫：
 /// 即便外层 Future 在传输或 5 s `HoldingPostCommit` 期间被 drop/取消，也确保重置保守能力、
@@ -41,11 +44,45 @@ impl Drop for FlashOtaCleanupGuard<'_> {
 }
 
 impl Mm3aController {
-    /// 读取 `HID 0x26 page=0` 或 `BLE GAIA F31 op 0x07` 原子状态快照。
+    /// 对候选 USB HID 句柄执行无锁只读探活（`HID 0x03 FirmwareVersion`），验证管道真实可响应。
+    ///
+    /// 物理身份拒绝（ADR-007）或 `WebHID` 串包冲突等严重错误直接透传；仅传输 `Io`/`Timeout`/`Disconnected` 返回 `Ok(false)`。
+    pub async fn probe_hid_liveness(&self, hid: &dyn HidTransport) -> Result<bool, CoreError> {
+        session::verify_hid_identity(hid)?;
+        let fw_req = hid::encode_hid_read(HidCommand::FirmwareVersion, &[])?;
+        match session::hid_exchange_locked(hid, &fw_req, self.timing.hid_read_timeout_ms).await {
+            Ok(Some(buf)) => {
+                let _ = hid::decode_firmware_version_response(&buf)?;
+                Ok(true)
+            }
+            Ok(None) => Ok(false),
+            Err(err) if commands::is_recoverable_hid_transport_error(&err) => Ok(false),
+            Err(err) => Err(err),
+        }
+    }
+
+    /// 先在会话锁外验证候选 USB HID 句柄健康可响应，再晋升挂载进控制器；
+    /// 探活失败时原样保持当前会话（不挂载僵死 HID、不干扰已连接的 BLE 链路）。
+    pub async fn attach_hid_if_healthy(
+        &self,
+        hid: Arc<dyn HidTransport>,
+    ) -> Result<bool, CoreError> {
+        self.session.verify_current_live()?;
+        if !self.probe_hid_liveness(hid.as_ref()).await? {
+            tracing::warn!("候选 USB HID 句柄探活失败，跳过挂载以保护既有会话");
+            return Ok(false);
+        }
+        self.session.verify_current_live()?;
+        self.attach_hid(hid).await;
+        Ok(true)
+    }
+
+    /// 读取 `HID 0x26 page=0` 或 `BLE GAIA F31 op 0x07` 原子状态快照（始终实测硬件并清空一次性探测快照缓存）。
     pub async fn read_v2_snapshot(&self, fw_version: &str) -> Result<DeviceSnapshot, CoreError> {
         self.session.verify_current_live()?;
         let mut st = self.lock_session_state().await;
         self.session.verify_current_live()?;
+        st.invalidate_probed_snapshot();
         let caps = self.capabilities();
         let res = commands::read_v2_snapshot_locked(&mut st, &caps, self.timing, fw_version).await;
         if let Ok(ref snap) = res
@@ -57,6 +94,7 @@ impl Mm3aController {
     }
 
     /// 按当前固件轨道能力读取全只读设备快照：
+    /// - 紧接能力探测后的首次读取（`<= 1,500 ms` 且同代际）直接消费探测阶段顺带解码的一次性快照，消除重复启动往返；
     /// - `V2Full`/`V2Debug` 走 `HID 0x26` / `GAIA F31` 原子快照；
     /// - `Stock125`/`V2Lite` 仅发送只读查询（BLE `F0`/`F5`/`F14`/`F16`/`F30` 及 `v2-lite` `F23`/`HID 0x30`、原厂 `HID 0x23`）组合真实状态。
     pub async fn read_device_snapshot(
@@ -70,7 +108,21 @@ impl Mm3aController {
         let fw_version = self
             .probed_firmware_version()
             .unwrap_or_else(|| fallback_fw_version.to_owned());
-        let res = if caps.supports_hid_snapshot || caps.supports_ble_gaia_f31 {
+        let current_gen = self.session.current_bound_generation();
+        let cached = st
+            .probed_snapshot
+            .take()
+            .filter(|entry| entry.is_fresh(current_gen, caps.track));
+        let res = if let Some(entry) = cached {
+            commands::consume_probed_v2_snapshot_locked(
+                &mut st,
+                &caps,
+                self.timing,
+                &fw_version,
+                entry,
+            )
+            .await
+        } else if caps.supports_hid_snapshot || caps.supports_ble_gaia_f31 {
             commands::read_v2_snapshot_locked(&mut st, &caps, self.timing, &fw_version).await
         } else {
             commands::read_stock_or_lite_snapshot_locked(&mut st, &caps, self.timing, &fw_version)
@@ -87,10 +139,10 @@ impl Mm3aController {
     /// 读取 `HID 0x3B`（`v2.1` 含蓝牙编解码/延迟/游戏模式/连接数）、`HID 0x26 page=1` 或 `BLE F31 op 0x0A` 实时立体声 VU 遥测。
     pub async fn read_vu_telemetry(&self) -> Result<StereoVuTelemetry, CoreError> {
         self.session.verify_current_live()?;
-        let st = self.session.state.lock().await;
+        let mut st = self.lock_session_state().await;
         self.session.verify_current_live()?;
         let caps = self.capabilities();
-        let res = commands::read_vu_telemetry_locked(&st, &caps, self.timing).await;
+        let res = commands::read_vu_telemetry_locked(&mut st, &caps, self.timing).await;
         self.finish_ble_op(st, res).await
     }
 
@@ -117,6 +169,7 @@ impl Mm3aController {
         self.session.verify_current_live()?;
         let mut st = self.lock_session_state().await;
         self.session.verify_current_live()?;
+        st.invalidate_probed_snapshot();
         let caps = self.capabilities();
         let res = commands::set_boot_config_locked(
             &mut st,
@@ -144,6 +197,7 @@ impl Mm3aController {
         self.session.verify_current_live()?;
         let mut st = self.lock_session_state().await;
         self.session.verify_current_live()?;
+        st.invalidate_probed_snapshot();
         let caps = self.capabilities();
         let res = commands::set_boot_config_with_persistence_locked(
             &mut st,
@@ -166,7 +220,9 @@ impl Mm3aController {
         self.session.verify_current_live()?;
         let mut st = self.lock_session_state().await;
         self.session.verify_current_live()?;
-        let res = commands::set_prompt_tone_locked(&mut st, muted, volume).await;
+        st.invalidate_probed_snapshot();
+        let caps = self.capabilities();
+        let res = commands::set_prompt_tone_locked(&mut st, &caps, muted, volume).await;
         self.finish_ble_op(st, res).await
     }
 
@@ -180,6 +236,7 @@ impl Mm3aController {
         self.session.verify_current_live()?;
         let mut st = self.lock_session_state().await;
         self.session.verify_current_live()?;
+        st.invalidate_probed_snapshot();
         let caps = self.capabilities();
         let res = commands::set_prompt_tone_with_persistence_locked(
             &mut st,
@@ -196,8 +253,9 @@ impl Mm3aController {
     /// 设置倒计时关机定时器（`HID 0x2E`）。
     pub async fn set_off_timer(&self, enabled: bool, minutes: u8) -> Result<(), CoreError> {
         self.session.verify_current_live()?;
-        let st = self.session.state.lock().await;
+        let mut st = self.session.state.lock().await;
         self.session.verify_current_live()?;
+        st.invalidate_probed_snapshot();
         commands::set_off_timer_locked(&st, enabled, minutes).await
     }
 
@@ -206,6 +264,7 @@ impl Mm3aController {
         self.session.verify_current_live()?;
         let mut st = self.lock_session_state().await;
         self.session.verify_current_live()?;
+        st.invalidate_probed_snapshot();
         let caps = self.capabilities();
         let res = commands::set_ldac_locked(&mut st, &caps, self.timing, enabled).await;
         self.finish_ble_op(st, res).await
@@ -216,7 +275,9 @@ impl Mm3aController {
         self.session.verify_current_live()?;
         let mut st = self.lock_session_state().await;
         self.session.verify_current_live()?;
-        let res = commands::power_off_locked(&mut st).await;
+        st.invalidate_probed_snapshot();
+        let caps = self.capabilities();
+        let res = commands::power_off_locked(&mut st, &caps).await;
         self.finish_ble_op(st, res).await
     }
 
@@ -228,6 +289,7 @@ impl Mm3aController {
         self.session.verify_current_live()?;
         let mut st = self.lock_session_state().await;
         self.session.verify_current_live()?;
+        st.invalidate_probed_snapshot();
         commands::clear_bt_pair_and_power_off_locked(&mut st, confirm).await
     }
 
@@ -236,6 +298,7 @@ impl Mm3aController {
         self.session.verify_current_live()?;
         let mut st = self.lock_session_state().await;
         self.session.verify_current_live()?;
+        st.invalidate_probed_snapshot();
         let caps = self.capabilities();
         let res = commands::set_bt_game_mode_locked(&mut st, &caps, self.timing, enabled).await;
         self.finish_ble_op(st, res).await
@@ -250,6 +313,7 @@ impl Mm3aController {
         self.session.verify_current_live()?;
         let mut st = self.lock_session_state().await;
         self.session.verify_current_live()?;
+        st.invalidate_probed_snapshot();
         let caps = self.capabilities();
         let res = commands::set_bt_game_mode_with_persistence_locked(
             &mut st,
@@ -267,6 +331,7 @@ impl Mm3aController {
         self.session.verify_current_live()?;
         let mut st = self.lock_session_state().await;
         self.session.verify_current_live()?;
+        st.invalidate_probed_snapshot();
         let caps = self.capabilities();
         let res = commands::bt_enter_pairing_locked(&mut st, &caps, self.timing).await;
         self.finish_ble_op(st, res).await
@@ -277,6 +342,7 @@ impl Mm3aController {
         self.session.verify_current_live()?;
         let mut st = self.lock_session_state().await;
         self.session.verify_current_live()?;
+        st.invalidate_probed_snapshot();
         let caps = self.capabilities();
         let res = commands::bt_clear_pdl_locked(&mut st, &caps, self.timing).await;
         self.finish_ble_op(st, res).await
@@ -292,6 +358,7 @@ impl Mm3aController {
         self.session.verify_current_live()?;
         let mut st = self.lock_session_state().await;
         self.session.verify_current_live()?;
+        st.invalidate_probed_snapshot();
         let caps = self.capabilities();
         let res = commands::set_multipoint_labs_locked(
             &mut st,
@@ -316,6 +383,7 @@ impl Mm3aController {
         self.session.verify_current_live()?;
         let mut st = self.lock_session_state().await;
         self.session.verify_current_live()?;
+        st.invalidate_probed_snapshot();
         let caps = self.capabilities();
         let res = commands::set_multipoint_labs_with_persistence_locked(
             &mut st,
@@ -335,6 +403,7 @@ impl Mm3aController {
         self.session.verify_current_live()?;
         let mut st = self.lock_session_state().await;
         self.session.verify_current_live()?;
+        st.invalidate_probed_snapshot();
         let caps = self.capabilities();
         let res = commands::set_led_config_locked(&mut st, &caps, self.timing, cfg).await;
         self.finish_ble_op(st, res).await
@@ -356,6 +425,7 @@ impl Mm3aController {
         self.session.verify_current_live()?;
         let mut st = self.lock_session_state().await;
         self.session.verify_current_live()?;
+        st.invalidate_probed_snapshot();
         let caps = self.capabilities();
         let res = commands::set_auto_sleep_locked(&mut st, &caps, self.timing, enabled).await;
         self.finish_ble_op(st, res).await
@@ -370,6 +440,7 @@ impl Mm3aController {
         self.session.verify_current_live()?;
         let mut st = self.lock_session_state().await;
         self.session.verify_current_live()?;
+        st.invalidate_probed_snapshot();
         let caps = self.capabilities();
         let res = commands::set_auto_sleep_with_persistence_locked(
             &mut st,
@@ -387,6 +458,7 @@ impl Mm3aController {
         self.session.verify_current_live()?;
         let mut st = self.lock_session_state().await;
         self.session.verify_current_live()?;
+        st.invalidate_probed_snapshot();
         let caps = self.capabilities();
         let res =
             commands::set_sleep_timeout_locked(&mut st, &caps, self.timing, timeout_sec).await;
@@ -402,6 +474,7 @@ impl Mm3aController {
         self.session.verify_current_live()?;
         let mut st = self.lock_session_state().await;
         self.session.verify_current_live()?;
+        st.invalidate_probed_snapshot();
         let caps = self.capabilities();
         let res = commands::set_sleep_timeout_with_persistence_locked(
             &mut st,
