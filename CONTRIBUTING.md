@@ -41,7 +41,7 @@ pnpm --filter @mm3a/studio test         # Vitest 单元测试
 ```bash
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
+make rust-test                            # 预算受控并行运行全部测试二进制（传 ARGS="..." 过滤单测）
 ```
 
 **4) 完整桌面构建 / 固件补丁与 Unicorn 仿真**
@@ -83,12 +83,18 @@ make verify
 在发起 Pull Request 之前，请确保以下命令全部 0 错 0 警通过：
 
 ```bash
-# 全量验证金字塔（推荐）
+# 日常高频快速单测（Rust + Vitest + scripts + firmware）
+make test-fast
+
+# 全量验证金字塔（预算受控 DAG，推荐）
 make verify
+
+# 发版前去重全量总检（含 Unicorn + 官网 + Studio/Site E2E + iOS 双目标）
+make pre-release-check
 
 # 或按修改域针对性验证
 make check                                # rulesync 零漂移检
-pnpm exec biome check --error-on-warnings .
+make site-verify                          # 官网并发校验（test + check + build + Biome）
 node scripts/verify.mjs --only api
 node scripts/verify.mjs --only rust
 node scripts/verify.mjs --only web

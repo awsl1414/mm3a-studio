@@ -94,7 +94,8 @@ mm3a-studio/
 ├── .rulesync/                   # Agent 规则、命令、钩子、子代理、技能唯一真相源
 ├── .github/workflows/           # ci.yml、release.yml、site-pages.yml 与每日巡检 upstream-firmware-watch.yml
 ├── scripts/
-│   ├── verify.mjs               # 并行验证门禁脚本（agents/spec/api/rust/web/firmware + 串行 interop/dto）
+│   ├── verify.mjs               # 预算受控三阶段 DAG 验证编排器（agents/spec/api/rust/web/firmware/site + --profile pre-release/test-fast）
+│   ├── run_rust_tests.mjs       # 零依赖预算受控并行 Rust 测试调度器（自动探测 cargo-nextest，LPT 重任务优先）
 │   ├── generate_studio_types.mjs # 163 Rust DTO → apps/studio/src/lib/types.generated.ts 自动生成与零漂移校验
 │   ├── verify_rust_architecture.mjs # Rust 8 条静态红线与反膨胀棘轮（600/800 L、12 条存量文件棘轮、too_many_lines<=28、block_on=0、Feature/TLS）
 │   ├── verify_ui_architecture.mjs   # Svelte/GPU/UI 分层静态守门（规则源 scripts/ui-arch/）
@@ -188,14 +189,13 @@ mm3a-studio/
   5. 反假绿灯与工作流卫生：`verify_anti_false_green.mjs` 强制执行 5 条规则（含 `SOURCE_GREP_TEST_RATCHET` 清零全部遗留前端 `readFileSync` 源码正则测试，仅留 3 个合法静态契约扫描器），`verify_workflow_hygiene.mjs` 强制全工作流 40 位 commit SHA 锁定与内联脚本 `<= 30` 行；
   6. 先复用后新建、同步退役旧债与途中 Bug 链式排查：禁止并存历史兼容壳或临时草稿入仓，修改途中发现的缺陷须沿上下游排查根因并补齐回归测试（发版前叠加 `make site-e2e-verify` 与 `make pre-release-check` 全链预检）。
 - **规则与规格治理**：`.rulesync/` + `rulesync.jsonc` → `make sync` 生成各 Agent 配置（生成目录已忽略入库，`AGENTS.md <= 6,500 B`）；`openspec/specs/` + `openspec/changes/` 由 `make spec-validate` 校验。
-- **并行门禁（`scripts/verify.mjs`）**：通过 `Promise.all` 并行运行以下检查组并输出精确耗时：
-  - `agents`：`rulesync doctor` 与 `rulesync generate --check`；
-  - `spec`：`openspec doctor`、`validate --all --strict` 与 `validate --archived`；
-  - `api`：校验 `api/**/*.json` 全部 OpenAPI 3.1 / JSON Schema 基本不变量；
-  - `rust`：`verify_rust_architecture.mjs`、`cargo fmt --check`、`clippy`（默认及 `--all-features`）、4 个核心 crate `--no-default-features` 检查与 `cargo test --workspace --all-features`；
-  - `web`：`biome check --error-on-warnings .`、`verify_ui_architecture.mjs`、`verify_rust_architecture.mjs`、`agents-md-byte-budget`、`node --test scripts/__tests__/*.test.mjs`、`svelte-check`、Vitest、`build` 与 `verify_dist_purity.mjs`；
-  - `firmware`：`py_compile`、`check_upstream_firmware.py --check-local`、`build_patch.py --validate-profiles`、`unittest` 离线单测与条件 `mm3a_unicorn_verify.py --require-firmware`（`unicorn_verify/` 模块包：Check 1..8 + `U-01..U-07`/`U-09`/`U-10`/`U-12`/`U-RT`）；
-  - 串行 `after` 阶段（避免争用 Cargo 构建锁）：`scripts/verify_fot_interop.py`（Python ↔ Rust `.fot` / `v2_cfg_t` 互验）与 **`node scripts/generate_studio_types.mjs --check`**（`163` Rust DTO ↔ `types.generated.ts` 零漂移校验）。
+- **预算受控三阶段 DAG 门禁（`scripts/verify.mjs`）**：严格限制全局重型线程上限 `<= hw.ncpu`（避免 45 线程过载抖动），分三阶段编排并输出精确耗时：
+  - **静态与治理阶段（零重型编译竞争）**：`rulesync doctor && generate --check`、`AGENTS.md` 字节预算、`openspec` 3 项校验、`api/**/*.json` Schema 不变量、直接本地二进制 `biome check --error-on-warnings .`、`verify_ui_architecture.mjs`、`verify_rust_architecture.mjs`、`verify_anti_false_green.mjs`、`verify_workflow_hygiene.mjs`、隔离全量 `scripts/__tests__/*.test.mjs`、`cargo fmt --check`、固件 `py_compile`/台账/Profile 校验（`pre-release` 额外包含 `bump_version.mjs --check`）；
+  - **重型工具链受控双泳道**：
+    - **Lane A（Rust 单 Cargo 拥有者）**：`clippy`（默认及 `--all-features`）→ 8 个核心 crate 独立 `--no-default-features` 检查（永不合并以防 `dev-dependencies` 特性统一）→ `scripts/run_rust_tests.mjs --budget <rustBudget>` → 复用 `--all-features` 缓存的 `generate_studio_types.mjs --check`（163 DTO 零漂移）与 `scripts/verify_fot_interop.py` →（`pre-release`）macOS iOS 双目标串行交叉编译校验；
+    - **Lane B（Web / Firmware / Site 错峰）**：Studio `svelte-check` + `Vitest`（`MM3A_VITEST_WORKERS`）+ `vite build -> verify_dist_purity.mjs` → 释放核数后运行固件 `unittest` 与 `mm3a_unicorn_verify.py`（`MM3A_UNICORN_WORKERS`）→（`pre-release`）去重并发 `site-verify` 与 `verify_site_e2e.mjs --skip-build`；
+  - **独占 GPU E2E 阶段（`pre-release`）**：`verify_studio_e2e_ux.mjs --no-screenshots --skip-build`（macOS ANGLE Metal + 4 隔离 CDP BrowserContext 并发）；
+  - **日常高频入口**：`make test-fast`（`--profile test-fast` 仅跑隔离脚本单测 + 预算并行 Rust + Vitest + 固件单测）、`make rust-test`（默认走 `run_rust_tests.mjs`，传 `ARGS` 时直通 `cargo test`）、`make site-verify`（`--only site` 4 路并发）与 `make pre-release-check`（`--profile pre-release --require-unicorn` 零重复执行全量发版门禁）。
 - **跨平台 CI 与每日上游固件巡检（`.github/workflows/`）**：
   - `ci.yml`：含 `actionlint` 工作流检查与 `ubuntu-latest` / `macos-latest` / `windows-latest` 三平台矩阵（Linux 跑完整 `make sync && make verify`）；
   - `release.yml` / `site-pages.yml`：双通道（`main` 正式版 `vX.Y.Z` / `dev` 预览版 `vX.Y.Z-rc.N`）分支强门禁、全端 6 平台（含 Linux `x86_64` 与 `ARM64` `.AppImage`/`.deb`/`.pkg.tar.zst`/`.rpm`）签名发布（Ed25519 Minisign `latest.json`、Homebrew Tap 仅限正式版同步）与双语官网自动部署；

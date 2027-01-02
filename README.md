@@ -258,16 +258,23 @@ uv sync --group sim
 # 同步多 Agent 规则、技能与钩子（严禁手改生成目录）
 make sync
 
-# 一站式并行验证门禁
+# 日常高频全栈快速单测（Rust + Vitest + 脚本 + 固件）
+make test-fast
+
+# 一站式预算受控三阶段 DAG 验证门禁（含 Unicorn 仿真用 make verify-unicorn）
 make verify
+
+# 发版前去重全量总检（含 Unicorn + 官网 + Studio/Site E2E + 版本一致性 + iOS 双目标）
+make pre-release-check
 
 # 按域快速验证
 node scripts/verify.mjs --only agents     # rulesync 零漂移与健康度
 node scripts/verify.mjs --only spec       # OpenSpec 严格校验
-node scripts/verify.mjs --only api        # OpenAPI / JSON Schema 不变量
-node scripts/verify.mjs --only rust       # Cargo workspace (fmt/clippy/test)
+node scripts/verify.mjs --only api        # OpenAPI / JSON Schema 与 DTO 零漂移
+node scripts/verify.mjs --only rust       # Cargo workspace (fmt/clippy/no-default/并行 test)
 node scripts/verify.mjs --only web        # Biome + svelte-check + Vitest + dist 纯净度
 node scripts/verify.mjs --only firmware   # 固件工具 + Profile + Unicorn + 跨语言互验
+node scripts/verify.mjs --only site       # 官网并发校验（等价 make site-verify）
 ```
 
 </details>

@@ -2,14 +2,14 @@
 
 .PHONY: help ensure-deps install skills-install skill-add sync check sync-dto check-dto \
 	spec-list spec-specs spec-status spec-doctor spec-context spec-validate spec-view spec-new spec-archive \
-	api-validate rust-fmt rust-clippy rust-test rust-arch-verify workflow-verify anti-false-green scripts-test \
+	api-validate rust-fmt rust-clippy rust-test rust-test-serial rust-arch-verify workflow-verify anti-false-green scripts-test \
 	web-dev web-check web-test web-build site-dev site-test site-check site-build site-verify site-preview site-e2e-verify \
 	ui-arch-verify ui-geometry-verify ui-mobile-geometry-verify ui-e2e-verify ui-e2e-fast ui-native-verify ui-ai-audit studio-dist-purity \
 	studio-debug-scenarios studio-debug-inspect studio-debug-matrix studio-tauri-dev-debug \
 	lint format tauri-dev tauri-build tauri-build-dev-dmg ios-check ios-sim-check ios-sim-build ios-sim-install install-udev bump-version check-version \
 	firmware-check firmware-test firmware-unicorn firmware-baseline-check firmware-upstream-check fot-interop \
 	re-status re-index re-index-force \
-	verify verify-unicorn verify-rust verify-web verify-firmware pre-release-check clean clean-artifacts clean-mobile-gen
+	test-fast verify verify-unicorn verify-rust verify-web verify-firmware pre-release-check clean clean-artifacts clean-mobile-gen
 
 PYTHON := $(if $(wildcard .venv/bin/python3),.venv/bin/python3,python3)
 
@@ -93,8 +93,22 @@ rust-fmt: ## 格式化 Rust Workspace（存在 Cargo.toml 时）
 rust-clippy: ## 运行 Rust Clippy 严格静态检查（含 --all-features）
 	@if [ -f Cargo.toml ]; then cargo clippy --workspace --all-targets --all-features -- -D warnings; else echo "skip rust-clippy (no Cargo.toml yet)"; fi
 
-rust-test: ## 运行 Rust Workspace 单元测试（含 --all-features）
-	@if [ -f Cargo.toml ]; then cargo test --workspace --all-features; else echo "skip rust-test (no Cargo.toml yet)"; fi
+rust-test: ## 运行 Rust Workspace 单元测试（预算受控并行；传 ARGS="..." 时直通 cargo test 过滤）
+	@if [ -f Cargo.toml ]; then \
+		if [ -n "$(ARGS)" ]; then \
+			case " $(ARGS) " in \
+				*" -p "*|*" --package "*) cargo test --all-features $(ARGS) ;; \
+				*) cargo test --workspace --all-features $(ARGS) ;; \
+			esac; \
+		else \
+			node scripts/run_rust_tests.mjs; \
+		fi; \
+	else \
+		echo "skip rust-test (no Cargo.toml yet)"; \
+	fi
+
+rust-test-serial: ## 串行运行 Rust Workspace 全量单元测试（排障回退）
+	@if [ -f Cargo.toml ]; then cargo test --workspace --all-features $(ARGS); else echo "skip rust-test-serial (no Cargo.toml yet)"; fi
 
 rust-arch-verify: ## 运行 Rust 架构与特征隔离守门员（支持 ARGS="--json"）
 	node scripts/verify_rust_architecture.mjs $(ARGS)
@@ -140,8 +154,8 @@ site-check: ensure-deps ## 运行 @mm3a/site 类型与 Svelte 5 检查
 site-build: ensure-deps ## 构建 @mm3a/site 产品官网生产包
 	pnpm run site:build
 
-site-verify: site-test site-check site-build ## 一键校验产品官网（单测 + 类型检查 + 生产构建 + Biome）
-	pnpm exec biome check --error-on-warnings apps/site
+site-verify: ensure-deps ## 并发校验产品官网（site-test + site-check + site-build + Biome）
+	node scripts/verify.mjs --only site
 
 site-preview: site-build ## 构建并启动 @mm3a/site 产品官网生产预览（http://localhost:4174，支持 ARGS="--host"）
 	pnpm --filter @mm3a/site exec vite preview --port 4174 $(ARGS)
@@ -262,11 +276,14 @@ re-index-force: ## 强制重建 Ghidra 12.2 工程与 SQLite 逆向预索引
 
 ##@ 一站式验证与清理
 
-verify: ensure-deps ## 一站式并行校验（Agent + OpenSpec + API + Rust + Web + Firmware + 跨语言互验）
+test-fast: ensure-deps ## 日常高频全栈快速单测（受控并发 Rust + Vitest + Scripts + Firmware，约 12-18s）
+	node scripts/verify.mjs --profile test-fast
+
+verify: ensure-deps ## 一站式预算受控三波次 DAG 校验（Agent + OpenSpec + API + Rust + Web + Firmware + 跨语言互验）
 	pnpm run verify
 
 verify-unicorn: ensure-deps ## 全量验证金字塔并强制开启 Unicorn 三档仿真（发版前推荐）
-	MM3A_REQUIRE_UNICORN=1 pnpm run verify
+	node scripts/verify.mjs --require-unicorn
 
 verify-rust: ensure-deps ## 仅运行 Rust 组校验（fmt + clippy + no-default + test）
 	node scripts/verify.mjs --only rust
@@ -275,18 +292,10 @@ verify-web: ensure-deps ## 仅运行 Web 组校验（Biome + UI 架构 + scripts
 	node scripts/verify.mjs --only web
 
 verify-firmware: ensure-deps ## 仅运行固件组校验并强制开启 Unicorn 仿真
-	MM3A_REQUIRE_UNICORN=1 node scripts/verify.mjs --only firmware
+	node scripts/verify.mjs --only firmware --require-unicorn
 
-pre-release-check: ## 发版前全量门禁一站式总检（11/11 + 官网 + E2E + iOS 双目标；按序执行避免 make -j 竞态）
-	$(MAKE) check
-	$(MAKE) check-version
-	$(MAKE) check-dto
-	$(MAKE) workflow-verify
-	$(MAKE) anti-false-green
-	$(MAKE) verify-unicorn
-	$(MAKE) site-verify
-	$(MAKE) ui-e2e-fast
-	$(MAKE) ios-check
+pre-release-check: ensure-deps ## 发版前全量门禁一站式去重 DAG 总检（全量验证 + Unicorn + 官网 + Studio/Site E2E + 版本校验 + iOS 双目标）
+	node scripts/verify.mjs --profile pre-release --require-unicorn
 
 clean: ## 清理本地构建产物
 	rm -rf bin apps/studio/dist apps/site/dist firmware/out

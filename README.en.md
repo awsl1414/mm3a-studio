@@ -258,8 +258,14 @@ uv sync --group sim
 # Sync generated multi-agent rules, skills, and hooks (never edit generated dirs by hand)
 make sync
 
-# Run the full parallel verification gate
+# Fast daily inner-loop test suite (Rust + Vitest + scripts + firmware)
+make test-fast
+
+# Run the CPU-budgeted 3-stage DAG verification gate (add Unicorn via make verify-unicorn)
 make verify
+
+# Run the deduplicated full pre-release gate (Unicorn + site + Studio/Site E2E + version + iOS)
+make pre-release-check
 
 # Run targeted domain checks
 node scripts/verify.mjs --only agents
@@ -268,6 +274,7 @@ node scripts/verify.mjs --only api
 node scripts/verify.mjs --only rust
 node scripts/verify.mjs --only web
 node scripts/verify.mjs --only firmware
+node scripts/verify.mjs --only site
 ```
 
 </details>

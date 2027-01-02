@@ -19,7 +19,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
-  buildGroups,
+  buildVerificationPlan,
   detectOfficialFirmwarePath,
   findFirmwarePythonFiles,
   parseOnlyGroups,
@@ -204,8 +204,9 @@ test('worktree-setup.sh --links-only: 幂等建链、复制生成目录且剔除
   });
 });
 
-test('parseOnlyGroups: 支持单组、逗号分隔多组去重与 all 归一化，拒绝空项与未知组', () => {
+test('parseOnlyGroups: 支持单组、site 组、逗号分隔多组去重与 all 归一化，拒绝空项与未知组', () => {
   assert.deepEqual(parseOnlyGroups('agents'), ['agents']);
+  assert.deepEqual(parseOnlyGroups('site'), ['site']);
   assert.deepEqual(parseOnlyGroups('agents, spec ,api,agents'), ['agents', 'spec', 'api']);
   assert.deepEqual(parseOnlyGroups('api,all'), ['all']);
   assert.throws(() => parseOnlyGroups(''), /无效/);
@@ -213,10 +214,10 @@ test('parseOnlyGroups: 支持单组、逗号分隔多组去重与 all 归一化�
   assert.throws(() => parseOnlyGroups('agents,unknown'), /无效/);
 });
 
-test('buildGroups: api 与 all 默认挂载 DTO 零漂移校验且置于串行 after 阶段', () => {
-  const api = buildGroups({ onlyGroups: ['api'] });
-  const all = buildGroups({ onlyGroups: ['all'] });
-  const web = buildGroups({ onlyGroups: ['web'] });
+test('buildVerificationPlan: api 与 all 默认挂载 DTO 零漂移校验且置于 Wave 2 Lane A（单 Cargo 拥有者）', () => {
+  const api = buildVerificationPlan({ onlyGroups: ['api'], cpuCount: 10 });
+  const all = buildVerificationPlan({ onlyGroups: ['all'], cpuCount: 10 });
+  const web = buildVerificationPlan({ onlyGroups: ['web'], cpuCount: 10 });
 
   const hasDtoStep = (groups) =>
     groups.some((group) =>
@@ -229,45 +230,47 @@ test('buildGroups: api 与 all 默认挂载 DTO 零漂移校验且置于串行 a
       ),
     );
 
-  assert.equal(hasDtoStep(api.parallel), false);
-  assert.equal(hasDtoStep(api.after), true);
-  assert.equal(hasDtoStep(all.after), true);
-  assert.equal(hasDtoStep(web.parallel), false);
-  assert.equal(hasDtoStep(web.after), false);
+  assert.equal(hasDtoStep(api.wave1), false);
+  assert.equal(hasDtoStep(api.wave2.laneA), true);
+  assert.equal(hasDtoStep(all.wave2.laneA), true);
+  assert.equal(hasDtoStep(web.wave1), false);
+  assert.equal(hasDtoStep(web.wave2.laneA), false);
+  assert.equal(hasDtoStep(web.wave2.laneB), false);
 });
 
-test('buildGroups: all 模式下跨组门禁只执行一次，--only web 仍保持自包含且 build->dist_purity 串行', () => {
-  const countLabel = (groups, label) =>
-    groups.reduce(
-      (sum, group) =>
-        sum +
-        (group.steps ?? []).filter((step) => step.label === label).length +
-        (group.label === label && typeof group.customFn === 'function' ? 1 : 0),
+test('buildVerificationPlan: all 模式下跨组门禁只执行一次，--only web 仍保持自包含且 build->dist_purity 串行', () => {
+  const countStepLabel = (plan, label) => {
+    const groups = [...plan.wave1, ...plan.wave2.laneA, ...plan.wave2.laneB, ...plan.wave3];
+    return groups.reduce(
+      (sum, group) => sum + (group.steps ?? []).filter((step) => step.label === label).length,
       0,
     );
+  };
+  const countGroupId = (plan, id) => {
+    const groups = [...plan.wave1, ...plan.wave2.laneA, ...plan.wave2.laneB, ...plan.wave3];
+    return groups.filter((group) => group.id === id).length;
+  };
 
-  const all = buildGroups({ onlyGroups: ['all'] });
-  const web = buildGroups({ onlyGroups: ['web'] });
-  const webAndAgents = buildGroups({ onlyGroups: ['web', 'agents'] });
+  const all = buildVerificationPlan({ onlyGroups: ['all'], cpuCount: 10 });
+  const web = buildVerificationPlan({ onlyGroups: ['web'], cpuCount: 10 });
+  const webAndAgents = buildVerificationPlan({ onlyGroups: ['web', 'agents'], cpuCount: 10 });
 
-  assert.equal(countLabel(all.parallel, 'node scripts/verify_rust_architecture.mjs'), 1);
-  assert.equal(countLabel(all.parallel, 'node scripts/verify_anti_false_green.mjs'), 1);
-  assert.equal(
-    countLabel(all.parallel, 'AGENTS.md Layer-1 字节预算与零冗余 CLAUDE.md 校验') +
-      countLabel(all.parallel, 'agents-md-byte-budget'),
-    1,
+  assert.equal(countStepLabel(all, 'node scripts/verify_rust_architecture.mjs'), 1);
+  assert.equal(countStepLabel(all, 'node scripts/verify_anti_false_green.mjs'), 1);
+  assert.equal(countGroupId(all, 'agents-budget'), 1);
+
+  assert.equal(countStepLabel(web, 'node scripts/verify_rust_architecture.mjs'), 1);
+  assert.equal(countStepLabel(web, 'node scripts/verify_anti_false_green.mjs'), 1);
+  assert.equal(countGroupId(web, 'agents-budget'), 1);
+
+  assert.equal(countGroupId(webAndAgents, 'agents-budget'), 1);
+  assert.equal(countStepLabel(webAndAgents, 'node scripts/verify_rust_architecture.mjs'), 1);
+
+  const webHeavy = web.wave2.laneB.find((group) => group.id === 'web-heavy');
+  assert.ok(
+    webHeavy && Array.isArray(webHeavy.parallelLanes) && webHeavy.parallelLanes.length >= 3,
   );
-
-  assert.equal(countLabel(web.parallel, 'node scripts/verify_rust_architecture.mjs'), 1);
-  assert.equal(countLabel(web.parallel, 'node scripts/verify_anti_false_green.mjs'), 1);
-  assert.equal(countLabel(web.parallel, 'agents-md-byte-budget'), 1);
-
-  assert.equal(countLabel(webAndAgents.parallel, 'agents-md-byte-budget'), 0);
-  assert.equal(countLabel(webAndAgents.parallel, 'node scripts/verify_rust_architecture.mjs'), 1);
-
-  const webGroup = web.parallel[0];
-  assert.ok(Array.isArray(webGroup.parallelLanes) && webGroup.parallelLanes.length >= 8);
-  const buildLane = webGroup.parallelLanes.find((lane) =>
+  const buildLane = webHeavy.parallelLanes.find((lane) =>
     lane.some((step) => step.label === 'pnpm --filter @mm3a/studio build'),
   );
   assert.ok(buildLane, 'web 并行泳道必须包含 studio build');
