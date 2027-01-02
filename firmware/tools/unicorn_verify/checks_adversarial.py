@@ -43,6 +43,11 @@ def _case_u07_adversarial_boundary_matrix(
             True,
         )[2]
         emu_l.custom_hooks[FLASH + 0x1D6DA] = lambda e, _a: (e.record("acm_i2s_reinit"), e.ret(0), True)[2]
+        emu_l.custom_hooks[FLASH + 0x1D99C] = lambda e, _a: (e.record("acm_init_all", e.u.reg_read(A0)), e.ret(0), True)[2]
+        emu_l.custom_hooks[FLASH + 0x1D77C] = lambda e, _a: (e.ret(0), True)[1]
+        emu_l.custom_hooks[FLASH + 0x1D92C] = lambda e, _a: (e.ret(0), True)[1]
+        emu_l.custom_hooks[FLASH + 0x1D964] = lambda e, _a: (e.ret(0), True)[1]
+        emu_l.custom_hooks[0x00026FE0] = lambda e, _a: (e.ret(0), True)[1]
         emu_l.custom_hooks[FLASH + 0x308CA] = lambda e, _a: (e.ret(0), True)[1]
         emu_l.custom_hooks[FLASH + 0x307B8] = lambda e, _a: (e.ret(0), True)[1]
         for pkt in (
@@ -72,7 +77,7 @@ def _case_u07_adversarial_boundary_matrix(
             emu_l.u.mem_write(0x64000, pkt.ljust(64, b"\xAA"))
             emu_l.run(FLASH + 0x0C048, stop=DONE, args=(0x64000, xfer_len), seed_sentinels=True)
             assert not emu_l.hid_replies, f"v2-lite 短包不应回包：{pkt.hex()} s2={xfer_len}"
-            assert "acm_i2s_reinit" not in emu_l.calls
+            assert "acm_i2s_reinit" not in emu_l.calls and "acm_init_all" not in emu_l.calls
             assert emu_l.read_u(0x4E551) == 0 and emu_l.read_u(0x2BBF0) == 0
         return {
             "mode": "v2-lite-isolation",

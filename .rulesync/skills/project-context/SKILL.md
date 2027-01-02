@@ -9,12 +9,12 @@ description: 快速汇总 mm3a-studio 的单一职责文档地图、三层规则
    - `docs/FEATURE_TREE.md`：5 端产品功能树与显式非目标；
    - `docs/ARCHITECTURE.md`：Monorepo 分层、双轨自适应能力模型、桌面三窗与 5 端传输、可靠性架构；
    - `docs/ROADMAP.md`：S0–S5 演进里程碑与真机验证关口；
-   - `docs/HARDWARE_PROTOCOL_SPEC.md` & `docs/research/README.md`：硬件 BOM、`.fot`、HID `0x4B`、UAC1 FU2、BLE GAIA、`FF15` OTA、固件 `v2` 布局、E-01..E-20 勘误与 `reports/01..12` 逆向索引；
+   - `docs/HARDWARE_PROTOCOL_SPEC.md` & `docs/research/README.md`：硬件 BOM、`.fot`、HID `0x4B`、UAC1 FU2、BLE GAIA、`FF15` OTA、固件 `v2` 布局、E-01..E-21 勘误与 `reports/01..12` 逆向索引；
    - `docs/MOONDROP_COMMUNITY_API.md` & `api/`：水月雨官方社区 OpenAPI 3.1、`cli-json` 信封与 `daemon-rpc` 契约；
    - `docs/REAL_DEVICE_VERIFICATION_SOP.md`：真机全量验证与排查规程；
    - `docs/RELEASE_SIGNING.md`：发布签名、公证与自动更新清单规程；
    - `packaging/android/ANDROID_BUILD.md`：Android BLE/USB OTG 构建指南；
-   - `firmware/baselines/manifest.json` & `firmware/baselines/UPSTREAM_UPDATE_SOP.md`：机器可读官方固件基线（29 洞 / 83 锚点）、NVRAM、禁令与上游跟进 SOP；
+   - `firmware/baselines/manifest.json` & `firmware/baselines/UPSTREAM_UPDATE_SOP.md`：机器可读官方固件基线（29 洞 / 84 锚点）、NVRAM、禁令与上游跟进 SOP；
    - `docs/VISUAL_DESIGN_AND_EASTER_EGGS.md` & `docs/INTERACTION_AND_UX_SPEC.md`：三主题语义色板、原创声学助教、彩蛋与全局交互规范。
 
 2. **三层 Agent 治理与 OpenSpec 规格体系**：
@@ -31,6 +31,6 @@ description: 快速汇总 mm3a-studio 的单一职责文档地图、三层规则
      - 前端 `src/lib/{liquid-glass,ambient-engine,mock,controllers,dev,visual,ui-engines,utils,workers}/`、`src/lib/stores/{device,theme}/`、`src/lib/types.generated.ts`（163 DTO 自动生成）、`src/components/{ui,firmware}/`；
    - **产品官网**：`apps/site/`（配 `scripts/e2e/verify_site_e2e.mjs` CDP E2E 门禁）；
    - **验证脚本库与 CI**：`scripts/{ui-arch,e2e,lib,__tests__}/`、`scripts/generate_studio_types.mjs`、根门禁脚本（含 `verify_anti_false_green.mjs` 5 条规则与 `verify_rust_architecture.mjs` 12 条文件棘轮）与 `.github/workflows/upstream-firmware-watch.yml`（每日海外抗抖动巡检，CI 零二进制下载）；
-   - **固件与仿真**：`firmware/patches/{src,ld,profiles,bundles}/`（含确定性预编译 `bundles/*.json`，`79/114/119` 补丁）、`firmware/tools/unicorn_verify/`（`uv` 托管，Check 1..8 + `Case U-01..U-07`/`U-09`/`U-10`/`U-12`/`U-RT`）。
+   - **固件与仿真**：`firmware/patches/{src,ld,profiles,bundles}/`（含确定性预编译 `bundles/*.json`，`80/115/120` 补丁）、`firmware/tools/unicorn_verify/`（`uv` 托管，Check 1..8 + `Case U-01..U-07`/`U-09`/`U-10`/`U-12`/`U-RT`）。
 
 4. **常用命令与分支**：`main`（稳定发布）/ `dev`（日常开发）；`make sync`（同步 Agent）、`make check`（漂移检测）、`make sync-dto` / `make check-dto`（163 DTO 自动生成与零漂移校验）、`make spec-validate`（OpenSpec 校验）、`uv sync --group sim`（安装仿真依赖）、`node --test scripts/__tests__/*.test.mjs`（脚本单测）、`make site-e2e-verify`（官网 CDP 回归）、`make pre-release-check`（发版前全链预检）、`make verify`（一站式全量验证门禁，含串行 `interop` 与 `dto`）。

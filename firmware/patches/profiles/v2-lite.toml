@@ -60,6 +60,7 @@ sources = [
 
 [anchors]
 planned = [
+  "pop_audio_i2s_reset_sr",
   "peq_18band_biquad_safe",
   "vol_do_q15",
   "uac_vol_set_cur",

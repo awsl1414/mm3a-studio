@@ -128,6 +128,11 @@ def _case_u02_module_b_hid_and_flash(xcod: bytes, is_full: bool, profile_id: int
 
     emu.custom_hooks[FLASH + 0x0E46E] = on_hid_send
     emu.custom_hooks[FLASH + 0x1D6DA] = stub0("acm_i2s_reinit")
+    emu.custom_hooks[FLASH + 0x1D99C] = stub0("acm_init_all")
+    emu.custom_hooks[FLASH + 0x1D77C] = stub0("acm_i2c_write")
+    emu.custom_hooks[FLASH + 0x1D92C] = stub0("acm_mute")
+    emu.custom_hooks[FLASH + 0x1D964] = stub0("acm_unmute")
+    emu.custom_hooks[0x00026FE0] = stub0("mdelay")
     emu.custom_hooks[FLASH + 0x308CA] = on_cm_write
     emu.custom_hooks[FLASH + 0x307B8] = on_cm_sync
     emu.custom_hooks[FLASH + 0x21020] = on_set_vol
@@ -152,13 +157,16 @@ def _case_u02_module_b_hid_and_flash(xcod: bytes, is_full: bool, profile_id: int
         assert reply is None and msgs == [0x794], f"HID {cmd:#x} 应投递 0x794：{msgs}"
         assert emu.read_u(0x2BBF0) == 1
 
-    # HID 0x30 SET + GET（修复 Hub Gu() reply[3]==0x01 且调 0x1001D6DA + 有效 NVRAM CRC-8）
+    # HID 0x30 SET + GET（修复 Hub Gu() reply[3]==0x01 且经 v2_acm_reload_safe 仅重载 ACM8625S，零调用 0x1001D6DA）
     emu.calls.clear()
     emu.write_u(0x4E551, 0, 1)
+    emu.write_u(0x0002BBDF, 0, 1)
     reply, msgs = send_hid(bytes([HID_REPORT_ID, HID_OP_WRITE, 0x30, 0x01, 0x01]))
     assert reply is None and not msgs
     assert emu.read_u(0x4E551) == 1
-    assert len(emu.calls.get("acm_i2s_reinit", [])) == 1
+    assert len(emu.calls.get("acm_init_all", [])) == 1 and emu.calls["acm_init_all"][0][0] == 16
+    assert "acm_i2s_reinit" not in emu.calls, "HID 0x30 严禁调用破坏 I2S/时钟的 stock_acm_i2s_reinit"
+    assert emu.read_u(0x0002BBDF, 1) == 0
     assert len(emu.calls.get("cm_sync", [])) == 1
     assert 0xC0 in nvram_store and fot_tool.verify_v2_cfg_bytes(nvram_store[0xC0])
     assert fot_tool.decode_v2_cfg(nvram_store[0xC0]).flags & 0x01

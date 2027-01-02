@@ -11,9 +11,9 @@ globs: ["**/*"]
 
 ## 1. 技术栈与文档地图（单一职责）
 
-- **栈**：Rust Ed 2024（默认 `unsafe_code="deny"` 必要 FFI 边界可局部豁免并附 `// SAFETY`，`mm3a-{protocol,fot,transport,community,ai,storage,core,daemon,cli}`）；Tauri 2（`163` Rust DTO→`types.generated.ts` SSOT，`objc2` `mm3a-macos-glass` + `mm3a-os-audio` + `notification` + `updater`）；Svelte 5 + TS + Vite 8 + Tailwind v4 + `bits-ui` + Vitest + Biome 2.6；BT8961B RV32IMC（29 洞 / 83 锚点，`79/114/119`）+ `uv` Unicorn（Check 1..8 + `U-09`/`U-10`/`U-12`/`U-RT`）+ 每日 `upstream-firmware-watch.yml`；`rulesync` + `OpenSpec 2.x`。
+- **栈**：Rust Ed 2024（默认 `unsafe_code="deny"` 必要 FFI 边界可局部豁免并附 `// SAFETY`，`mm3a-{protocol,fot,transport,community,ai,storage,core,daemon,cli}`）；Tauri 2（`163` Rust DTO→`types.generated.ts` SSOT，`objc2` `mm3a-macos-glass` + `mm3a-os-audio` + `notification` + `updater`）；Svelte 5 + TS + Vite 8 + Tailwind v4 + `bits-ui` + Vitest + Biome 2.6；BT8961B RV32IMC（29 洞 / 84 锚点，`80/115/120`）+ `uv` Unicorn（Check 1..8 + `U-09`/`U-10`/`U-12`/`U-RT`）+ 每日 `upstream-firmware-watch.yml`；`rulesync` + `OpenSpec 2.x`。
 - `README.md` / `docs/{FEATURE_TREE,ARCHITECTURE,ROADMAP}.md`：快速开始、5 端功能与非目标、Monorepo/守护进程架构与里程碑。
-- `docs/HARDWARE_PROTOCOL_SPEC.md` & `docs/research/README.md`：硬件 BOM、`.fot`、HID/UAC1/GAIA/`FF15` OTA、`v2` 布局、勘误 E-01..E-20 与逆向报告索引。
+- `docs/HARDWARE_PROTOCOL_SPEC.md` & `docs/research/README.md`：硬件 BOM、`.fot`、HID/UAC1/GAIA/`FF15` OTA、`v2` 布局、勘误 E-01..E-21 与逆向报告索引。
 - `docs/MOONDROP_COMMUNITY_API.md` & `api/`：社区 OpenAPI 3.1、`cli-json/`、`daemon-rpc/` 权威 Schema。
 - `docs/{VISUAL_DESIGN_AND_EASTER_EGGS,INTERACTION_AND_UX_SPEC}.md`：三主题彩蛋与全局交互/双窗规范。
 - `firmware/baselines/manifest.json` & `openspec/specs/`：官方基线清单与已归档主规格。

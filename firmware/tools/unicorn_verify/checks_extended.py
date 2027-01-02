@@ -70,6 +70,7 @@ def _case_u06_v21_and_debug(xcod: bytes, is_debug: bool) -> dict:
     emu.custom_hooks[FLASH + 0x0E46E] = on_hid_send
     emu.custom_hooks[FLASH + 0x1D77C] = on_acm_i2c
     emu.custom_hooks[FLASH + 0x1D6DA] = lambda e, _a: (e.record("acm_i2s_reinit"), e.ret(0), True)[2]
+    emu.custom_hooks[FLASH + 0x1D99C] = lambda e, _a: (e.record("acm_init_all", e.u.reg_read(A0)), e.ret(0), True)[2]
     emu.custom_hooks[FLASH + 0x1D92C] = lambda e, _a: (e.record("acm_mute"), e.ret(0), True)[2]
     emu.custom_hooks[FLASH + 0x1D964] = lambda e, _a: (e.record("acm_unmute"), e.ret(0), True)[2]
     emu.custom_hooks[FLASH + 0x308CA] = lambda e, _a: (e.record("cm_write", e.u.reg_read(A1), e.u.reg_read(A2)), e.ret(0), True)[2]
@@ -191,7 +192,7 @@ def _case_u06_v21_and_debug(xcod: bytes, is_debug: bool) -> dict:
         words = [struct.unpack(">I", bytes(mono_regs[(chip, b + i)] for i in range(4)))[0] for b in (0x20, 0x24, 0x28, 0x2C)]
         assert words == [0x005A8279, 0x005A8279, 0xFFA57D87, 0xFFA57D87], f"chip {chip:#x} mono words={words}"
     send_hid(bytes([0x4B, 0x01, 0x3D, 0x02, 0x02, 0x00]))
-    assert len(emu.calls.get("acm_i2s_reinit", [])) == 1
+    assert emu.calls.get("acm_init_all") == [(16,)] and "acm_i2s_reinit" not in emu.calls
 
     dbg_info: dict[str, object] = {}
     if is_debug:
@@ -300,9 +301,18 @@ def _case_u09_pop_guard_and_ble_keepalive(
         emu.custom_hooks[FLASH + 0x1D7C4] = on_acm_table
         emu.custom_hooks[FLASH + 0x1D7F0] = lambda e, _a: (events.append(("acm_set_vol", e.u.reg_read(A0))), e.ret(0), True)[2]
         emu.custom_hooks[FLASH + 0x1D6E8] = on_bfclr_d6e8
+        for stub_va in (0x000E034C, 0x0002621A):
+            emu.u.mem_write(stub_va, b"\x82\x80")
+        emu.write_u(0x17E93, 1, 1)
         emu.custom_hooks[FLASH + 0x23DF4] = lambda e, _a: (events.append(("i2s_exit",)), e.ret(0), True)[2]
         emu.custom_hooks[FLASH + 0x23ECA] = lambda e, _a: (events.append(("i2s_cfg_init", e.u.reg_read(A0))), e.ret(0), True)[2]
-        emu.custom_hooks[FLASH + 0x270EC] = lambda e, _a: (events.append(("audio_i2s_reset",)), e.ret(0), True)[2]
+        emu.custom_hooks[FLASH + 0x28A30] = lambda e, _a: (events.append(("dac_clk_en", e.u.reg_read(A0))), e.ret(0), True)[2]
+        emu.custom_hooks[0x0002621A] = lambda e, _a: (events.append(("src_cfg", e.u.reg_read(A0))), e.ret(0), True)[2]
+        emu.custom_hooks[0x000E034C] = lambda e, _a: (
+            events.append(("rom_dac_spr_set", e.u.reg_read(A0), e.u.reg_read(A1), e.u.reg_read(A2), e.u.reg_read(A3))),
+            e.ret(0),
+            True,
+        )[2]
         emu.custom_hooks[FLASH + 0x89910] = lambda e, _a: (events.append(("usb_uac_stop",)), e.ret(0), True)[2]
         emu.custom_hooks[FLASH + 0x20C28] = lambda e, _a: (events.append(("aux_get_ch",)), e.ret(0x5A), True)[2]
         emu.custom_hooks[FLASH + 0x20E74] = lambda e, _a: (
@@ -340,30 +350,30 @@ def _case_u09_pop_guard_and_ble_keepalive(
     assert ev == [("i2s_exit",)], f"T-01 第二次连续调用应幂等跳过 I2C/mdelay：{ev}"
     total_abi += emu.abi_checked_calls
 
-    # --- T-02: v2_acm_i2s_reinit_safe (0x1001D6DA) 翻转顺序、零提前 0x03、I2S+15ms 后解静音 ---
+    # --- T-02: v2_acm_i2s_reinit_safe (0x1001D6DA) 非桩化 0x100270EC：翻转顺序、保留 96 kHz 与 0x142FC ---
     emu, ev = make_emu()
     emu.write_u(0x0002BBDF, 0, 1)
     emu.write_u(0x4E575, 0, 1)
     emu.write_u(0x4E53E, 0x0A, 1)  # 96 kHz 分支
+    emu.write_u(0x4E53F, 0x0A, 1)
     emu.write_u(0x4E4C0, 4, 1)     # BT 模式
     emu.write_u(0x1420C, 0x8000, 2)
+    emu.write_u(0x142FC, 6, 4)     # SPDIF 速率缓存不得被清零
     emu.run(FLASH + 0x1D6DA, stop=DONE, seed_sentinels=True)
     unmute_idxs = [i for i, e in enumerate(ev) if e[0] == "i2c" and e[2] == 4 and e[3] == 0x03]
     cfg_idx = next(i for i, e in enumerate(ev) if e[0] == "i2s_cfg_init")
-    rst_idx = next(i for i, e in enumerate(ev) if e[0] == "audio_i2s_reset")
+    clk_idx = next(i for i, e in enumerate(ev) if e == ("dac_clk_en", 1))
+    spr_idx = next(i for i, e in enumerate(ev) if e == ("rom_dac_spr_set", 0x00, 0x04, 0x00, 0x07))
     tbl_1845 = [e for e in ev if e[0] == "acm_tbl" and e[2] == ACM_INIT_TABLE_PAIRS]
-    assert len(tbl_1845) == 2 and all(e[3] == 0x04 and e[4] == 0x0E for e in tbl_1845), (
-        f"T-02 1845 对表末必须保持 0x0E：{tbl_1845}"
-    )
-    assert len(unmute_idxs) == 2, f"T-02 结束时应且仅应对双片写 2 次 P00:04=0x03：{unmute_idxs}"
-    assert cfg_idx < rst_idx < unmute_idxs[0], f"T-02 时序错误：cfg={cfg_idx}, rst={rst_idx}, unmute={unmute_idxs}"
-    assert ("mdelay", 15) in ev[rst_idx : unmute_idxs[0]], "T-02 缺少 audio_i2s_reset 后 mdelay(15)"
-    # 严禁在 reinit 期间写除 P00:00 / P00:04 外的任何 I2C 寄存器
+    assert len(tbl_1845) == 2 and all(e[3] == 0x04 and e[4] == 0x0E for e in tbl_1845), f"T-02 1845 对表异常：{tbl_1845}"
+    assert emu.read_u(0x4E53E, 1) == 0x0A and emu.read_u(0x4E53F, 1) == 0x0A, "T-02 必须保留 SYS+0x52/53 == 0x0A"
+    assert emu.read_u(0x142FC, 4) == 6, "T-02 不得抹除 0x142FC SPDIF 采样率缓存"
+    assert len(unmute_idxs) == 2 and cfg_idx < clk_idx < spr_idx < unmute_idxs[0]
+    assert ("mdelay", 15) in ev[spr_idx : unmute_idxs[0]], "T-02 缺少保留采样率复位后 mdelay(15)"
     for e in ev:
         if e[0] == "i2c":
             assert e[2] in (0, 4), f"T-02 越界写入 ACM 寄存器：{e}"
-    assert emu.read_u(0x0002BBDF, 1) == 0, f"T-02 返回后状态字节未清零：{emu.read_u(0x0002BBDF, 1):#x}"
-    assert emu.read_u(0x1420C, 2) == 0x82D8, f"T-02 0x1420C 应保留 bit15 并置 0x2D8：{emu.read_u(0x1420C, 2):#x}"
+    assert emu.read_u(0x0002BBDF, 1) == 0 and emu.read_u(0x1420C, 2) == 0x82D8
     total_abi += emu.abi_checked_calls
 
     # --- T-03: 物理键去冗余 (0x1001E326) ---

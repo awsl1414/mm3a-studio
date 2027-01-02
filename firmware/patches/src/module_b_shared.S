@@ -28,13 +28,8 @@ v2_set_lr_reverse:
     sb   a0, LR_REV_LO(a5)
     c.mv a2, a1
     c.li a1, ~V2_FLAG_LR_REVERSE
-#ifdef V2_ENABLE_FULL
     c.jal .Lupd_flag_opt_sync
-    jal  ra, v2_acm_reinit_with_bal
-#else
-    jal  ra, .Lupd_flag_opt_sync
-    jal  ra, stock_acm_i2s_reinit
-#endif
+    jal  ra, v2_acm_reload_safe        /* 仅软静音重载 ACM8625S + 平衡/单声道恢复，零触碰 I2S/时钟/SYS+0x52 */
     jalr zero, tp, 0xc2
 
 /* 内部助手：a0=new_bit, a1=clear_mask, a2=persist(0=仅RAM/1=刷盘) */

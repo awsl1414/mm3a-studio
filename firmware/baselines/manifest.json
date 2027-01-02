@@ -155,7 +155,7 @@
       "runtimeVaEndHex": "0x1001A7FF",
       "sizeBytes": 316,
       "region": "xip_text",
-      "purpose": "全三档共享（位于 lock_code_fota 之外，跨 1.2.3/1.2.4/1.2.5 全零、0 引用）：双 ACM8625S 软静音斜坡 (0x0F->15ms->0x0E) 幂等状态机、v2_acm_i2s_reinit_safe 时序翻转、物理键去冗余、用户手动静音跨模保护、hw_spk_unmute 同步解静音，及尾部全三档共享 PEQ Biquad 安全护栏 v2_peq_biquad_safe（42 B，封堵原厂 E-20 0xFF 零除炸音）"
+      "purpose": "全三档共享（位于 lock_code_fota 之外，跨 1.2.3/1.2.4/1.2.5 全零、0 引用）：双 ACM8625S 软静音斜坡 (0x0F->15ms->0x0E) 幂等状态机、v2_acm_i2s_reinit_safe 时序翻转、v2_audio_i2s_reset_preserve_sr 保留当前采样率复位、物理键去冗余、用户手动静音跨模保护、hw_spk_unmute 同步解静音，及尾部全三档共享 PEQ Biquad 安全护栏 v2_peq_biquad_safe（42 B，封堵原厂 E-20 0xFF 零除炸音）"
     },
     {
       "id": "C7",
@@ -803,7 +803,7 @@
       "runtimeVaHex": "0x1000C0F4",
       "lengthBytes": 4,
       "stockBytesHex": "fcc10010",
-      "purpose": "HID 0x30 跳转表槽位（修复 LEN=1 通过 Hub Gu() + 立即调 0x1001D6DA + NVRAM 持久）"
+      "purpose": "HID 0x30 跳转表槽位（修复 LEN=1 通过 Hub Gu() + 仅软静音重载 ACM8625S v2_acm_reload_safe 零破坏 I2S/96k 时钟 + NVRAM 持久）"
     },
     {
       "id": "uac1_fu2_cfg_descriptor",
@@ -893,7 +893,16 @@
       "runtimeVaHex": "0x1001D6DA",
       "lengthBytes": 4,
       "stockBytesHex": "e702c208",
-      "purpose": "翻转 stock_acm_i2s_reinit 错误顺序：嵌套持锁 POP_DEFER_UNMUTE -> acm_init_all(16) 全程保持 0x0E -> 重配 I2S 与复位时钟 -> 15 ms 稳定后再按最外层所有权受控解静音"
+      "purpose": "翻转 stock_acm_i2s_reinit 错误顺序：嵌套持锁 POP_DEFER_UNMUTE -> acm_init_all(16) 全程保持 0x0E -> 重配 I2S 与保留当前采样率复位 -> 15 ms 稳定后再按最外层所有权受控解静音"
+    },
+    {
+      "id": "pop_audio_i2s_reset_sr",
+      "module": "Module Pop Guard",
+      "xcodOffsetHex": "0x01D6FC",
+      "runtimeVaHex": "0x1001D6FC",
+      "lengthBytes": 4,
+      "stockBytesHex": "ef90101f",
+      "purpose": "替换 stock_acm_i2s_reinit 尾部硬编码 48 kHz 的 stock_audio_i2s_reset() 调用：经 C18 v2_audio_i2s_reset_preserve_sr 执行 dac_clk_en(1) + stock_dac_spr_set(SYS+0x52)，保留 48k/96k/192k/176.4k 时钟及 44.1k/88.2k 0x4E592，不抹除 0x142FC SPDIF 采样率缓存（勘误 E-21）"
     },
     {
       "id": "pop_acm_reinit_dirty",
@@ -947,7 +956,7 @@
       "runtimeVaHex": "0x1001E1DC",
       "lengthBytes": 4,
       "stockBytesHex": "eff00ffc",
-      "purpose": "挂钩 MSG 0x793 采样率重初始化 (0x1001E1DC)：全三档纵深防护 USB/BT LDAC/光纤/同轴 S/PDIF 跨采样率切换，嵌套持锁 POP_DEFER_UNMUTE + 软静音 + acm_init_all(16) + i2s_cfg_init + 平衡/单声道恢复 + 15 ms 后受控解静音"
+      "purpose": "挂钩 MSG 0x793 采样率重初始化 (0x1001E1DC，同时导出 v2_acm_reload_safe 供 L/R 互换与单声道关闭共用)：对齐原厂 0x1001E1DA 语义，嵌套持锁 POP_DEFER_UNMUTE + 软静音 + acm_init_all(16) + 平衡/单声道恢复 + 15 ms 后受控解静音，零调用 stock_i2s_cfg_init 避免破坏 0x118/0x504 时钟（勘误 E-21）"
     },
     {
       "id": "msg794_flash_wear_guard",
@@ -1307,7 +1316,7 @@
       "runtimeVaHex": "0x10027D42",
       "lengthBytes": 4,
       "stockBytesHex": "ef509f99",
-      "purpose": "BLE GAIA F30 L/R 写入时同步持久化至 v2_cfg_t 再调用 0x1001D6DA"
+      "purpose": "BLE GAIA F30 L/R 写入时同步持久化至 v2_cfg_t 再经 v2_acm_reload_safe 仅软静音重载 ACM8625S（零破坏 I2S/96k 时钟，勘误 E-21）"
     },
     {
       "id": "gaia_f5_0a05_18band",

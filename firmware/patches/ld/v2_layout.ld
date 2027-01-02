@@ -48,6 +48,7 @@ SECTIONS {
     .cave_m2     0x1001CA60 : { KEEP(*(.cave_m2)) }     :xip
     .cave_c5     0x1001CB28 : { KEEP(*(.cave_c5)) KEEP(*(.cave_c5_peq)) } :xip
     .hook_01d6da 0x1001D6DA : { KEEP(*(.hook_01d6da)) } :xip
+    .hook_01d6fc 0x1001D6FC : { KEEP(*(.hook_01d6fc)) } :xip
     .hook_01d704 0x1001D704 : { KEEP(*(.hook_01d704)) } :xip
     .hook_01d73c 0x1001D73C : { KEEP(*(.hook_01d73c)) } :xip
     .hook_01d9ec 0x1001D9EC : { KEEP(*(.hook_01d9ec)) } :xip

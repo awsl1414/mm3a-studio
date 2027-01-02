@@ -577,40 +577,50 @@ def run_u07_matrix_c_acoustic(_make_harness, _hid, _f31) -> int:
             words = [struct.unpack(">I", bytes(mono_regs[(chip, b + i)] for i in range(4)))[0] for b in (0x20, 0x24, 0x28, 0x2C)]
             assert words == [0x005A8279, 0x005A8279, 0xFFA57D87, 0xFFA57D87]
 
-        # 关闭单声道 -> 必须先 acm_i2s_reinit，再自动重应用非零平衡 (0x5C + 0x58)
+        # 关闭单声道 -> 经 v2_acm_reload_safe 软静音重载 ACM8625S + 自动重应用平衡（零调用 acm_i2s_reinit）
         st_ac["events"].clear()
         if trigger == "hid":
             _hid(emu_ac, bytes([0x4B, 0x01, 0x3D, 0x02, 0x02, 0x00]))
         else:
             r_m0 = _f31(emu_ac, 0x0F, bytes([0x02, 0x00]))
             assert r_m0 == bytes([0x00, 0x1D, 0x3F, 0x0F, 0x02, 0x00])
-        assert st_ac["events"][0] == ("acm_i2s_reinit",)
-        reapplied_chips = {ev[1] for ev in st_ac["events"][1:] if ev[0] == "i2c_write" and ev[2] == 0x7C}
+        assert ("acm_i2s_reinit",) not in st_ac["events"], f"{trigger} 关单声道严禁调用 acm_i2s_reinit"
+        init_idx = st_ac["events"].index(("acm_init_all", 16))
+        reapplied_chips = {ev[1] for ev in st_ac["events"][init_idx + 1 :] if ev[0] == "i2c_write" and ev[2] == 0x7C}
         assert reapplied_chips == {0x58, 0x5C}, f"{trigger} 关单声道后未重应用平衡：{st_ac['events']}"
 
-    # 切 L/R (HID 0x30) + 采样率重初始化 (0x100237C0) + 开机功放初始化 (0x10024E82) 均重应用平衡
-    for label, fn in (
-        ("hid_30", lambda: _hid(emu_ac, bytes([0x4B, 0x01, 0x30, 0x02, 0x01, 0x00]))),
-        ("sr_reinit", lambda: emu_ac.run(FLASH + 0x237C0, stop=FLASH + 0x237C4, check_callee_saved=True)),
-        ("boot_reinit", lambda: emu_ac.run(FLASH + 0x24E82, stop=FLASH + 0x24E86, check_callee_saved=True)),
+    # 切 L/R (HID 0x30) 走 v2_acm_reload_safe（零 acm_i2s_reinit）；0x100237C0 与 0x10024E82 走 v2_acm_reinit_with_bal，均重应用平衡
+    for label, fn, expect_i2s_reinit in (
+        ("hid_30", lambda: _hid(emu_ac, bytes([0x4B, 0x01, 0x30, 0x02, 0x01, 0x00])), False),
+        ("sr_reinit", lambda: emu_ac.run(FLASH + 0x237C0, stop=FLASH + 0x237C4, check_callee_saved=True), True),
+        ("boot_reinit", lambda: emu_ac.run(FLASH + 0x24E82, stop=FLASH + 0x24E86, check_callee_saved=True), True),
     ):
         st_ac["events"].clear()
         fn()
-        assert st_ac["events"][0] == ("acm_i2s_reinit",), f"{label} 未调 acm_i2s_reinit"
-        chips = {ev[1] for ev in st_ac["events"][1:] if ev[0] == "i2c_write" and ev[2] == 0x7C}
+        if expect_i2s_reinit:
+            assert st_ac["events"][0] == ("acm_i2s_reinit",), f"{label} 未调 acm_i2s_reinit"
+            start_idx = 1
+        else:
+            assert ("acm_i2s_reinit",) not in st_ac["events"], f"{label} 严禁调用 acm_i2s_reinit"
+            start_idx = st_ac["events"].index(("acm_init_all", 16)) + 1
+        chips = {ev[1] for ev in st_ac["events"][start_idx:] if ev[0] == "i2c_write" and ev[2] == 0x7C}
         assert chips == {0x58, 0x5C}, f"{label} 后未重应用平衡衰减"
     # 开启单声道 (0x2BBF5=1) 后，触发采样率重初始化 (0x100237C0) 与切 L/R (HID 0x30) 必须同步重应用平衡与单声道矩阵
     _hid(emu_ac, bytes([0x4B, 0x01, 0x3D, 0x02, 0x02, 0x01]))
     assert emu_ac.read_u(0x2BBF5) == 1
-    for label, fn in (
-        ("sr_reinit_mono", lambda: emu_ac.run(FLASH + 0x237C0, stop=FLASH + 0x237C4, check_callee_saved=True)),
-        ("hid_30_mono", lambda: _hid(emu_ac, bytes([0x4B, 0x01, 0x30, 0x02, 0x00, 0x00]))),
+    for label, fn, expect_i2s_reinit in (
+        ("sr_reinit_mono", lambda: emu_ac.run(FLASH + 0x237C0, stop=FLASH + 0x237C4, check_callee_saved=True), True),
+        ("hid_30_mono", lambda: _hid(emu_ac, bytes([0x4B, 0x01, 0x30, 0x02, 0x00, 0x00])), False),
     ):
         st_ac["events"].clear()
         st_ac["i2c_writes"].clear()
         fn()
         assert emu_ac.read_u(0x2BBF5) == 1
-        assert st_ac["events"][0] == ("acm_i2s_reinit",), f"{label} 未调 acm_i2s_reinit"
+        if expect_i2s_reinit:
+            assert st_ac["events"][0] == ("acm_i2s_reinit",), f"{label} 未调 acm_i2s_reinit"
+        else:
+            assert ("acm_i2s_reinit",) not in st_ac["events"], f"{label} 严禁调用 acm_i2s_reinit"
+            assert ("acm_init_all", 16) in st_ac["events"], f"{label} 未调 acm_init_all(16)"
         bal_chips = {ev[1] for ev in st_ac["events"] if ev[0] == "i2c_write" and ev[2] == 0x7C}
         assert bal_chips == {0x58, 0x5C}, f"{label} 未重应用平衡衰减"
         unmute_idx = st_ac["events"].index(("acm_unmute",))

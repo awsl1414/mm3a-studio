@@ -415,6 +415,13 @@ def create_v2_harness(xcod: bytes) -> tuple[RV32Emulator, dict[str, object]]:
         e.ret(0)
         return True
 
+    def on_acm_init_all(e: RV32Emulator, _a: int) -> bool:
+        arg = e.u.reg_read(A0) & 0xFFFFFFFF
+        state["events"].append(("acm_init_all", arg))
+        e.record("acm_init_all", arg)
+        e.ret(0)
+        return True
+
     # 真位操作 I2C 原语模拟器（供 v2-debug HID 0x3D sub 0x80 端到端实测）
     def on_i2c_start(e: RV32Emulator, _a: int) -> bool:
         bus = state["i2c_bus"]
@@ -481,6 +488,7 @@ def create_v2_harness(xcod: bytes) -> tuple[RV32Emulator, dict[str, object]]:
     emu.custom_hooks[FLASH + 0x1D92C] = on_acm_mute
     emu.custom_hooks[FLASH + 0x1D964] = on_acm_unmute
     emu.custom_hooks[FLASH + 0x1D6DA] = on_acm_reinit
+    emu.custom_hooks[FLASH + 0x1D99C] = on_acm_init_all
     emu.custom_hooks[FLASH + 0x1D4C4] = on_i2c_start
     emu.custom_hooks[FLASH + 0x1D53C] = on_i2c_stop
     emu.custom_hooks[FLASH + 0x1D58E] = on_i2c_write_byte

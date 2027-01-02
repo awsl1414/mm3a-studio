@@ -102,7 +102,7 @@ v2_acm_apply_bal_chip:
 /* 一键单声道 -3 dB 下混（a0=en 0/1 -> a0=0/1；强制仅临时，绝不写 Flash）
  * 开启：嵌套持锁 POP_DEFER_UNMUTE -> 幂等软静音 (0x0F->15ms->0x0E) -> 写双箱 P04:0x20..0x2F
  *       (Ch2 180° 反相) 并归位 P00:00=0 -> 最外层受控解静音；
- * 关闭：调用 v2_acm_reinit_with_bal 恢复原厂立体声并自动重应用当前平衡衰减。
+ * 关闭：调用 v2_acm_reload_safe 恢复原厂立体声并自动重应用当前平衡衰减（零触碰 I2S/时钟）。
  */
 .globl v2_apply_mono_downmix
 v2_apply_mono_downmix:
@@ -112,7 +112,7 @@ v2_apply_mono_downmix:
     lui  a4, V2_RAM_HI
     sb   a0, V2_VOL_MONO_EN_OFF(a4)
     c.bnez a0, .Lmono_on
-    jal  ra, v2_acm_reinit_with_bal
+    jal  ra, v2_acm_reload_safe
     c.j  .Lmono_ok
 .Lmono_on:
     jal  t1, v2_pop_defer_enter_t1

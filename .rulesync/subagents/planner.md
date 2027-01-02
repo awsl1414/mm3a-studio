@@ -11,7 +11,7 @@ claudecode:
 
 ## 开始规划前必读
 - 查阅 `docs/FEATURE_TREE.md`（产品边界与显式非目标）、`docs/ARCHITECTURE.md`（Monorepo、双轨能力模型、双窗口与 5 端传输）、`docs/ROADMAP.md`（演进阶段）、`openspec/specs/`（已归档主规格）。
-- 凡涉及硬件、HID/GAIA/UAC1、NVRAM、`.fot`、OTA 或 DSP，必读 `docs/HARDWARE_PROTOCOL_SPEC.md`（含勘误 E-01..E-20）、`docs/REAL_DEVICE_VERIFICATION_SOP.md` 与 `firmware/baselines/manifest.json`。
+- 凡涉及硬件、HID/GAIA/UAC1、NVRAM、`.fot`、OTA 或 DSP，必读 `docs/HARDWARE_PROTOCOL_SPEC.md`（含勘误 E-01..E-21）、`docs/REAL_DEVICE_VERIFICATION_SOP.md` 与 `firmware/baselines/manifest.json`。
 - 凡涉及水月雨社区、账号同步、CLI JSON 或守护进程 RPC，必读 `docs/MOONDROP_COMMUNITY_API.md` 与 `api/` 权威契约；涉及 Android 构建必读 `packaging/android/ANDROID_BUILD.md`。
 - 对照 `.rulesync/rules/` 全部工程规范（SSOT、i18n 零硬编码、无魔术数字、生产零 `unwrap`/`expect`、硬件安全与 `performance-and-decoupling.md` 反熵增六道防线）。
 

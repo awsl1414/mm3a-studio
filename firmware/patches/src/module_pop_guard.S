@@ -28,6 +28,10 @@
 .section .hook_01d6da, "ax"
     j    v2_acm_i2s_reinit_safe
 
+/* 替换 0x1001D6FC (原厂 stock_audio_i2s_reset 硬编码 dac_spr_set(0)=48kHz)：保留当前 SYS+0x52 时钟与 0x142FC */
+.section .hook_01d6fc, "ax"
+    j    v2_audio_i2s_reset_preserve_sr
+
 .section .hook_01d704, "ax"
     j    v2_pop_reinit_if_dirty
 
@@ -170,16 +174,23 @@ v2_acm_i2s_reinit_safe:
     c.mv s0, a3                        /* s0 = 外层是否已持锁 POP_DEFER_UNMUTE */
     c.li a0, 16
     jal  ra, stock_acm_init_all
-    c.jal .Lreinit_stock_i2s           /* 执行原厂 0x1001D6E2..0x1001D700 (含 I2S 重配与复位) */
-    c.li a0, 15
-    c.jal v2_pop_mdelay
-    c.mv a0, s0
-    jal  ra, v2_pop_defer_exit         /* 仅最外层清 POP_DEFER_UNMUTE 并受控解静音 */
-    jalr zero, tp, 0xbe                /* pop ra, s0, ret */
+    c.jal .Lreinit_stock_i2s           /* 执行原厂 0x1001D6E2..0x1001D6FB + .hook_01d6fc 保留采样率复位 */
+    j    v2_pop_mdelay15_exit_s0       /* 复用 C20：mdelay(15) + 最外层 v2_pop_defer_exit(s0) + pop ra,s0 */
 
 .Lreinit_stock_i2s:
     jalr t0, tp, 0x8c
     j    stock_acm_i2s_reinit_tail
+
+/* 替换 0x1001D6FC (tail-call 继承 .Lreinit_stock_i2s 的 tp+0x8c 栈帧)：
+ * 按当前 SYS+0x52 (0x4E53E) 恢复 DAC/I2S 时钟，保留 48k/96k/192k/176.4k 及 44.1k/88.2k 0x4E592，不抹除 0x142FC */
+.globl v2_audio_i2s_reset_preserve_sr
+v2_audio_i2s_reset_preserve_sr:
+    c.li a0, 1                         /* 2 B */
+    jal  ra, stock_dac_clk_en          /* 4 B: 0x10028A30(1) */
+    lui  a5, SYS_HI                    /* 4 B */
+    lbu  a0, SAMPLE_RATE_LO(a5)        /* 4 B: a0 = *(u8*)0x4E53E (SYS+0x52) */
+    jal  ra, stock_dac_spr_set         /* 4 B: 0x10027022(cur_sr) -> 恢复 0x118 & 0x504 */
+    c.j  .Lc18_ret_ra                  /* 2 B: jalr zero, tp, 0xc2 (pop ra, ret) */
 
 /* 物理模式键钩子 (0x1001E326)：常态 (0x4E55A!=0) 跳过 300 ms 冗余初始化，仅软静音 */
 .globl v2_btn_mode_acm_guard
@@ -417,8 +428,12 @@ v2_pop_sr_set:
     jalr t0, tp, 0x84                  /* push ra, s0（精确匹配原厂 0x10027022 序言） */
     j    stock_dac_spr_set_body        /* 0x10027026..0x100270E8（末尾 pop ra, s0 返回） */
 
-/* MSG 0x793 纵深防护钩子 (0x1001E1DC)：覆盖 USB、BT LDAC、光纤/同轴 S/PDIF 采样率变更兜底 */
+/* 仅重载双片 ACM8625S 并恢复平衡/单声道（零触碰 I2S DMA/时钟/SYS+0x52）：
+ * 供 MSG 0x793 (0x1001E1DC)、L/R 互换 (HID 0x30 / GAIA F30) 与单声道关闭 (HID 0x3D/F31) 共用，
+ * 对齐原厂 1.2.5 0x1001E1DA 语义，杜绝 stock_i2s_cfg_init 覆盖 0x118=0x09 (48k) 与 0x504=0x181。 */
+.globl v2_acm_reload_safe
 .globl v2_pop_msg793_safe
+v2_acm_reload_safe:
 v2_pop_msg793_safe:
     jalr t0, tp, 0x84                  /* push ra, s0 */
     jal  t1, v2_pop_defer_enter_t1
@@ -426,13 +441,13 @@ v2_pop_msg793_safe:
     jal  ra, v2_acm_soft_mute_delay
     c.li a0, 16
     jal  ra, stock_acm_init_all
-    c.lui a0, 0x14
-    addi a0, a0, 0x20C
-    jal  ra, stock_i2s_cfg_init
 .Lpop_post_reinit_tail:
 #ifdef V2_ENABLE_FULL
     c.jal v2_pop_reapply_amp_state
 #endif
+.globl v2_pop_mdelay15_exit_s0
+.Lpop_mdelay15_exit_s0:
+v2_pop_mdelay15_exit_s0:
     c.li a0, 15
     jal  ra, v2_pop_mdelay
 .Lpop_exit_s0:

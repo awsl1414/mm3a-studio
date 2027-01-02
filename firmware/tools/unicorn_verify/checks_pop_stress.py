@@ -17,6 +17,7 @@ from .rom_stubs import (
     A0,
     A1,
     A2,
+    A3,
     A5,
     ACM_INIT_TABLE_PAIRS,
     DONE,
@@ -42,6 +43,7 @@ class AcmBusMonitor:
         self.soft_mute_waited_ms: int = 0
         self.clean_muted: dict[int, bool] = {0x58: False, 0x5C: False}
         self.p04_writes: dict[tuple[int, int], int] = {}
+        self.acm_tbl_ptrs: list[tuple[int, int, int]] = []
         self.unmute_sr_snapshots: list[tuple[int, int, int]] = []
         self.on_mdelay_cb = None
 
@@ -127,6 +129,7 @@ class AcmBusMonitor:
                 assert last_reg == 0x04 and last_val == 0x0E
                 self.page[chip] = 0
                 self.reg04[chip] = last_val
+            self.acm_tbl_ptrs.append((chip, cnt, ptr))
             self.events.append(("acm_tbl", chip, cnt, last_reg, last_val))
             e.ret(0)
             return True
@@ -136,7 +139,15 @@ class AcmBusMonitor:
                 f"时钟切换违例：ROM dac_spr_set (0x000E034C) 执行时双片未完成 0x0F->15ms->0x0E 软静音！"
                 f"reg04={self.reg04}, clean_muted={self.clean_muted}"
             )
-            self.events.append(("rom_dac_spr_set", e.u.reg_read(A0), e.u.reg_read(A1)))
+            self.events.append(
+                (
+                    "rom_dac_spr_set",
+                    e.u.reg_read(A0),
+                    e.u.reg_read(A1),
+                    e.u.reg_read(A2),
+                    e.u.reg_read(A3),
+                )
+            )
             e.ret(0)
             return True
 
@@ -346,27 +357,35 @@ def run_pop_stress_tests(
             assert emu.read_u(0x4E53E, 1) == 0x00 and emu.read_u(0x4E53F, 1) == 0x00
             assert not [e for e in mon.events if e[0] == "acm_tbl"], "T-11d 同族 44.1k<->48k 不应全复位"
 
-        # (e) MSG 0x793 兜底路径 (0x1001E1DA..0x1001E1E0，模拟光纤/同轴 S/PDIF 或 BT LDAC 切 96k)
+        # (e) MSG 0x793 兜底路径 (0x1001E1DA..0x1001E1E0，对齐原厂 0x1001E1DA 语义：仅重载 ACM，严禁调用 stock_i2s_cfg_init 破坏 0x118/0x504)
         mon.events.clear()
         mon.p04_writes.clear()
+        mon.acm_tbl_ptrs.clear()
         mon.unmute_sr_snapshots.clear()
         emu.write_u(0x4E53E, 0x0A, 1)
         emu.write_u(0x4E53F, 0x00, 1)
         emu.run(FLASH + 0x1E1DA, stop=FLASH + 0x1E1E0, seed_sentinels=False)
-        assert emu.read_u(0x4E53F, 1) == 0x0A
-        assert ("i2s_cfg_init", 0x1420C) in mon.events
+        assert emu.read_u(0x4E53E, 1) == 0x0A and emu.read_u(0x4E53F, 1) == 0x0A
+        assert not any(e[0] == "i2s_cfg_init" for e in mon.events), (
+            f"T-11e MSG 0x793 严禁调用 stock_i2s_cfg_init 覆盖 0x118=0x09/0x504=0x181：{mon.events}"
+        )
+        assert not any(e[0] == "rom_dac_spr_set" for e in mon.events), (
+            f"T-11e MSG 0x793 不得改写 DAC/I2S 时钟：{mon.events}"
+        )
+        tbl_1845 = [i for i, e in enumerate(mon.events) if e[0] == "acm_tbl" and e[2] == ACM_INIT_TABLE_PAIRS]
+        assert len(tbl_1845) == 2
         if is_full:
             _verify_bal_mono_p04(mon.p04_writes, 40, 20)
         if user_muted:
             assert not mon.unmute_sr_snapshots and mon.reg04 == {0x58: 0x0E, 0x5C: 0x0E}
         else:
             assert len(mon.unmute_sr_snapshots) == 2
-            cfg_idx = mon.events.index(("i2s_cfg_init", 0x1420C))
+            last_tbl_idx = tbl_1845[-1]
             first_unmute_idx = next(
                 i for i, e in enumerate(mon.events) if e[0] == "i2c" and e[3] == 0x04 and e[4] == 0x03
             )
-            assert cfg_idx < first_unmute_idx
-            assert ("mdelay", 15) in mon.events[cfg_idx:first_unmute_idx]
+            assert last_tbl_idx < first_unmute_idx
+            assert ("mdelay", 15) in mon.events[last_tbl_idx:first_unmute_idx]
         assert mon.page == {0x58: 0, 0x5C: 0}
         total_abi += emu.abi_checked_calls
 
@@ -592,6 +611,11 @@ def run_pop_stress_tests(
             assert len(mon.unmute_sr_snapshots) == 2 and emu.read_u(0x0002BBDF, 1) == 0
         total_abi += emu.abi_checked_calls
 
+    from .checks_sr_reinit import run_sr_reinit_regression_tests
+
+    sr_reinit_res = run_sr_reinit_regression_tests(xcod, is_full)
+    total_abi += sr_reinit_res.pop("sr_reinit_abi_checked_calls")
+
     return {
         "t10_unstubbed_usb_400ms_zero_msg793_ok": True,
         "t11_live_sr_and_msg793_ok": True,
@@ -599,5 +623,6 @@ def run_pop_stress_tests(
         "t13_reinit_if_dirty_ok": True,
         "t14_reverse_upgrade_cold_boot_ok": True,
         "t15_sr_storm_nested_defer_page0_ok": True,
+        **sr_reinit_res,
         "stress_abi_checked_calls": total_abi,
     }

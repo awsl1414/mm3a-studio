@@ -641,7 +641,7 @@ Idx Name              Size     VMA      Type
             self.assertIn("ota_wdt_hard_reset", anchors, f"{pname} 缺少 .hook_01b6ca 硬复位钩子")
             self.assertIn("peq_18band_biquad_safe", anchors, f"{pname} 缺少全三档共享 .hook_026918 Biquad 安全护栏")
             self.assertIn("peq_cm_save_800_safe", anchors, f"{pname} 缺少全三档共享 .hook_0269a2 Page 8 落盘清洗钩子")
-            for pop_anchor in ("pop_sr_set_safe", "pop_msg793_safe", "pop_acm_reinit_dirty", "pop_usb_enter_settle"):
+            for pop_anchor in ("pop_audio_i2s_reset_sr", "pop_sr_set_safe", "pop_msg793_safe", "pop_acm_reinit_dirty", "pop_usb_enter_settle"):
                 self.assertIn(pop_anchor, anchors, f"{pname} 缺少全三档共享防爆音钩子 {pop_anchor}")
             self.assertIn("C20", b1["requiredCaves"], f"{pname} 必须启用全三档共享洞位 C20")
             biquad_safe_hook = anchors["peq_18band_biquad_safe"]
