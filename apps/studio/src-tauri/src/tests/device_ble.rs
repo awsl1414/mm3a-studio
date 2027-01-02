@@ -432,7 +432,7 @@ fn bt_stream_reflects_live_negotiated_codec_and_rate_instead_of_static_ldac_96k(
         average_peak: 1_000,
         sample_rate_hz: Some(48_000),
         clipping: false,
-        bt_state: Some(2),
+        bt_state: Some(1),
         bt_codec: Some(2),
         bt_latency_ms: Some(120),
         bt_game_mode: Some(false),

@@ -119,7 +119,7 @@ export function createMockSnapshot(track: FirmwareTrack = 'V2Full'): StudioSnaps
       average_peak: 13_500,
       sample_rate_hz: AUDIO_DEFAULTS.SAMPLE_RATE_96K_HZ,
       clipping: false,
-      bt_state: 0x02,
+      bt_state: 0x01,
       bt_codec: BT_CODEC_CODES.LDAC,
       bt_latency_ms: 60,
       bt_game_mode: false,
