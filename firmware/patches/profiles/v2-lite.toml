@@ -70,6 +70,7 @@ planned = [
   "bsp_vol_dec",
   "nvram_vol_save",
   "vol_max_init",
+  "ble_adv_interval_200ms",
 ]
 
 # Module A：13 B 原地补丁，恢复原厂 SDK 保留于 0x1000EC9C 的 UAC1 Feature Unit ID=2（勘误 E-03）。

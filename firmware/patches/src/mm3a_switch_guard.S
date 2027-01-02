@@ -44,11 +44,14 @@ source_packet:
     lui  t3, V2_RAM_HI
     lbu  t4, V2_CFG_FLAGS_OFF(t3)
     andi t4, t4, V2_FLAG_USB_KEEPALIVE
+    bnez t4, .Lsp_go_c4
+    lbu  t4, V2_POP_FLAGS_OFF(t3)
+    andi t4, t4, POP_BLE_USB_KA_TMP
     beqz t4, .Lsp_deny_full
 .Lsp_go_c4:
     j    v2_bg_packet_allowlist
 .Lsp_deny_full:
-    li   t3, 1
+    c.li t3, 1
     jr   t1
 #else
     j    usb_source_guard

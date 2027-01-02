@@ -1,10 +1,11 @@
 /* MOONDROP MM3A 统一固件 v2/v2.1/v2-debug 共享常量与 RAM/NVRAM 偏移定义 */
 
-/* R0 末尾保留 1 B 易失防爆音状态字节（0x0002BBDF，.fot 内保持全零，冷启自动清零） */
-.equ V2_POP_FLAGS_OFF,        -0x421   /* 0x0002BBDF: bit0=DEFER_UNMUTE, bit1=ACM_MUTED, bit2=ENTER_DEFER */
+/* R0 末尾保留 1 B 易失防爆音与 BLE USB 保活状态字节（0x0002BBDF，.fot 内保持全零，冷启自动清零） */
+.equ V2_POP_FLAGS_OFF,        -0x421   /* 0x0002BBDF: bit0=DEFER_UNMUTE, bit1=ACM_MUTED, bit2=ENTER_DEFER, bit3=BLE_USB_KA_TMP */
 .equ POP_DEFER_UNMUTE,        0x01
 .equ POP_ACM_MUTED,           0x02
 .equ POP_ENTER_DEFER,         0x04
+.equ POP_BLE_USB_KA_TMP,      0x08
 
 /* R1 共享 RWX RAM 镜像（0x0002BBE0..0x0002BBFF，相对 0x0002C000 的负偏移） */
 .equ V2_RAM_HI,               0x2C
@@ -22,7 +23,7 @@
 
 /* 易失控制块与扩展镜像（0x0002BBF0..0x0002BBFF，开机由 0x1003115E 自动清零） */
 .equ V2_VOL_COMMIT_REQ_OFF,   -0x410   /* 0x0002BBF0: u8 v2_flash_commit_req */
-.equ V2_VOL_EXT_FLAGS_OFF,    -0x40F   /* 0x0002BBF1: u8 v2_ext_flags (bit0=multipoint, bit1=bt_game) */
+.equ V2_VOL_EXT_FLAGS_OFF,    -0x40F   /* 0x0002BBF1: bits[1:0]=持久镜像(0xD0), bits[3:2]=会话易失运行态(暖重启保活) */
 .equ V2_VOL_VER_OFF,          -0x40E   /* 0x0002BBF2: u8 v2_patch_major_minor (0x20) */
 .equ V2_VOL_PROFILE_OFF,      -0x40D   /* 0x0002BBF3: u8 v2_profile_id (1/2/3) */
 .equ V2_VOL_DEBUG_ARMED_OFF,  -0x40C   /* 0x0002BBF4: u8 v2_debug_armed (0=休眠) */
@@ -65,10 +66,14 @@
 .equ V2_FLAG_LED_MODE_MASK,   0x44     /* bit2(CUSTOM_RGB) | bit6(VU_RHYTHM) 严格互斥 */
 .equ V2_FLAG_VALID_MASK,      0x7F
 
-/* v2_cfg_ext flags 位掩码（对齐 manifest.json nvramLayoutExt.flagBits） */
+/* v2_cfg_ext flags 位掩码（对齐 manifest.json nvramLayoutExt.flagBits）
+ * 0x0002BBF1 拆分：bits[1:0] 为持久化镜像（落盘 0xD0 前严格 & 0x03），bits[3:2] 为上电会话运行态
+ */
 .equ V2_EXT_FLAG_MULTIPOINT,  0x01
 .equ V2_EXT_FLAG_BT_GAME,     0x02
 .equ V2_EXT_FLAG_VALID_MASK,  0x03
+.equ V2_RUN_MULTIPOINT,       0x04
+.equ V2_RUN_BT_GAME,          0x08
 
 /* 协议与 NVRAM 常量 */
 .equ V2_VOL_NVRAM_KEY,        0x04     /* 原厂 Page 0 0x04: master volume */

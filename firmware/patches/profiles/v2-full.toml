@@ -98,4 +98,6 @@ planned = [
   "gaia_dispatch_mux",
   "spp_gaia_guard",
   "led_ws2812b_filter",
+  "bt_low_lat_floor_set",
+  "bt_low_lat_floor_init",
 ]

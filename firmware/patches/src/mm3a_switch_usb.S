@@ -15,35 +15,34 @@
 .globl usb_source_handler
 usb_source_handler:
     /* s0 = input_buf, s2 = transfer_len, sp = 64 B reply buf */
-    li   a4, 4
-    bltu s2, a4, .Lusb2d_ret
-    li   a4, 64
-    bltu a4, s2, .Lusb2d_ret
+    addi a4, s2, -4
+    li   a3, 61
+    bgeu a4, a3, .Lusb2d_ret
     lbu  a5, 1(s0)
     li   a4, 0x80
     beq  a5, a4, .Lusb2d_get
-    li   a4, 0x01
-    bne  a5, a4, .Lusb2d_ret
+    c.addi a5, -1
+    c.bnez a5, .Lusb2d_ret
     /* SET：要求 s2>=5, in[3]==1, in[4]<5 */
-    li   a4, 5
-    bltu s2, a4, .Lusb2d_ret
+    c.li a3, 5
+    bltu s2, a3, .Lusb2d_ret
     lbu  a4, 3(s0)
-    li   a3, 1
-    bne  a4, a3, .Lusb2d_ret
+    c.addi a4, -1
+    c.bnez a4, .Lusb2d_ret
     lbu  a5, 4(s0)
-    li   a4, 5
-    bgeu a5, a4, .Lusb2d_ret
+    bgeu a5, a3, .Lusb2d_ret
     /* 目标为 USB (1) 且当前已在 Mode 6 或 19 时幂等返回，避免重启 USB 控制器 */
-    bne  a5, a3, .Lusb2d_switch
+    addi a4, a5, -1
+    c.bnez a4, .Lusb2d_switch
     lui  a4, SYS_HI
     lbu  a3, MODE_LO(a4)
-    li   a2, 6
-    beq  a3, a2, .Lusb2d_ret
-    li   a2, 19
-    beq  a3, a2, .Lusb2d_ret
+    c.addi a3, -6
+    c.beqz a3, .Lusb2d_ret
+    c.addi a3, -13
+    c.beqz a3, .Lusb2d_ret
 .Lusb2d_switch:
     la   a4, source_to_mode
-    add  a4, a4, a5
+    c.add a4, a5
     lbu  a5, 0(a4)
     lui  a4, SYS_HI
     sb   a5, MODE_LO(a4)
@@ -52,13 +51,13 @@ usb_source_handler:
 
 .Lusb2d_get:
     lbu  a4, 3(s0)
-    bnez a4, .Lusb2d_ret
+    c.bnez a4, .Lusb2d_ret
     lui  a4, SYS_HI
     lbu  a5, SOURCE_LO(a4)
-    li   a4, 5
+    c.li a4, 5
     bgeu a5, a4, .Lusb2d_ret
     li   a4, 0x002D804B                /* 4B 80 2D 00（保持与 mm3a-switch 兼容） */
-    sw   a4, 0(sp)
+    c.swsp a4, 0(sp)
     sb   a5, 4(sp)
     j    stock_hid_send
 
@@ -81,22 +80,26 @@ usb_source_guard:
     li   t3, 1
     jr   t1
 #else
-/* v2-full+ 背景模式判定：AUX/Coax/Opt 常驻，USB {6,19} 联动 usb_keepalive_en */
+/* v2-full+ 背景模式判定：AUX/Coax/Opt 常驻，USB {6,19} 联动持久 0x2BBE3 bit5 或易失 0x2BBDF bit3 */
 .globl v2_is_background_full
 v2_is_background_full:
     addi a4, a5, -7
     sltiu t1, a4, 3
     bnez t1, .Lka_ret
-    lui  a4, V2_RAM_HI
-    lbu  a4, V2_CFG_FLAGS_OFF(a4)
-    andi a4, a4, V2_FLAG_USB_KEEPALIVE
-    c.beqz a4, .Lka_ret
     addi a4, a5, -6
-    c.beqz a4, .Lka_yes
-    addi a4, a5, -19
+    c.beqz a4, 1f
+    c.addi a4, -13
     c.bnez a4, .Lka_ret
+1:
+    lui  a4, V2_RAM_HI
+    lbu  t1, V2_CFG_FLAGS_OFF(a4)
+    andi t1, t1, V2_FLAG_USB_KEEPALIVE
+    bnez t1, .Lka_yes
+    lbu  t1, V2_POP_FLAGS_OFF(a4)
+    andi t1, t1, POP_BLE_USB_KA_TMP
+    beqz t1, .Lka_ret
 .Lka_yes:
-    li   t1, 1
+    c.li t1, 1
 .Lka_ret:
     ret
 #endif

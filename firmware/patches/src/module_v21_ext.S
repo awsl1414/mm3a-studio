@@ -9,6 +9,15 @@
 
 #ifdef V2_ENABLE_FULL
 
+/* B2：一拖二 (0x17E54 == 2) 与游戏低延迟同时开启时，自动叠加 +40 ms 安全缓冲 (60->100 SBC / 80->120 AAC)
+ * 经 1.2.5 反汇编实证：0x10054E56 与 0x10054FA6 两处入口均已装载 a4 = 0x18000，且 t0/t1 完全空闲。
+ */
+.section .hook_054e56, "ax"
+    jal  t0, v2_bt_low_lat_floor
+
+.section .hook_054fa6, "ax"
+    jal  t0, v2_bt_low_lat_floor
+
 .section .cave_c6_vu, "ax"
 
 /* 填充 8 B VU 核心 [L:u16, R:u16, avg:u16, sr:u8, clip:u8] 至 a0 */
@@ -166,17 +175,9 @@ v2_apply_mono_downmix:
 .Lv21_r:
     j    stock_hid_return
 
-/* HID 0x3D (ACOUSTIC_CAL R/W + v2-debug sub 0x80/0x81 真 ACM8625S I2C 读写) */
+/* HID 0x3D (ACOUSTIC_CAL R/W；v2-debug 的 sub 0x80/0x81 经 C7 v2_dbg_hid_3d_mux 前置路由) */
 .globl v2_hid_3d_acoustic_cal
 v2_hid_3d_acoustic_cal:
-#ifdef V2_ENABLE_DEBUG
-    lbu  a4, 3(s0)
-    c.beqz a4, .Lv21_r
-    lbu  a3, 4(s0)
-    addi a2, a3, -0x80
-    sltiu a2, a2, 2
-    bnez a2, .L3d_dbg
-#endif
     c.jal .L3x_chk
     c.bnez a5, .L3d_g
     c.beqz a3, .L3d_bal
@@ -185,11 +186,6 @@ v2_hid_3d_acoustic_cal:
     c.mv a0, a1
     c.jal v2_apply_mono_downmix
     c.j  .Lv21_r
-
-#ifdef V2_ENABLE_DEBUG
-.L3d_dbg:
-    j    v2_dbg_acm_i2c_dispatch
-#endif
 
 .L3d_bal:
     /* [0x01, l_lo, l_hi, r_lo, r_hi, persist?(默认0)] */
@@ -300,4 +296,17 @@ v2_hid_3c_bt_ctrl:
     sh   a0, 6(sp)
     c.li a1, 4
     c.j  .L3x_snd
+
+/* B2 共享叶子助手（22 B）：a4=0x18000，仅改写 a4/t1，通过 jr t0 返回
+ * 单连 (0x17E54==1) 保持 60/80 ms 原契约；一拖二 (0x17E54==2) 自动 +40 ms -> 100/120 ms。
+ */
+.globl v2_bt_low_lat_floor
+v2_bt_low_lat_floor:
+    lbu  t1, -0x1ac(a4)                /* t1 = *(u8*)0x17E54 (max_acl_link) */
+    lhu  a4, -0x13c(a4)                /* a4 = *(u16*)0x17EC4 (60 ms) */
+    addi t1, t1, -2
+    bnez t1, 1f
+    addi a4, a4, 40
+1:
+    jr   t0
 #endif

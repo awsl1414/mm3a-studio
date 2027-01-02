@@ -12,6 +12,10 @@
 .section .hook_01ec58, "ax"
     j    ka_exit
 
+/* B1：将常驻 BLE ADV 广播间隔由原厂 60.0 ms (0x60) 放宽至 200.0 ms (0x140)，3.3x 降低单射频抢占 */
+.section .hook_05b46a, "ax"
+    addi a5, zero, 0x140
+
 .section .cave_m5, "ax"
 
 /* is_background：入参 a5=mode，仅改写 a4/t1，t1=1 表示背景保活模式 */

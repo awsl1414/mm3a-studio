@@ -20,6 +20,19 @@
 
 .section .cave_c7, "ax"
 
+/* v2-debug HID 0x3D 前置分流：sub 0x80/0x81 走 C10 真 I2C 调试，其余转交 C8 v2_hid_3d_acoustic_cal */
+.globl v2_dbg_hid_3d_mux
+v2_dbg_hid_3d_mux:
+    lbu  a4, 3(s0)
+    c.beqz a4, .Ldbg_r
+    lbu  a3, 4(s0)
+    c.srli a3, 1
+    addi a3, a3, -0x40
+    c.bnez a3, 1f
+    j    v2_dbg_acm_i2c_dispatch
+1:
+    j    v2_hid_3d_acoustic_cal
+
 .globl v2_hid_3e_debug_agent
 v2_hid_3e_debug_agent:
     jal  ra, v2_hid_chk_s2
@@ -28,10 +41,11 @@ v2_hid_3e_debug_agent:
     lbu  a5, 1(s0)
     lbu  a3, 4(s0)
     lui  a2, V2_RAM_HI
+    li   a1, 0x80
 
     c.beqz a3, .Ldbg_arm
-    lbu  a1, V2_VOL_DEBUG_ARMED_OFF(a2)
-    c.beqz a1, .Ldbg_r
+    lbu  a0, V2_VOL_DEBUG_ARMED_OFF(a2)
+    c.beqz a0, .Ldbg_r
     c.addi a3, -1
     c.beqz a3, .Ldbg_ring
     c.addi a3, -1
@@ -40,7 +54,6 @@ v2_hid_3e_debug_agent:
     j    stock_hid_return
 
 .Ldbg_arm:
-    li   a1, 0x80
     beq  a5, a1, .Larm_g
     c.addi a5, -1
     c.bnez a5, .Ldbg_r
@@ -51,7 +64,7 @@ v2_hid_3e_debug_agent:
     sb   a0, V2_VOL_DEBUG_ARMED_OFF(a2)
     ori  a0, a0, V2_DBG_EVT_DISARM     /* 0 -> 0xE0(DISARM), 1 -> 0xE1(ARM) */
     jal  ra, v2_dbg_ring_push
-    j    stock_hid_return
+    c.j  .Ldbg_r
 .Larm_g:
     c.li a1, 3
     jal  ra, v2_hid_write_hdr
@@ -61,10 +74,9 @@ v2_hid_3e_debug_agent:
     sb   a4, 5(sp)
     lbu  a4, V2_VOL_DBG_HEAD_OFF(a2)
     sb   a4, 6(sp)
-    j    stock_hid_send
+    c.j  .Ldbg_s
 
 .Ldbg_ring:
-    li   a1, 0x80
     beq  a5, a1, .Lrng_g
     c.addi a5, -1
     c.bnez a5, .Ldbg_r
@@ -72,7 +84,7 @@ v2_hid_3e_debug_agent:
     bltu a4, a1, .Ldbg_r
     lbu  a0, 5(s0)
     jal  ra, v2_dbg_ring_push
-    j    stock_hid_return
+    c.j  .Ldbg_r
 .Lrng_g:
     c.li a1, 7
     jal  ra, v2_hid_write_hdr
@@ -85,10 +97,10 @@ v2_hid_3e_debug_agent:
     addi a1, a2, V2_VOL_DBG_RING_OFF
     c.li a2, 5
     jal  ra, v2_copy_bytes
+.Ldbg_s:
     j    stock_hid_send
 
 .Ldbg_peek:
-    li   a1, 0x80
     bne  a5, a1, .Ldbg_r
     c.li a1, 6
     bltu a4, a1, .Ldbg_r
@@ -122,7 +134,7 @@ v2_hid_3e_debug_agent:
     c.addi a5, 8
     c.addi a3, -1
     c.bnez a3, 3b
-    j    stock_hid_return
+    c.j  .Ldbg_r
 
 .Lpeek_ok:
     c.mv a2, a0
@@ -138,7 +150,7 @@ v2_hid_3e_debug_agent:
     jal  ra, v2_copy_bytes
     li   a0, V2_DBG_EVT_PEEK
     jal  ra, v2_dbg_ring_push
-    j    stock_hid_send
+    c.j  .Ldbg_s
 
 .balign 4
 .Lpeek_win_tbl:

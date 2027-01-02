@@ -135,7 +135,11 @@ v2_hid_hi_dispatch:
 .Lto_3c:
     j    v2_hid_3c_bt_ctrl
 .Lto_3d:
+#ifdef V2_ENABLE_DEBUG
+    j    v2_dbg_hid_3d_mux
+#else
     j    v2_hid_3d_acoustic_cal
+#endif
 #ifdef V2_ENABLE_DEBUG
 .Lto_3e:
     j    v2_hid_3e_debug_agent

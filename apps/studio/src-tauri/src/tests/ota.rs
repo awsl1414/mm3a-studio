@@ -157,9 +157,9 @@ fn build_offline_patch_fot_enforces_stock_125_baseline_and_uses_full_builtin_bun
     let lite_bundle = mm3a_fot::builtin_patch_bundle("v2-lite", false).unwrap();
     let full_bundle = mm3a_fot::builtin_patch_bundle("v2-full", false).unwrap();
     let debug_bundle = mm3a_fot::builtin_patch_bundle("v2-debug", false).unwrap();
-    assert_eq!(lite_bundle.patches.len(), 77);
-    assert_eq!(full_bundle.patches.len(), 110);
-    assert_eq!(debug_bundle.patches.len(), 115);
+    assert_eq!(lite_bundle.patches.len(), 78);
+    assert_eq!(full_bundle.patches.len(), 113);
+    assert_eq!(debug_bundle.patches.len(), 118);
 
     let tmp_dir = unique_temp_dir("m3-baseline-lock");
     std::fs::create_dir_all(&tmp_dir).unwrap();
@@ -203,7 +203,7 @@ fn build_offline_patch_fot_enforces_stock_125_baseline_and_uses_full_builtin_bun
         assert_eq!(built.sha256, expected_sha);
         assert_eq!(
             built.sha256,
-            "c1d8a67ea26b9dc94540e77740694e956792895c2befcdad2ef8b782e8c1f3e1"
+            "7da75327e7e535c24d4baa88ad15d0dc2e1fd4006fb8ca3270fce3572e4f6015"
         );
     }
 

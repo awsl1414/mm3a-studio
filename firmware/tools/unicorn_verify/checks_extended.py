@@ -11,6 +11,7 @@ from .checks_adversarial import (
     _case_urt_dual_slot_roundtrip,
     _verify_xres_silent_pack_against_baseline,
 )
+from .checks_bt_fixes import run_bt_fixes_regression
 from .checks_core import _assert_uac_fu2_descriptor, _verify_uac_ep0_on_xcod
 from .checks_fine_vol import _case_u12_fine_volume_suite
 from .checks_ota_guard import (
@@ -584,7 +585,7 @@ def _case_u09_pop_guard_and_ble_keepalive(
             )
         total_abi += emu.abi_checked_calls
 
-    # --- T-09: BLE F23 SET USB 自动置位易失 RAM V2_FLAG_USB_KEEPALIVE (0x0002BBE3 |= 0x20, 0 Flash 写) ---
+    # --- T-09: BLE F23 SET USB 自动置位独立易失位 0x0002BBDF bit3 (0x08)，严禁污染 0x2BBE3 bit5 (BUG-FW2) ---
     t09_checked = False
     if is_full:
         emu, _ = make_emu()
@@ -613,34 +614,38 @@ def _case_u09_pop_guard_and_ble_keepalive(
             emu.u.reg_write(A2, transport)
             emu.run(FLASH + 0x28176, stop=DONE, seed_sentinels=True)
 
-        # (a) BLE (s2=1) F23 SET USB -> RAM 0x0002BBE3 |= 0x20, 0 Flash 写, is_background(19)==1
+        # (a) BLE (s2=1) F23 SET USB -> RAM 0x0002BBDF |= 0x08, 0x0002BBE3 bit5 == 0, 0 Flash 写, is_background(19)==1
         emu.write_u(0x0002BBE3, 0x00, 1)
+        emu.write_u(0x0002BBDF, 0x00, 1)
         emu.write_u(0x4E557, 0, 1)  # SOURCE = BT
         emu.write_u(0x4E4C0, 4, 1)  # MODE = 4
         send_f23_set(1, 1)
         assert emu.read_u(0x4E4C0, 1) == 19, "T-09a BLE F23 SET USB 应切 MODE 19"
-        assert (emu.read_u(0x0002BBE3, 1) & 0x20) == 0x20, "T-09a BLE F23 SET USB 必须自动置位 RAM V2_FLAG_USB_KEEPALIVE"
+        assert (emu.read_u(0x0002BBDF, 1) & 0x08) == 0x08, "T-09a BLE F23 SET USB 必须置位 0x2BBDF bit3 (POP_BLE_USB_KA_TMP)"
+        assert (emu.read_u(0x0002BBE3, 1) & 0x20) == 0x00, "T-09a BLE F23 SET USB 严禁污染持久镜像 0x2BBE3 bit5"
         assert flash_ops == [], f"T-09a 仅允许易失 RAM 置位，禁止写 Flash：{flash_ops}"
-        # 复验 is_background(19) 在 RAM 保活置位后返回 t1==1（绝不触发 bt_off）
+        # 复验 is_background(19) 在易失位 0x2BBDF bit3 置位后返回 t1==1（绝不触发 bt_off）
         emu.u.reg_write(A5, 19)
         emu.run(FLASH + 0x242E0, stop=DONE, seed_sentinels=True)
         assert emu.u.reg_read(T1) == 1, "T-09a 置位后 is_background(19) 必须返回 1"
 
         # (b) BLE (s2=1) F23 SET AUX -> 不误置 USB keepalive
         emu.write_u(0x0002BBE3, 0x00, 1)
+        emu.write_u(0x0002BBDF, 0x00, 1)
         emu.write_u(0x4E557, 0, 1)
         emu.write_u(0x4E4C0, 4, 1)
         send_f23_set(1, 2)
         assert emu.read_u(0x4E4C0, 1) == 7
-        assert (emu.read_u(0x0002BBE3, 1) & 0x20) == 0, "T-09b 非 USB 目标不得误置 USB keepalive"
+        assert (emu.read_u(0x0002BBDF, 1) & 0x08) == 0 and (emu.read_u(0x0002BBE3, 1) & 0x20) == 0
 
         # (c) SPP (s2=0) F23 SET USB -> 不置 BLE USB keepalive
         emu.write_u(0x0002BBE3, 0x00, 1)
+        emu.write_u(0x0002BBDF, 0x00, 1)
         emu.write_u(0x4E557, 0, 1)
         emu.write_u(0x4E4C0, 4, 1)
         send_f23_set(0, 1)
         assert emu.read_u(0x4E4C0, 1) == 19
-        assert (emu.read_u(0x0002BBE3, 1) & 0x20) == 0, "T-09c Classic SPP 路径不应置位 BLE USB keepalive"
+        assert (emu.read_u(0x0002BBDF, 1) & 0x08) == 0 and (emu.read_u(0x0002BBE3, 1) & 0x20) == 0
         assert flash_ops == []
         total_abi += emu.abi_checked_calls
         t09_checked = True
@@ -751,6 +756,7 @@ def check_patched_fot_regression(
     u09_res = _case_u09_pop_guard_and_ble_keepalive(
         patched_img.xcod, baseline_fot.xcod, is_full
     )
+    bt_fixes_res = run_bt_fixes_regression(patched_img.xcod, is_full)
     # Case U-RT: 1,674 块双槽往返 + XRES 静音包校验
     urt_res = _case_urt_dual_slot_roundtrip(
         baseline_fot.raw,
@@ -777,6 +783,7 @@ def check_patched_fot_regression(
         "u06": u06_res,
         "u07": u07_res,
         "u09": u09_res,
+        "bt_fixes": bt_fixes_res,
         "u12": u12_res,
         "urt": urt_res,
     }

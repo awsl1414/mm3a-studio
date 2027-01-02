@@ -305,7 +305,7 @@ v2_acm_p4:
     c.li a1, 0
     j    stock_acm_i2c_write_reg
 
-/* BLE F23 SET USB 自动置位易失 RAM V2_FLAG_USB_KEEPALIVE (0x0002BBE3 |= 0x20，0 Flash 写) */
+/* BLE F23 SET USB 自动置位独立易失 RAM POP_BLE_USB_KA_TMP (0x0002BBDF |= 0x08，绝不污染 0x2BBE3 持久镜像) */
 .globl v2_f23_ble_usb_keepalive
 v2_f23_ble_usb_keepalive:
     beqz s2, .Lf23_ka_done             /* 仅 BLE (s2 == 1) 置位；Classic SPP (s2 == 0) 不修改 */
@@ -313,9 +313,9 @@ v2_f23_ble_usb_keepalive:
     c.addi a3, -1
     c.bnez a3, .Lf23_ka_done
     lui  a3, V2_RAM_HI
-    lbu  a4, V2_CFG_FLAGS_OFF(a3)
-    ori  a4, a4, V2_FLAG_USB_KEEPALIVE
-    sb   a4, V2_CFG_FLAGS_OFF(a3)
+    lbu  a4, V2_POP_FLAGS_OFF(a3)
+    ori  a4, a4, POP_BLE_USB_KA_TMP
+    sb   a4, V2_POP_FLAGS_OFF(a3)
 .Lf23_ka_done:
     c.addi16sp sp, 16
     j    stock_gaia_done

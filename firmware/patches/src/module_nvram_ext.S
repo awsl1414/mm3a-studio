@@ -30,15 +30,14 @@ v2_cfg_ext_boot_load:
     c.li a2, V2_NVRAM_SIZE
     jal  ra, stock_cm_read
 
-    lhu  a4, 0(sp)
-    li   a5, V2_EXT_MAGIC_U16
-    bne  a4, a5, .Lext_def
-    lbu  a4, 2(sp)
-    c.addi a4, -V2_EXT_SCHEMA_VER
+    c.lwsp a4, 0(sp)
+    c.mv a5, a4
+    c.slli a5, 8
+    c.srli a5, 8
+    li   a3, (V2_EXT_SCHEMA_VER << 16) | V2_EXT_MAGIC_U16
+    bne  a5, a3, .Lext_def
+    c.srli a4, 26                      /* ext_flags bits[7:2] 必须全零 */
     c.bnez a4, .Lext_def
-    lbu  a4, 3(sp)
-    andi a5, a4, ~V2_EXT_FLAG_VALID_MASK
-    c.bnez a5, .Lext_def
     li   a5, ACM_MAX_BALANCE_STEPS
     lhu  a4, 4(sp)
     bltu a5, a4, .Lext_def
@@ -51,7 +50,9 @@ v2_cfg_ext_boot_load:
     bne  a0, a4, .Lext_def
 
     lbu  a4, 3(sp)
-    sb   a4, V2_VOL_EXT_FLAGS_OFF(s0)
+    slli a5, a4, 2                     /* 冷启同步初始化会话运行态 bits[3:2] = bits[1:0] */
+    c.or a5, a4
+    sb   a5, V2_VOL_EXT_FLAGS_OFF(s0)
     lhu  a5, 4(sp)
     sh   a5, V2_VOL_L_TRIM_OFF(s0)
     lhu  a5, 6(sp)
@@ -83,6 +84,7 @@ v2_cfg_ext_save_sync:
     li   a4, (V2_EXT_SCHEMA_VER << 16) | V2_EXT_MAGIC_U16
     c.swsp a4, 0(sp)
     lbu  a4, V2_VOL_EXT_FLAGS_OFF(s0)
+    c.andi a4, V2_EXT_FLAG_VALID_MASK  /* 严格剥离易失运行态 bits[3:2]，绝不泄漏至 NVRAM 0xD0 */
     sb   a4, 3(sp)
     lhu  a4, V2_VOL_L_TRIM_OFF(s0)
     sh   a4, 4(sp)
@@ -102,12 +104,12 @@ v2_cfg_ext_save_sync:
     c.addi16sp sp, 16
     jalr zero, tp, 0xbe
 
-/* 3. BT 配置初始化钩子（0x10021F02）：确保 xcfg 不覆写 multipoint=2 且清 A2DP LDAC 能力位 0x17E4E bit6 */
+/* 3. BT 配置初始化钩子（0x10021F02）：按会话运行态 bit2 覆盖 0x17E54=2 并清 A2DP LDAC 能力位 0x17E4E bit6 */
 .globl v2_bt_cfg_multipoint_hook
 v2_bt_cfg_multipoint_hook:
     lui  t0, V2_RAM_HI
     lbu  t0, V2_VOL_EXT_FLAGS_OFF(t0)
-    andi t0, t0, V2_EXT_FLAG_MULTIPOINT
+    andi t0, t0, V2_RUN_MULTIPOINT
     beqz t0, 1f
     c.li a5, 2
     lui  t1, SYS_HI
@@ -119,14 +121,14 @@ v2_bt_cfg_multipoint_hook:
     sb   a5, -0x1ac(a4)
     ret
 
-/* 4. BT 栈启动后钩子（0x10021F52）：在 0x1005E386 返回后恢复持久化的游戏低延迟模式 */
+/* 4. BT 栈启动后钩子（0x10021F52）：在 0x1005E386 返回后按会话运行态 bit3 恢复游戏低延迟模式 */
 .globl v2_bt_cfg_post_init
 v2_bt_cfg_post_init:
     jalr t0, tp, 0x8c                  /* push ra */
     jal  ra, stock_bt_stack_init
     lui  a4, V2_RAM_HI
     lbu  a4, V2_VOL_EXT_FLAGS_OFF(a4)
-    c.andi a4, V2_EXT_FLAG_BT_GAME
+    c.andi a4, V2_RUN_BT_GAME
     c.beqz a4, 1f
     addi a0, zero, 0x2B                /* BT_CTL_LOW_LATENCY_EN */
     jal  ra, stock_bt_send_msg

@@ -430,7 +430,7 @@ def run_u07_matrix_b_persist(_make_harness, _hid, _f31, _cold_boot) -> tuple[int
     st_p["events"].clear()
     emu_p.write_u(0x17E4E, 0x0045, 2)  # 预置 bit6 (LDAC) 与 bit0/bit2
     _hid(emu_p, bytes([0x4B, 0x01, 0x3C, 0x04, 0x04, 0x01, 0x01, 0x00]))
-    assert emu_p.read_u(0x17E54) == 2 and emu_p.read_u(0x4E53B) == 0 and "cm_sync" not in emu_p.calls
+    assert emu_p.read_u(0x17E54) == 2 and emu_p.read_u(0x21748) == 2 and emu_p.read_u(0x4E53B) == 0 and "cm_sync" not in emu_p.calls
     assert emu_p.read_u(0x17E4E, 2) == 0x0005, f"HID 0x3C sub4 未清除 0x17E4E bit6：{emu_p.read_u(0x17E4E, 2):#x}"
     assert len(emu_p.calls.get("bt_multipoint_apply", [])) == 1
     _cold_boot(emu_p, st_p)
@@ -454,6 +454,7 @@ def run_u07_matrix_b_persist(_make_harness, _hid, _f31, _cold_boot) -> tuple[int
     # 模拟持久化 multipoint=1 后官方 App 重新写 SYS+0x4F=1 再重入 bt_cfg_init (0x10021EF6..0x10021F06)
     _cold_boot(emu_p, st_p)
     assert emu_p.read_u(0x17E54) == 2 and emu_p.read_u(0x4E53B) == 0 and ((emu_p.read_u(0x41328, 4) >> 20) & 1) == 1
+    assert emu_p.read_u(0x40ACC, 2) == 120, f"B2 一拖二+AAC 冷启应为 120 ms，实际 {emu_p.read_u(0x40ACC, 2)}"
     emu_p.write_u(0x4E53B, 1, 1)
     emu_p.write_u(0x17E4E, 0x0045, 2)
     emu_p.write_u(0x402A8 + 0x48, 0x00, 1)

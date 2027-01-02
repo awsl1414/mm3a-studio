@@ -239,8 +239,10 @@ def _attach_real_bt_dispatch(emu: RV32Emulator, state: dict[str, object]) -> Non
     state.setdefault("pending_bt_msg", None)
     state.setdefault("pending_bt_polls", 0)
 
-    # 非 TWS 单机默认态（MM3A 实机开机态：0x142A2=0, 0x41328 bit20=0, 0x40ACC=280, 0x41774=280）
+    # 非 TWS 单机单连默认态（MM3A 实机 bt_cfg_init 后开机态：0x142A2=0, 0x17E54=1, 0x21748=1, 0x40ACC=280）
     emu.write_u(0x142A2, 0, 1)
+    emu.write_u(0x17E54, 1, 1)
+    emu.write_u(0x21748, 1, 1)
     emu.write_u(0x41328, 0, 4)
     emu.write_u(0x40ACC, 280, 2)
     emu.write_u(0x41774, 280, 2)

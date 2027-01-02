@@ -1346,6 +1346,24 @@
       "purpose": "WS2812B 提交前单点拦截：应用 0..255 亮度缩放、自定义 24-bit RGB（mode=1）与音乐 VU 律动（mode=2）"
     },
     {
+      "id": "bt_low_lat_floor_set",
+      "module": "Module v2.1",
+      "xcodOffsetHex": "0x054E56",
+      "runtimeVaHex": "0x10054E56",
+      "lengthBytes": 4,
+      "stockBytesHex": "035747ec",
+      "purpose": "bt_low_latency_set_do 低延迟基底读钩子（单连保持 60/80 ms，一拖二 0x17E54==2 时自动 +40 ms -> 100/120 ms）"
+    },
+    {
+      "id": "bt_low_lat_floor_init",
+      "module": "Module v2.1",
+      "xcodOffsetHex": "0x054FA6",
+      "runtimeVaHex": "0x10054FA6",
+      "lengthBytes": 4,
+      "stockBytesHex": "035747ec",
+      "purpose": "a2dp_play_init 低延迟基底读钩子（单连保持 60/80 ms，一拖二 0x17E54==2 时自动 +40 ms -> 100/120 ms）"
+    },
+    {
       "id": "ble_att_guard",
       "module": "mm3a-switch",
       "xcodOffsetHex": "0x0590BC",
@@ -1353,6 +1371,15 @@
       "lengthBytes": 4,
       "stockBytesHex": "e702a202",
       "purpose": "BLE ATT 写入入口白名单拦截（非稳定蓝牙拒绝非法写入并回 ATT 0x08）"
+    },
+    {
+      "id": "ble_adv_interval_200ms",
+      "module": "mm3a-switch",
+      "xcodOffsetHex": "0x05B46A",
+      "runtimeVaHex": "0x1005B46A",
+      "lengthBytes": 4,
+      "stockBytesHex": "93070006",
+      "purpose": "将常驻 3 信道 BLE ADV_IND 广播间隔由原厂 60.0 ms (0x60) 原地放宽至 200.0 ms (0x140)，3.3x 降低单射频对 A2DP 抢占"
     },
     {
       "id": "acm_tbl_96k_l_end",

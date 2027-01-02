@@ -575,20 +575,12 @@ v2_apply_bt_game_mode:
     c.j  .Lgm_poll
 .Lgm_synced:
     c.andi s1, 1
-    c.beqz s1, 3f
-    lui  a5, V2_RAM_HI
-    lbu  a4, V2_VOL_EXT_FLAGS_OFF(a5)
-    c.andi a4, ~V2_EXT_FLAG_BT_GAME
-    c.slli s0, 1
-    c.or a4, s0
-    sb   a4, V2_VOL_EXT_FLAGS_OFF(a5)
-    jal  ra, v2_cfg_ext_save_sync
-3:
-    c.li a0, 0
-    jalr zero, tp, 0xba
+    c.li a2, 1                         /* shift=1 -> bit1(持久) & bit3(会话运行态) */
+    c.j  .Lext_flag_commit
 
 /* 共享 BT 一拖二 Labs 控制：a0=en, a1=force_disable_ldac, a2=persist -> a0=0/1
- * 仅更新 RAM/LDAC 能力位 0x17E4E bit6/NVRAM，不主动调 stock_bt_multipoint_apply（由调用方按时序调用）。
+ * 同步更新 0x17E54 与运行态 0x21748 (max_acl_link)、LDAC 能力位 0x17E4E bit6 及会话/持久标志，
+ * 不主动调 stock_bt_multipoint_apply（由调用方按时序调用）。
  */
 .globl v2_apply_bt_multipoint
 v2_apply_bt_multipoint:
@@ -614,17 +606,27 @@ v2_apply_bt_multipoint:
     addi a4, s0, 1
     c.lui a5, 0x18
     sb   a4, -0x1ac(a5)                /* *(u8*)0x17E54 = en + 1 */
+    lui  a3, 0x21
+    sb   a4, 0x748(a3)                 /* *(u8*)0x21748 = en + 1（同步活体 max_acl_link，修 BUG-FW1） */
     c.beqz s0, 22f
     lhu  a4, -0x1b2(a5)
     andi a4, a4, -0x41                 /* 同步清除 A2DP LDAC 能力位 0x17E4E bit6 */
     sh   a4, -0x1b2(a5)
 22:
-    c.beqz s1, 3f
+    c.li a2, 0                         /* shift=0 -> bit0(持久) & bit2(会话运行态) */
+/* 共享 0x2BBF1 会话/持久双位提交：s0=en(0/1), s1=persist(0/1), a2=shift(0=mp,1=gm) */
+.Lext_flag_commit:
+    addi a3, s1, 4                     /* persist=0 -> 0b100(仅运行态); persist=1 -> 0b101(运行态+持久) */
+    sll  a3, a3, a2
     lui  a5, V2_RAM_HI
     lbu  a4, V2_VOL_EXT_FLAGS_OFF(a5)
-    c.andi a4, ~V2_EXT_FLAG_MULTIPOINT
-    c.or a4, s0
+    not  a1, a3
+    c.and a4, a1
+    c.beqz s0, 31f
+    c.or a4, a3
+31:
     sb   a4, V2_VOL_EXT_FLAGS_OFF(a5)
+    c.beqz s1, 3f
     jal  ra, v2_cfg_ext_save_sync
 3:
     c.li a0, 0
