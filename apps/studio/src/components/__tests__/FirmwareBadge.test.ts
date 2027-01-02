@@ -340,7 +340,7 @@ describe('FirmwareBadge 规范连接与固件胶囊（ConnectionPill）', () => 
   });
 });
 
-describe('ToastStack 顶栏居中避让定位与 VuMeter 编解码徽章去重', () => {
+describe('ToastStack 桌面右下角避让定位与 VuMeter 编解码徽章去重', () => {
   let host: HTMLDivElement;
   let instance: Record<string, unknown> | null = null;
 
@@ -351,6 +351,7 @@ describe('ToastStack 顶栏居中避让定位与 VuMeter 编解码徽章去重',
     toastStore.clear();
     deviceStore.clearError();
     deviceStore.isPreviewMode = false;
+    deviceStore.snapshot = createDisconnectedSnapshot();
   });
 
   afterEach(() => {
@@ -362,21 +363,22 @@ describe('ToastStack 顶栏居中避让定位与 VuMeter 编解码徽章去重',
     host.remove();
   });
 
-  it('ToastStack 锚定顶栏下方居中且高于浮窗，避免与右上连接弹窗碰撞', () => {
+  it('ToastStack 桌面端锚定视口右下角紧凑自适应胶囊，零遮挡顶栏与主操作卡片', () => {
     toastStore.pushNotice({ kind: 'snapshot_refreshed' });
     instance = mount(ToastStack, { target: host });
     flushSync();
 
     const stack = host.querySelector<HTMLElement>('[data-testid="studio-toast-stack"]');
     expect(stack).not.toBeNull();
-    expect(stack?.className).toContain(
-      'top-[calc(max(env(safe-area-inset-top,0px),var(--android-safe-top,0px))+64px)]',
-    );
-    expect(stack?.className).toContain('left-1/2');
-    expect(stack?.className).toContain('-translate-x-1/2');
-    expect(stack?.className).toContain('items-center');
+    expect(stack?.dataset.placement).toBe('desktop-bottom-right');
+    expect(stack?.className).toContain('right-5');
+    expect(stack?.className).toContain('bottom-5');
+    expect(stack?.className).toContain('items-end');
     expect(stack?.className).toContain('z-[60]');
-    expect(stack?.className).not.toContain('md:right-5');
+    expect(stack?.className).not.toContain('left-1/2');
+    const capsule = stack?.querySelector<HTMLElement>('[data-toast-id]');
+    expect(capsule?.className).toContain('w-fit');
+    expect(capsule?.className).not.toContain('w-full');
   });
 
   it('VuMeter 在蓝牙实时遥测存在 bt_codec 时隐藏矛盾静态编解码标签，保留权威遥测标签', () => {

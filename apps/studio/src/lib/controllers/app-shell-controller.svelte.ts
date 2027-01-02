@@ -229,27 +229,50 @@ export class AppShellController {
       };
     }
     if (deviceStore.snapshot.connected) {
-      const stream = deviceStore.snapshot.stream;
+      const snap = deviceStore.snapshot;
+      const stream = snap.stream;
       const khz = (stream.sampleRateHz / 1_000).toFixed(1).replace(/\.0$/, '');
-      const mode = deviceStore.snapshot.transportMode;
+      const mode = snap.transportMode;
       const isBleOnly = mode === 'ble_gaia' || mode === 'ble_gatt';
       const isDualTransport = mode === 'usb_hid+ble_gaia' || mode === 'usb_and_ble';
-      const compactDual = i18nStore.locale === 'zh-CN' ? 'USB+蓝牙' : 'USB+BLE';
+      const isZh = i18nStore.locale === 'zh-CN';
+      const compactDual = isZh ? 'USB+蓝牙' : 'USB+BLE';
       const transport = isBleOnly
         ? m.common.connection.transports.ble
         : isDualTransport
           ? compactDual
           : stream.transport;
-      const detail = isBleOnly
-        ? (deviceStore.telemetryCodecLabel ?? stream.codecLabel)
-        : `${stream.bitDepth}-bit/${khz}kHz`;
+      // 右侧音频流详情严格遵循真实音频输入源（inputSource），严禁在 BLE 控制链路下将 USB/AUX/光纤/同轴误标为蓝牙编解码。
+      const detail = (() => {
+        switch (snap.inputSource) {
+          case 'Bluetooth':
+            return deviceStore.telemetryCodecLabel ?? (stream.codecLabel || `${khz}kHz`);
+          case 'Usb':
+            return `${stream.bitDepth}-bit/${khz}kHz`;
+          case 'Aux':
+            return transport === 'AUX' ? `${stream.bitDepth}-bit/${khz}kHz` : `AUX · ${khz}kHz`;
+          case 'Optical':
+            return transport === 'OPT'
+              ? `${stream.bitDepth}-bit/${khz}kHz`
+              : `${isZh ? '光纤' : 'OPT'} · ${khz}kHz`;
+          case 'Coax':
+            return transport === 'COAX'
+              ? `${stream.bitDepth}-bit/${khz}kHz`
+              : `${isZh ? '同轴' : 'COAX'} · ${khz}kHz`;
+        }
+      })();
       const fullTransport = isBleOnly
         ? m.common.connection.transports.ble
         : isDualTransport
           ? m.common.connection.transports.usbAndBle
           : stream.transport;
+      const inputLabel = m.common.inputs[snap.inputSource].label;
+      const label =
+        snap.inputSource === 'Bluetooth' && isBleOnly
+          ? `${fullTransport} · ${detail}`
+          : `${fullTransport} · ${inputLabel} · ${detail}`;
       return {
-        label: `${fullTransport} · ${detail}`,
+        label,
         transport,
         detail,
         dotClass: 'bg-accent-emerald',

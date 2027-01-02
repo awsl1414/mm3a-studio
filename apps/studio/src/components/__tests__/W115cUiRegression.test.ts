@@ -369,16 +369,22 @@ describe('W115C 前端 UI 与安全锁回归测试', () => {
     );
   });
 
-  it('P1-7: ToastStack 非 debug 页使用 env(safe-area-inset-top,0px)+64px 偏移', () => {
+  it('P1-7: ToastStack 桌面端全视图统一右下角定位，移动端使用顶栏安全区偏移', () => {
     deviceStore.activeSection = 'console';
     toastStore.pushNotice({ kind: 'ota_navigation_locked' });
     instance = mount(ToastStack, { target: host });
     flushSync();
 
     const stack = host.querySelector<HTMLElement>('[data-testid="studio-toast-stack"]');
-    expect(stack?.className).toContain(
-      'top-[calc(max(env(safe-area-inset-top,0px),var(--android-safe-top,0px))+64px)]',
-    );
+    expect(stack?.dataset.placement).toBe('desktop-bottom-right');
+    expect(stack?.className).toContain('right-5');
+    expect(stack?.className).toContain('bottom-5');
+
+    deviceStore.activeSection = 'debug';
+    flushSync();
+    expect(stack?.dataset.placement).toBe('desktop-bottom-right');
+    expect(stack?.className).toContain('right-5');
+    expect(stack?.className).toContain('bottom-5');
   });
 
   it('P2-1: LightSleepView 断连后自动将草稿 RGB 与休眠分钟回滚为快照值', () => {

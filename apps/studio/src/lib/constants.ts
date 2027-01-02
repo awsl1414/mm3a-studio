@@ -287,7 +287,7 @@ export const TOAST_TIMING_MS = {
   QUOTE: 5_500,
 } as const;
 
-export const TOAST_MAX_VISIBLE = 2;
+export const TOAST_MAX_VISIBLE = 3;
 
 export const APP_UPDATE_CONSTANTS = {
   CURRENT_VERSION: '1.0.0',
@@ -804,7 +804,7 @@ export const INPUT_SOURCES: readonly InputSourceMeta[] = [
     shortLabel: 'USB',
     ledColorHex: '#f8fafc',
     ledRgb: [248, 250, 252],
-    ledDotClass: 'bg-led-usb ring-1 ring-studio-muted/35',
+    ledDotClass: 'bg-led-usb studio-led-dot-white',
   },
   {
     id: 'Aux',

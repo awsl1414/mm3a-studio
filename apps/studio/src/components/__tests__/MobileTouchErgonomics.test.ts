@@ -317,9 +317,14 @@ describe('移动端 44px 滑块触控、词典底部抽屉与控制台单静音�
 
     const stack = toastHost.querySelector<HTMLElement>('[data-testid="studio-toast-stack"]');
     expect(stack).not.toBeNull();
+    expect(stack?.dataset.placement).toBe('mobile-top');
     expect(stack?.className).toContain('var(--android-safe-top');
+    expect(stack?.className).toContain('+56px');
+    expect(stack?.className).toContain('left-1/2');
+    const capsule = stack?.querySelector<HTMLElement>('[data-toast-id]');
+    expect(capsule?.className).toContain('w-fit');
     const dismissBtn = stack?.querySelector<HTMLButtonElement>('button');
-    expect(dismissBtn?.className).toContain('min-h-9');
-    expect(dismissBtn?.className).toContain('min-w-9');
+    expect(dismissBtn?.className).toContain('min-h-8');
+    expect(dismissBtn?.className).toContain('min-w-8');
   });
 });

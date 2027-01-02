@@ -40,7 +40,6 @@ import {
 import VolumeStepControls from './VolumeStepControls.svelte';
 import VuMeter from './VuMeter.svelte';
 
-const quickEqItems = EQ_PRESETS.map((preset) => ({ id: preset.id }));
 const volumeModeItems = [{ id: 'absolute' as const }, { id: 'relative' as const }];
 
 let showQuickPeqManagerModal = $state(false);
@@ -179,6 +178,12 @@ let isAndroidTransportPending = $derived(
   resolvedPlatform.os === 'android' && !consoleState.isOnline && !deviceStore.isPreviewMode,
 );
 
+let quickEqItems = $derived(
+  EQ_PRESETS.map((preset) => ({
+    id: preset.id,
+    title: `${m.common.eqPresets[preset.id].label} — ${m.common.eqPresets[preset.id].subtitle}`,
+  })),
+);
 let inputSourceItems = $derived(
   INPUT_SOURCES.map((source) => ({
     ...source,
@@ -304,11 +309,7 @@ let formattedVolumeDeltaNotice = $derived.by<string | null>(() => {
     >
       {#snippet renderItem(source, _selected, itemDisabled)}
         <div class="mb-2 flex w-full items-center justify-between">
-          <span
-            class={`h-2.5 w-2.5 rounded-full ${
-              source.id === 'Usb' ? 'ring-1 ring-studio-muted/35' : 'ring-1 ring-studio-border/80'
-            } ${source.ledDotClass}`}
-          ></span>
+          <span class={`h-2.5 w-2.5 rounded-full ${source.id === 'Usb' ? '' : 'ring-1 ring-studio-border/80'} ${source.ledDotClass}`}></span>
           <span
             class={`font-mono text-[10px] ${
               itemDisabled ? 'text-studio-disabled' : 'text-studio-subtle'
@@ -750,14 +751,14 @@ let formattedVolumeDeltaNotice = $derived.by<string | null>(() => {
             <LiquidGlassSegment
               items={quickEqItems}
               value={consoleState.isOnline ? consoleState.eqPreset : null}
-              layout={isMobileFormFactor ? 'fit' : 'wrap'}
+              layout={isMobileFormFactor ? 'fit' : 'equal'}
               role="radiogroup"
               ariaLabel={m.console.quickToggles.quickEqTitle}
               slotName="console-quick-eq"
               accent="cyan"
               disabled={!consoleState.canSwitchEqPreset}
-              trackClass={isMobileFormFactor ? 'w-max min-w-full gap-1 p-1' : 'w-full gap-1 p-1'}
-              itemClass={isMobileFormFactor ? 'flex min-h-[40px] flex-1 shrink-0 items-center justify-center whitespace-nowrap px-3 py-1.5 text-xs font-medium' : 'flex flex-auto items-center justify-center whitespace-nowrap px-1.5 py-1.5 text-[11px] font-medium'}
+              trackClass={isMobileFormFactor ? 'w-max min-w-full gap-1 p-1' : 'w-full gap-0.5 rounded-full p-1 [--lg-seg-track-radius:9999px] [--lg-seg-thumb-radius:9999px]'}
+              itemClass={isMobileFormFactor ? 'flex min-h-[40px] flex-1 shrink-0 items-center justify-center whitespace-nowrap px-3 py-1.5 text-xs font-medium' : 'flex items-center justify-center rounded-full px-1.5 py-1.5 text-[11.5px] font-medium whitespace-nowrap'}
               onChange={(next) => {
                 if (next !== 'CustomPeq') quickPeqStore.setActiveProfileId(null);
                 void deviceStore.setEqPreset(next);
@@ -765,7 +766,7 @@ let formattedVolumeDeltaNotice = $derived.by<string | null>(() => {
             >
               {#snippet item({ item: entry, active })}
                 <span class={!consoleState.canSwitchEqPreset ? 'text-studio-disabled' : active ? 'text-accent-cyan' : 'text-studio-muted'}>
-                  {m.common.eqPresets[entry.id].label}
+                  {isMobileFormFactor ? m.common.eqPresets[entry.id].label : m.common.eqPresets[entry.id].trayLabel}
                 </span>
               {/snippet}
             </LiquidGlassSegment>

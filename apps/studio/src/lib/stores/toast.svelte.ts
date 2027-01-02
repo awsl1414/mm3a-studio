@@ -30,9 +30,56 @@ function defaultDurationForTone(tone: ToastTone): number {
   }
 }
 
+function resolveNoticeDedupeKey(notice: ActionNotice): string {
+  switch (notice.kind) {
+    case 'snapshot_refreshed':
+    case 'connection_restored':
+    case 'connection_not_found':
+      return 'notice:connection_status';
+    case 'eq_preset_applied':
+    case 'community_preset_applied':
+    case 'community_remote_preset_applied':
+    case 'autoeq_applied':
+      return 'notice:eq_apply';
+    case 'quick_peq_pinned':
+    case 'quick_peq_unpinned':
+      return 'notice:quick_peq_pin';
+    case 'bt_pairing_entered':
+    case 'bt_pdl_cleared':
+    case 'bt_pair_cleared_and_powered_off':
+      return 'notice:bt_pair';
+    case 'theme_changed':
+    case 'glass_mode_changed':
+    case 'glass_intensity_changed':
+    case 'pure_monitor_changed':
+      return 'notice:appearance';
+    case 'custom_theme_saved':
+    case 'custom_theme_deleted':
+    case 'custom_theme_imported':
+    case 'custom_theme_exported':
+      return 'notice:custom_theme';
+    case 'i2c_register_read':
+    case 'i2c_register_written':
+      return 'notice:i2c_register';
+    case 'apo_imported':
+    case 'apo_exported':
+      return 'notice:apo_io';
+    case 'community_signed_in':
+    case 'community_signed_out':
+    case 'community_registered':
+      return 'notice:community_auth';
+    case 'linux_usb_authorized':
+    case 'linux_usb_auth_cancelled':
+      return 'notice:linux_usb_auth';
+    default:
+      return `notice:${notice.kind}`;
+  }
+}
+
 /**
  * 应用内轻薄微反馈胶囊队列：
- * - 最多同时展示 `TOAST_MAX_VISIBLE`（2）条，超出自动淘汰最旧条目；
+ * - 最多同时展示 `TOAST_MAX_VISIBLE`（3）条，超出时优先淘汰最旧非错误条目以保留未读报错；
+ * - 同类高频切换（如左右声道互换、输入源/音效切换、连接刷新）原地合并更新并重置倒计时；
  * - 全类型严格自动消失，且支持 hover / focus-within 暂停与移开恢复剩余倒计时；
  * - 仅存结构化载荷（不缓存译文），语言切换时实时以新语言渲染。
  */
@@ -53,7 +100,9 @@ export class ToastStore {
       Math.round(options.durationMs ?? defaultDurationForTone(options.tone)),
     );
     const now = Date.now();
-    const dedupeKey = options.dedupeKey?.trim() || undefined;
+    const dedupeKey =
+      options.dedupeKey?.trim() ||
+      (options.content.kind === 'raw' ? `raw:${options.content.text}` : undefined);
 
     if (dedupeKey) {
       const existing = this.items.find((item) => item.dedupeKey === dedupeKey);
@@ -84,7 +133,9 @@ export class ToastStore {
 
     const nextItems = [...this.items, entry];
     while (nextItems.length > this.maxVisible) {
-      const evicted = nextItems.shift();
+      const nonErrorIdx = nextItems.findIndex((item) => item.tone !== 'error');
+      const evictIdx = Math.max(nonErrorIdx, 0);
+      const [evicted] = nextItems.splice(evictIdx, 1);
       if (evicted) {
         this.clearTimer(evicted.id);
         this.timers.delete(evicted.id);
@@ -109,7 +160,7 @@ export class ToastStore {
         : isInfo
           ? TOAST_TIMING_MS.INFO
           : TOAST_TIMING_MS.SUCCESS,
-      dedupeKey: `notice:${notice.kind}`,
+      dedupeKey: resolveNoticeDedupeKey(notice),
     });
   }
 

@@ -687,19 +687,20 @@ describe('DeviceStore 初始化竞态、revision 去重、错误处理与 Flash 
     store.destroy();
   });
 
-  it('ToastStore 严守最多 2 条上限、分级自动消失与 hover/focus 暂停恢复倒计时', () => {
+  it('ToastStore 严守最多 3 条上限、分级自动消失与 hover/focus 暂停恢复倒计时', () => {
     vi.useFakeTimers();
     try {
       const toast = new ToastStore();
 
       const id1 = toast.pushNotice({ kind: 'snapshot_refreshed' });
       const id2 = toast.pushNotice({ kind: 'input_switched', input: 'Usb' });
-      expect(toast.items).toHaveLength(2);
+      const id3 = toast.pushNotice({ kind: 'lr_reverse_changed', reversed: true });
+      expect(toast.items).toHaveLength(3);
 
-      // 第 3 条入队时必须淘汰最旧第 1 条，始终不超过 2 条
-      const id3 = toast.pushSecretQuote(2);
-      expect(toast.items).toHaveLength(2);
-      expect(toast.items.map((item) => item.id)).toEqual([id2, id3]);
+      // 第 4 条入队时必须淘汰最旧第 1 条，始终不超过 3 条
+      const id4 = toast.pushSecretQuote(2);
+      expect(toast.items).toHaveLength(3);
+      expect(toast.items.map((item) => item.id)).toEqual([id2, id3, id4]);
       expect(toast.items.some((item) => item.id === id1)).toBe(false);
 
       // hover 暂停第 2 条（2800ms），推进 1000ms 后暂停再推进 4000ms 仍保持展示

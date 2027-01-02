@@ -327,7 +327,7 @@ async function applyQuickPeqProfile(profile: QuickPeqProfile): Promise<void> {
           {#snippet item({ item: entry, active })}
             <span
               class={`h-2 w-2 rounded-full ${
-                entry.id === 'Usb' ? 'ring-1 ring-studio-muted/35' : 'ring-1 ring-studio-border/80'
+                entry.id === 'Usb' ? '' : 'ring-1 ring-studio-border/80'
               } ${INPUT_SOURCE_MAP[entry.id].ledDotClass}`}
             ></span>
             <span
