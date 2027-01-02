@@ -106,6 +106,7 @@ ROM_PUSH_REGS: dict[int, tuple[int, ...]] = {
     0x8483E: (RA, S0, S1, S2, S3, S4, S5),
     0x8482A: (RA, S0, S1, S2, S3, S4, S5, S6),
     0x84814: (RA, S0, S1, S2, S3, S4, S5, S6, S7),
+    0x84812: (RA, S0, S1, S2, S3, S4, S5, S6, S7),
     0x847FC: (RA, S0, S1, S2, S3, S4, S5, S6, S7, S8),
     0x847F8: (RA, S0, S1, S2, S3, S4, S5, S6, S7, S8, S9, S10),
     0x847E0: (RA, S0, S1, S2, S3, S4, S5, S6, S7, S8, S9),
@@ -245,12 +246,27 @@ def _attach_real_bt_dispatch(emu: RV32Emulator, state: dict[str, object]) -> Non
     state.setdefault("pending_bt_msg", None)
     state.setdefault("pending_bt_polls", 0)
 
-    # 非 TWS 单机单连默认态（MM3A 实机 bt_cfg_init 后开机态：0x142A2=0, 0x4003E=1, 0x4131C=6(CONNECTED)）
+    # 非 TWS 单机单连默认态（MM3A 实机 bt_cfg_init 后开机态：0x142A2=0, 0x142A1=0, 0x1429F=0, 0x4003E=1, 0x4131C=6）
+    HCI_CTX_ADDR = 0x6C000
+    HCI_EVT_NODE_ADDR = 0x6C200
     emu.write_u(0x142A2, 0, 1)
+    emu.write_u(0x142A1, 0, 1)       # 实机 MM3A 恒为 0（勘误 E-28：严禁在测试里篡改掩盖 0x1005CCB0 门禁）
+    emu.write_u(0x1429F, 0, 1)
+    emu.write_u(0x144D8, HCI_CTX_ADDR, 4)
+    emu.write_u(HCI_CTX_ADDR + 0x14, HCI_EVT_NODE_ADDR, 4)
+    emu.write_u(HCI_CTX_ADDR + 0x6C, 0, 1)
+    emu.write_u(HCI_EVT_NODE_ADDR + 0x00, 0, 4)
+    emu.write_u(HCI_EVT_NODE_ADDR + 0x04, FLASH + 0x5B20A, 4)
+    # 清零 BT 栈 .bss 区 (0x216E0..0x217BF：A2DP 链表头 0x216E8、编解码器状态、max_acl 0x21748、ACL 槽位 0x2174C..0x217A3)
+    # 实机冷启由 0x1003115E 自动清零，此处抵消 emulator.py 预加载 xcod[:0x3400] 到 0x20C00 留下的非零字节。
+    emu.u.mem_write(0x216E0, b"\x00" * 0xE0)
     emu.write_u(0x4003E, 1, 1)
     emu.write_u(0x17E54, 1, 1)
     emu.write_u(0x21748, 1, 1)
+    emu.write_u(0x2176C, 2, 2)       # Classic ACL slot 0 活跃（真实 0x100561C2 计数=1）
+    emu.write_u(0x21798, 0, 2)       # Classic ACL slot 1 空闲
     emu.write_u(0x4131C, 6, 1)       # BT_STA_CONNECTED -> 真实 stock_bt_conn_state (0x1005D9BE) 返回 1
+    emu.write_u(0x4131D, 2, 1)       # BLE 已连接（测试保活断言）
     emu.write_u(0x41328, 0, 4)
     emu.write_u(0x4134C, 1, 2)       # ACL link 0 active
     emu.write_u(0x4134E, 1, 2)       # ACL link 1 active -> 真实 stock_bt_link_count (0x1005D9D6) 返回 2
@@ -263,6 +279,7 @@ def _attach_real_bt_dispatch(emu: RV32Emulator, state: dict[str, object]) -> Non
     emu.write_u(0x41774, 280, 2)
     emu.write_u(0x4135C, 0, 1)
     emu.write_u(0x41740, 0, 2)
+    state["hci_ctx_addr"] = HCI_CTX_ADDR
 
     def _dispatch_real_bt_msg(e: RV32Emulator, msg: int) -> bool:
         ogf = (msg >> 24) & 0xFF
@@ -287,15 +304,13 @@ def _attach_real_bt_dispatch(emu: RV32Emulator, state: dict[str, object]) -> Non
     def on_bt_send_msg(e: RV32Emulator, _a: int) -> bool:
         msg = e.u.reg_read(A0) & 0xFFFFFFFF
         e.record("bt_send_msg", msg)
-        if msg == 0x0C:
-            e.record("bt_pair", msg)
-            e.ret(0)
-            return True
         if (msg >> 16) == 0x0104:
-            # 真实 bts 线程处理 0x010400FF (Classic ACL 断连) -> 递减 0x41363 并清空断开等待位
+            # 真实 bts 线程处理 0x010400FF (Classic ACL 断连)：清 Classic ACL 槽位 0x2176C/0x21798，绝不动 BLE 0x4131D
             cnt = e.read_u(0x41363, 1)
             if cnt > 0:
                 e.write_u(0x41363, cnt - 1, 1)
+            e.write_u(0x2176C, 0, 2)
+            e.write_u(0x21798, 0, 2)
             e.write_u(0x41338, 0, 2)
             e.write_u(0x1CD70, 0, 8)
             e.record("bt_disconnect_acl", msg)
@@ -304,13 +319,10 @@ def _attach_real_bt_dispatch(emu: RV32Emulator, state: dict[str, object]) -> Non
                 events.append(("bt_disconnect_acl", msg))
             e.ret(0)
             return True
-        if (msg >> 16) == 0x0102:
-            e.record("bt_set_scan", msg & 0xFFFF)
-            e.ret(0)
-            return True
         if (msg >> 16) in (0x0105, 0x0108):
             e.ret(0)
             return True
+        # 反假绿（勘误 E-28）：msg == 0x0C 与 0x0102XXXX 严禁提前截桩，一律走真实 RV32IMC 分发链！
         delay = int(state.get("bt_delay_polls", 0))
         if delay == 0:
             return _dispatch_real_bt_msg(e, msg)
@@ -337,10 +349,35 @@ def _attach_real_bt_dispatch(emu: RV32Emulator, state: dict[str, object]) -> Non
     def on_dead_game_stub(_e: RV32Emulator, addr: int) -> bool:
         raise AssertionError(f"严禁再调用已失效的空桩蓝牙游戏模式函数：{addr:#x}")
 
+    def on_hfp_msg_0c_trap(_e: RV32Emulator, addr: int) -> bool:
+        raise AssertionError(
+            f"反假绿阻断（勘误 E-28）：严禁误调 bt_send_msg(0x0C) 落入 HFP 呼叫控制处理函数 {addr:#x}！"
+        )
+
+    def on_bb_scan_interval_commit(e: RV32Emulator, _a: int) -> bool:
+        """0x10062180 硬件基带扫描间隔 SFR 提交叶子（由 0x1003A52E 写入 0x1CB6C/0x1CB62 后调用）。"""
+        e.record("bb_scan_interval", e.read_u(0x1CB6C, 2), e.read_u(0x1CB62, 2))
+        e.ret(0)
+        return True
+
+    def on_hci_hw_scan_commit(e: RV32Emulator, _a: int) -> bool:
+        """0x10048600 硬件 HCI Write_Scan_Enable 提交叶子（由真实 0x100476EC 写完 *(u8*)(hci_ctx+0x6C) 后尾调）。"""
+        hci_ctx = e.read_u(0x144D8, 4)
+        scan_val = e.read_u(hci_ctx + 0x6C, 1)
+        e.record("hci_scan_enable", scan_val)
+        events = state.get("events")
+        if isinstance(events, list):
+            events.append(("hci_scan_enable", scan_val))
+        e.ret(0)
+        return True
+
     emu.custom_hooks[FLASH + 0x5BEE0] = on_bt_special_table_lookup
     emu.custom_hooks[FLASH + 0x54C7C] = lambda e, _a: (e.record("bt_a2dp_reconfig", e.u.reg_read(A0)), e.ret(0), True)[2]
     emu.custom_hooks[FLASH + 0x53384] = lambda e, _a: (e.record("bt_dsp_sync", e.u.reg_read(A0)), e.ret(0), True)[2]
+    emu.custom_hooks[FLASH + 0x62180] = on_bb_scan_interval_commit
+    emu.custom_hooks[FLASH + 0x48600] = on_hci_hw_scan_commit
     emu.custom_hooks[FLASH + 0x2F5B0] = on_bt_send_msg
     emu.custom_hooks[0x00026FE0] = on_rt_thread_mdelay
     emu.custom_hooks[FLASH + 0x5E2D4] = on_dead_game_stub
     emu.custom_hooks[FLASH + 0x5E2DE] = on_dead_game_stub
+    emu.custom_hooks[FLASH + 0x5CF2A] = on_hfp_msg_0c_trap

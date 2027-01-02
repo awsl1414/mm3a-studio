@@ -475,7 +475,11 @@ def run_w166_remediation_suite(xcod: bytes, is_full: bool, is_debug: bool) -> di
         assert r3c_off is not None and r3c_off[5] == 1, f"H-2: 0x4003E==0 时 GET 应回读 V2_RUN_BT_GAME=1：{r3c_off}"
         e_f.calls.clear()
         _hid(bytes([0x4B, 0x01, 0x3C, 0x02, 0x02, 0x01]))  # PAIRING
-        assert "bt_send_msg" not in e_f.calls and "bt_pair" not in e_f.calls, "H-2: 0x4003E==0 时 PAIRING 应空操作"
+        assert (
+            "bt_send_msg" not in e_f.calls
+            and "hci_scan_enable" not in e_f.calls
+            and (e_f.read_u(0x2BBF1, 1) & 0x10) == 0
+        ), "H-2: 0x4003E==0 时 PAIRING 应安全空操作"
         e_f.write_u(0x4003E, 1, 1)
 
         # H-3: 游戏模式开启态热切一拖二 -> 立即重算 0x40ACC (SBC 60<->100, AAC 80<->120)

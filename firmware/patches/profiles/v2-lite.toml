@@ -84,6 +84,7 @@ planned = [
   "vol_max_init",
   "led_ws2812b_dirty_nop",
   "ble_adv_interval_200ms",
+  "ble_adv_flags_le_only",
 ]
 
 # Module A：13 B 原地补丁，恢复原厂 SDK 保留于 0x1000EC9C 的 UAC1 Feature Unit ID=2（勘误 E-03）。

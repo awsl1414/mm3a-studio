@@ -224,9 +224,9 @@ def _verify_a3_warm_bt_restart_and_b2_floor(xcod: bytes) -> dict[str, object]:
     assert emu.read_u(0x2BBF1) == 0x00 and emu.read_u(0x17E54) == 1 and emu.read_u(0x21748) == 1
 
     emu.write_u(0x21711, 2, 1)  # AAC
-    send_hid(bytes([0x4B, 0x01, 0x3C, 0x04, 0x04, 0x01, 0x01, 0x00]))  # multipoint ON (persist=0)
+    send_hid(bytes([0x4B, 0x01, 0x3C, 0x04, 0x04, 0x01, 0x01, 0x00]))  # multipoint ON (persist=0) -> 同步置 V2_RUN_BT_PAIR2
     send_hid(bytes([0x4B, 0x01, 0x3C, 0x03, 0x01, 0x01, 0x00]))        # bt_game_mode ON (persist=0)
-    assert emu.read_u(0x2BBF1) == 0x0C, f"A3 临时双开后 0x2BBF1 应为 0x0C，实际 {emu.read_u(0x2BBF1):#x}"
+    assert emu.read_u(0x2BBF1) == 0x1C, f"A3 临时双开后 0x2BBF1 应为 0x1C (含 V2_RUN_BT_PAIR2)，实际 {emu.read_u(0x2BBF1):#x}"
     assert emu.read_u(0x40ACC, 2) == 120, f"B2 一拖二+AAC 应为 120 ms，实际 {emu.read_u(0x40ACC, 2)}"
 
     warm_bt_restart()
@@ -249,9 +249,9 @@ def _verify_a3_warm_bt_restart_and_b2_floor(xcod: bytes) -> dict[str, object]:
     assert emu.read_u(0x2BBF6, 2) == 10 and emu.read_u(0x2BBF8, 2) == 20
 
     # 2) A3 Case 2: 持久 ON + 临时 OFF 在暖重启后保持 OFF，冷启后恢复持久 ON
-    send_hid(bytes([0x4B, 0x01, 0x3C, 0x04, 0x04, 0x01, 0x01, 0x01]))  # multipoint ON (persist=1)
+    send_hid(bytes([0x4B, 0x01, 0x3C, 0x04, 0x04, 0x01, 0x01, 0x01]))  # multipoint ON (persist=1) -> 同步置 V2_RUN_BT_PAIR2
     send_hid(bytes([0x4B, 0x01, 0x3C, 0x03, 0x01, 0x01, 0x01]))        # bt_game_mode ON (persist=1)
-    assert emu.read_u(0x2BBF1) == 0x0F
+    assert emu.read_u(0x2BBF1) == 0x1F
     d0_pers = st["nvram"][0xD0]
     assert fot_tool.verify_v2_cfg_ext_bytes(d0_pers) and d0_pers[3] == 0x03
     assert (d0_pers[3] & 0xFC) == 0x00
@@ -309,11 +309,14 @@ def _verify_a3_warm_bt_restart_and_b2_floor(xcod: bytes) -> dict[str, object]:
 
 
 def run_bt_fixes_regression(xcod: bytes, is_full: bool) -> dict[str, object]:
-    """执行 W149-FW-BT-FIXES 专项回归：全三档跑 B1，v2-full/v2-debug 全量跑 A1/A2/A3/B1/B2。"""
+    """执行 W149-FW-BT-FIXES + W179-A (E-28) 专项回归：全三档跑 B1 + U-MP-1，v2-full/v2-debug 全量跑 A1..A3/B1/B2/U-MP-1..6。"""
+    from .checks_multipoint_bt import run_multipoint_bt_regression
+
     res: dict[str, object] = {}
     res.update(_verify_b1_ble_adv_200ms(xcod))
     if is_full:
         res.update(_verify_a1_multipoint_runtime_sync(xcod))
         res.update(_verify_a2_no_nvram_c0_leak(xcod))
         res.update(_verify_a3_warm_bt_restart_and_b2_floor(xcod))
+    res.update(run_multipoint_bt_regression(xcod, is_full=is_full))
     return res

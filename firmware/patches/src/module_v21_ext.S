@@ -18,6 +18,14 @@
 .section .hook_054fa6, "ax"
     jal  t0, v2_bt_low_lat_floor
 
+/* FW-3 (E-28)：0x1005B1A0 拦截原厂 Classic 扫描策略，支持 V2_RUN_BT_PAIR2 一次性 2nd-Device 配对发现 */
+.section .hook_05b1a0, "ax"
+    jal  ra, v2_bt_scan_policy_hook
+
+/* FW-2 (E-28)：解封 stock_bt_set_scan (0x1005CCAA) 的 0x142A1==0 空操作门禁（c.beqz a5, 0x22 -> c.nop） */
+.section .hook_05ccb0, "ax"
+    c.nop
+
 .section .cave_c6_vu, "ax"
 
 /* 填充 8 B VU 核心 [L:u16, R:u16, avg:u16, sr:u8, clip:u8] 至 a0 */
@@ -238,11 +246,7 @@ v2_hid_3c_bt_ctrl:
 .L3c_pr:
     c.addi a1, -1
     c.bnez a1, .Lv21_r
-    lui  a5, 0x40
-    lbu  a5, 0x03e(a5)                 /* H-2: BT 栈停止 (0x4003E==0) 时静默忽略配对入队 */
-    c.beqz a5, .Lv21_r
-    c.li a0, 0x0C
-    jal  ra, stock_bt_enter_pairing
+    jal  ra, v2_bt_enter_pairing_safe  /* FW-4 (E-28): 真配对入口（取代误调 HFP 0x1005CF2A 的 bt_send_msg(0x0C)） */
     c.j  .Lv21_r
 .L3c_pd:
     c.addi a1, -1
@@ -327,35 +331,80 @@ v2_acm_write_mono_raw:
 
 .section .cave_c23_bt, "ax"
 
+/* GAIA F31 ACK 后派发：s0!=0 走真配对 (op 0x0C)，s0==0 落入 Classic ACL 断连 (op 0x0E SET) */
+.globl v2_bt_post_gaia_s0
+v2_bt_post_gaia_s0:
+    c.bnez s0, v2_bt_enter_pairing_safe
+
 /* F-01: 非 TWS MM3A (0x142A2==0) 真实 Classic ACL 断连助手（替代 TWS 专属空操作 0x1005E66C） */
 .globl v2_bt_disconnect_acl_safe
 v2_bt_disconnect_acl_safe:
     lui  a5, 0x40
     lbu  a5, 0x03e(a5)
-    c.beqz a5, 1f
+    c.beqz a5, .Lbt_ret
     jalr t0, tp, 0x8c                  /* push ra */
     jal  ra, stock_bt_conn_state       /* 0x1005D9BE (bt_is_connected: status > 5) */
-    c.beqz a0, 2f
+    c.beqz a0, .Lbt_pop_ret
     li   a0, 0xFF
     jal  ra, stock_bt_disconnect_acl   /* 0x1005E3E6(0xFF) -> 真发 0x010400FF 断开全部 Classic ACL */
-2:
-    jalr zero, tp, 0xc2
-1:
-    ret
+    c.j  .Lbt_pop_ret
 
-/* F-06: 非 TWS 清除 PDL 助手（先断活跃 Classic ACL，再清 NVRAM Page 1 0x1005E1B4，BT 活跃时恢复可发现/可连 scan=3） */
+/* FW-4 (E-28): 真进入配对助手（H-2 栈停保护、置位 V2_RUN_BT_PAIR2、空闲槽位不断设备 1、满槽先断 Classic ACL 保活 BLE、再设 scan=3） */
+.globl v2_bt_enter_pairing_safe
+v2_bt_enter_pairing_safe:
+    lui  a5, 0x40
+    lbu  a5, 0x03e(a5)
+    c.beqz a5, .Lbt_ret
+    jalr t0, tp, 0x8c                  /* push ra */
+    lui  a5, V2_RAM_HI
+    lbu  a4, V2_VOL_EXT_FLAGS_OFF(a5)
+    ori  a4, a4, V2_RUN_BT_PAIR2
+    sb   a4, V2_VOL_EXT_FLAGS_OFF(a5)
+    jal  ra, stock_bt_acl_count        /* 0x100561C2 */
+    c.lui a5, 0x18
+    lbu  a5, -0x1ac(a5)                /* *(u8*)0x17E54 (max_acl_links: 1 或 2) */
+    bltu a0, a5, .Lbt_scan3_ret        /* 有空闲槽位 (0/1, 0/2, 1/2)：保留设备 1 不中断 */
+    c.jal v2_bt_disconnect_acl_safe    /* 槽位已满 (1/1 或 2/2)：断开 Classic ACL，保持 BLE */
+    c.j  .Lbt_scan3_ret
+
+/* F-06: 非 TWS 清除 PDL 助手（先断活跃 Classic ACL，清除 V2_RUN_BT_PAIR2 防陈旧锁存，再清 NVRAM Page 1，BT 活跃时恢复 scan=3） */
 .globl v2_bt_clear_pdl_safe
 v2_bt_clear_pdl_safe:
     jalr t0, tp, 0x8c
     c.jal v2_bt_disconnect_acl_safe
+    lui  a4, V2_RAM_HI
+    lbu  a5, V2_VOL_EXT_FLAGS_OFF(a4)
+    c.andi a5, ~V2_RUN_BT_PAIR2
+    sb   a5, V2_VOL_EXT_FLAGS_OFF(a4)
     jal  ra, stock_bt_clear_pdl_nvram
     lui  a5, 0x40
     lbu  a5, 0x03e(a5)
-    c.beqz a5, 1f
+    c.beqz a5, .Lbt_pop_ret
+.Lbt_scan3_ret:
     c.li a0, 3
     jal  ra, stock_bt_set_scan
-1:
+.Lbt_pop_ret:
     jalr zero, tp, 0xc2
+.Lbt_ret:
+    ret
+
+/* FW-3 (E-28): 0x1005B1A0 Classic 扫描策略拦截（一次性 2nd-Device 配对可发现锁存） */
+.globl v2_bt_scan_policy_hook
+v2_bt_scan_policy_hook:
+    lui  a4, V2_RAM_HI
+    lbu  a5, V2_VOL_EXT_FLAGS_OFF(a4)
+    c.bnez a0, 1f
+    c.andi a5, ~V2_RUN_BT_PAIR2
+    sb   a5, V2_VOL_EXT_FLAGS_OFF(a4)
+    c.j  2f
+1:
+    c.andi a5, V2_RUN_BT_PAIR2
+    c.beqz a5, 2f
+    c.li a4, 2
+    bne  a0, a4, 2f
+    c.li a0, 3
+2:
+    j    stock_hci_set_scan_enable
 
 /* H-2: BT 栈运行时读真 stock_bt_game_get，BT 栈关闭 (0x4003E==0) 时读会话运行态 V2_RUN_BT_GAME */
 .globl v2_bt_game_get_live

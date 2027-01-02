@@ -30,7 +30,7 @@
 |  09  | [09-offline-unicorn-verification.md](reports/09-offline-unicorn-verification.md)                           | 离线 Unicorn RV32IMC + Capstone 5 项自动化仿真证明记录                                                                                                                                                                                   |
 |  10  | [10-hifi4-dsp-and-extended-features-re.md](reports/10-hifi4-dsp-and-extended-features-re.md)               | `hifi4_sram.bin`（108 KB）DSP 能力边界、VU 遥测、WS2812B 24-bit RGB、60/80 ms 游戏低延迟、LDAC/多点连接                                                                                                                                  |
 | 10-B | [10-bt8961b-reset-poweron-and-bt-latency-re.md](reports/10-bt8961b-reset-poweron-and-bt-latency-re.md)     | `WDTCON` 全表、`"bts"` 抢占喂狗、RAM `sw_reset_kick(4)`、`power_on_check_do` 关机门禁、`xcfg_cb`、真 `0x2B/0x2C` 蓝牙低延迟与 `1.2.6+` 锚点重验清单                                                                                      |
-|  11  | [11-unified-firmware-v2-blueprint.md](reports/11-unified-firmware-v2-blueprint.md)                         | 统一自定义固件 `v2-lite` / `v2-full` / `v2-debug` 完整洞位（最新台账 `R0..R2/C1..C24/M1..M5`，共 32 洞 / 93 锚点，`94/127/132` 补丁）、NVRAM `v2_cfg_t` 与模块设计蓝图                                                                   |
+|  11  | [11-unified-firmware-v2-blueprint.md](reports/11-unified-firmware-v2-blueprint.md)                         | 统一自定义固件 `v2-lite` / `v2-full` / `v2-debug` 完整洞位（最新台账 `R0..R2/C1..C24/M1..M5`，共 32 洞 / 96 锚点，`95/130/135` 补丁）、NVRAM `v2_cfg_t` 与模块设计蓝图                                                                   |
 | 11-B | [11-bt8961b-sys-mute-bit-forensics.md](reports/11-bt8961b-sys-mute-bit-forensics.md)                       | `sys_init` (`0x10024BEE`) 冷启置 `0x4E56D=1` 根因、`0x4E575 bit 1` (`sys_cb.mute`) 真相源反汇编（`0x100041BA`/`0x100246E0`/`0x10024716`/`0x1002474A`）与勘误 E-19                                                                        |
 |  12  | [12-bt8961b-mode-switch-pop-and-ble-keepalive.md](reports/12-bt8961b-mode-switch-pop-and-ble-keepalive.md) | 切模式 5 重杂音根因与 `C18`/`C19`/`C20` 软静音抑制（4 表末 `0x0E` + `v2_acm_i2s_reinit_safe` + 4 路 Exit/Enter + 跨采样率热切 + 跨模静音保护）、`PROMPT_MUTE` 跳播空等与 BLE `F23 SET USB` 易失位 `0x2BBDF bit 3`（Unicorn `Case U-09`） |
 
@@ -53,7 +53,7 @@
 
 1. 运行 `make firmware-upstream-check` 探测官方目录是否有未收录的新固件版本。
 2. 下载官方 `.fot` 到本地 gitignored 目录 `firmware/assets/official/`（**绝不提交二进制到 Git**）。
-3. 运行 `python3 firmware/tools/check_upstream_firmware.py --diff-fot <旧基线.fot> <新版.fot>` 自动比对分区变化与全部代码洞（`R0..R2/C1..C24/M1..M5`，共 32 洞 / 93 锚点）占用情况。
+3. 运行 `python3 firmware/tools/check_upstream_firmware.py --diff-fot <旧基线.fot> <新版.fot>` 自动比对分区变化与全部代码洞（`R0..R2/C1..C24/M1..M5`，共 32 洞 / 96 锚点）占用情况。
 4. 在 `docs/research/reports/` 追加新版差分分析报告（如 `13-firmware-1.2.6-diff.md`），并同步更新 [manifest.json](../../firmware/baselines/manifest.json)、[HARDWARE_PROTOCOL_SPEC.md](../HARDWARE_PROTOCOL_SPEC.md) 与 [firmware/patches/](../../firmware/patches/)。
 5. 通过 Unicorn RV32IMC 离线仿真门禁与 `make verify` 后，再按需创建 OpenSpec 变更同步桌面/移动端协议层。
 

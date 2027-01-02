@@ -137,18 +137,28 @@ def _case_u07_adversarial_boundary_matrix(
         assert _f31(emu_g, 0x0B, bad_gm) == bytes([0x00, 0x1D, 0x3F, 0x8B, 0x05])
         assert "bt_send_msg" not in emu_g.calls and "cm_sync" not in emu_g.calls
     assert emu_g.read_u(0x40ACC, 2) == 80 and ((emu_g.read_u(0x41328, 4) >> 20) & 1) == 1
-    # op 0x0C SET [0x01] (5 B) & 非法参数拒收
+    # op 0x0C SET [0x01] (5 B) & 非法参数拒收（FW-4: 先发 ACK，再执行真配对 0x1005E4F0(3) 真实 RV32IMC 扫描链）
+    hci_ctx_g = int(st_g["hci_ctx_addr"])
     emu_g.calls.clear()
+    emu_g.write_u(hci_ctx_g + 0x6C, 0, 1)
+    emu_g.write_u(0x2176C, 2, 2)
+    emu_g.write_u(0x21798, 0, 2)
     r_0c = _f31(emu_g, 0x0C, bytes([1]))
-    assert len(r_0c) == 5 and r_0c == bytes([0x00, 0x1D, 0x3F, 0x0C, 1]) and emu_g.calls.get("bt_pair") == [(0x0C,)]
+    assert len(r_0c) == 5 and r_0c == bytes([0x00, 0x1D, 0x3F, 0x0C, 1])
+    assert emu_g.calls.get("bt_disconnect_acl") == [(0x010400FF,)]
+    assert emu_g.calls.get("hci_scan_enable") == [(3,)] and emu_g.read_u(hci_ctx_g + 0x6C, 1) == 3
+    assert (emu_g.read_u(0x2BBF1, 1) & 0x10) == 0x10
     assert _f31(emu_g, 0x0C, bytes([0])) == bytes([0x00, 0x1D, 0x3F, 0x8C, 0x05])
     assert _f31(emu_g, 0x0C) == bytes([0x00, 0x1D, 0x3F, 0x8C, 0x05])
-    # op 0x0D SET [0x01] (5 B) & 非法参数拒收（F-06: 非 TWS 真实 ACL 断连 0x010400FF + Page 1 PDL 清除 + scan=3）
+    # op 0x0D SET [0x01] (5 B) & 非法参数拒收（F-06: 非 TWS 真实 ACL 断连 0x010400FF + Page 1 PDL 清除 + 真 scan=3）
     emu_g.calls.clear()
+    emu_g.write_u(hci_ctx_g + 0x6C, 0, 1)
+    emu_g.write_u(0x2176C, 2, 2)
     r_0d = _f31(emu_g, 0x0D, bytes([1]))
     assert len(r_0d) == 5 and r_0d == bytes([0x00, 0x1D, 0x3F, 0x0D, 1])
     assert emu_g.calls.get("bt_disconnect_acl") == [(0x010400FF,)]
-    assert emu_g.calls.get("bt_set_scan") == [(3,)]
+    assert emu_g.calls.get("hci_scan_enable") == [(3,)] and emu_g.read_u(hci_ctx_g + 0x6C, 1) == 3
+    assert (emu_g.read_u(0x2BBF1, 1) & 0x10) == 0x00
     assert _f31(emu_g, 0x0D, bytes([2])) == bytes([0x00, 0x1D, 0x3F, 0x8D, 0x05])
     # op 0x0E GET/SET (6 B) + LDAC 互斥与 en==0 非法布尔值拒收
     assert _f31(emu_g, 0x0E) == bytes([0x00, 0x1D, 0x3F, 0x0E, 0, 0])  # mp=0, ldac_forced_off=0 (LDAC=1)

@@ -509,7 +509,7 @@ v2_gaia_f31_op10_save:
     c.li a1, 1
     c.j  .Lf_snd
 
-/* GAIA F31 op 0x0E SET 专用尾部：先发 ACK 回复再执行非 TWS 真实 ACL 断连 (F-01) */
+/* GAIA F31 op 0x0E SET (s0=0 -> ACL 断连) / op 0x0C (s0=1 -> 真配对) 专用尾部：先发 ACK 再执行 BT 动作 */
 .globl v2_gaia_f31_send_then_mp
 v2_gaia_f31_send_then_mp:
     sb   a1, 3(sp)
@@ -517,7 +517,7 @@ v2_gaia_f31_send_then_mp:
     c.mv a0, sp
     jal  ra, stock_gaia_send
     c.addi16sp sp, 32
-    jal  ra, v2_bt_disconnect_acl_safe
+    jal  ra, v2_bt_post_gaia_s0
     c.j  .Lf31_done
 
 .section .cave_c17_helpers, "ax"
@@ -592,7 +592,8 @@ v2_apply_bt_game_mode:
     c.j  .Lgm_poll
 .Lgm_synced:
     c.andi s1, 1
-    c.li a2, 1                         /* shift=1 -> bit1(持久) & bit3(会话运行态) */
+    addi a3, s1, 4                     /* persist=0 -> 0x08 (RUN_BT_GAME); persist=1 -> 0x0A (+EXT_FLAG_BT_GAME) */
+    c.slli a3, 1
     c.j  .Lext_flag_commit
 
 /* 共享 BT 一拖二 Labs 控制：a0=en, a1=force_disable_ldac, a2=persist -> a0=0/1
@@ -630,11 +631,10 @@ v2_apply_bt_multipoint:
     sh   a4, -0x1b2(a5)
 22:
     jal  ra, v2_mp_refresh_latency_s0  /* H-3: 游戏模式激活时实时刷新 0x40ACC */
-    c.li a2, 0                         /* shift=0 -> bit0(持久) & bit2(会话运行态) */
-/* 共享 0x2BBF1 会话/持久双位提交：s0=en(0/1), s1=persist(0/1), a2=shift(0=mp,1=gm) */
+    /* FW-3 (E-28): 0x14 = V2_RUN_BT_PAIR2 | V2_RUN_MULTIPOINT (+persist -> 0x15)：开一拖二同步置位 PAIR2，关一拖二同步清除 */
+    addi a3, s1, (V2_RUN_BT_PAIR2 | V2_RUN_MULTIPOINT)
+/* 共享 0x2BBF1 会话/持久位提交：s0=en(0/1), s1=persist(0/1), a3=位掩码 */
 .Lext_flag_commit:
-    addi a3, s1, 4                     /* persist=0 -> 0b100(仅运行态); persist=1 -> 0b101(运行态+持久) */
-    sll  a3, a3, a2
     lui  a5, V2_RAM_HI
     lbu  a4, V2_VOL_EXT_FLAGS_OFF(a5)
     not  a1, a3
@@ -803,15 +803,13 @@ v2_gaia_f31_v21_dispatch:
     bne  a1, a4, .Lf_err_j
     lbu  a3, 0(a0)
     bne  a3, a4, .Lf_err_j
+    sb   a4, 8(sp)
     c.beqz a2, 1f
-    c.li a0, 0x0C
-    jal  ra, stock_bt_enter_pairing
-    c.j  .Lf_ack1
+    c.li a1, 1
+    c.li s0, 1                         /* FW-4 (E-28): 先发 GAIA ACK 再执行 v2_bt_enter_pairing_safe，避免满槽断连拖慢 ATT 响应 */
+    j    v2_gaia_f31_send_then_mp
 1:
     jal  ra, v2_bt_clear_pdl_safe      /* F-06: 非 TWS 真实 ACL 断连 + PDL 清除 */
-.Lf_ack1:
-    c.li a4, 1
-    sb   a4, 8(sp)
     c.li a1, 1
 .Lf_snd_j:
     j    v2_gaia_f31_send
@@ -843,6 +841,7 @@ v2_gaia_f31_v21_dispatch:
     c.li a1, 2
     c.li a4, 4
     beq  s1, a4, .Lf_snd_j
+    c.li s0, 0                         /* s0=0 -> ACK 后调用 v2_bt_disconnect_acl_safe */
     j    v2_gaia_f31_send_then_mp
 
 .Lf_err_j:

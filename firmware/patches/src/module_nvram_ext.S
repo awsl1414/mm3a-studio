@@ -283,8 +283,8 @@ v2_apply_vol:
     seqz a0, a4
     c.j  v2_apply_mute
 
-/* F-03: 真零 Flash 磨损纯 RAM 音量写入（更新 0x4E4F1 + Q15 增益 + UAC 缓存，零 cm_write / 零 0x4E575 bit3） */
-.section .cave_c23_vol, "ax"
+/* F-03: 真零 Flash 磨损纯 RAM 音量写入（更新 0x4E4F1 + Q15 增益 + UAC 缓存，零 cm_write / 零 0x4E575 bit3；移入 M5 释放 C23 余量） */
+.section .cave_m5_full, "ax"
 .globl v2_set_vol_ram_only
 v2_set_vol_ram_only:
     jalr t0, tp, 0x84                  /* push ra, s0 */

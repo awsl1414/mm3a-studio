@@ -9,7 +9,7 @@ globs: ["docs/research/**", "docs/HARDWARE_PROTOCOL_SPEC.md", "firmware/**", "py
 
 ## 1. 分层检索（禁全目录盲读）
 
-1. 先读 `docs/HARDWARE_PROTOCOL_SPEC.md` 与 `firmware/baselines/manifest.json`（32 洞 / 93 锚点，`94/127/132` 补丁）；仅查反汇编/寄存器/ADR/仿真细节时经 `docs/research/README.md` 定向读单份 `reports/01..12`。
+1. 先读 `docs/HARDWARE_PROTOCOL_SPEC.md` 与 `firmware/baselines/manifest.json`（32 洞 / 96 锚点，`95/130/135` 补丁）；仅查反汇编/寄存器/ADR/仿真细节时经 `docs/research/README.md` 定向读单份 `reports/01..12`。
 2. `reports/01..12` 只追加不篡改；官方发新版时追加差分报告（如 `13-firmware-1.2.6-diff.md`）并刷新实时规范层。
 
 ## 2. 广度优先逆向取证铁律与可复现逆向沉淀规范

@@ -89,7 +89,6 @@ stock_gaia_dispatch_resume = 0x100281B4;
 stock_led_rgb_commit       = 0x100284C0;
 stock_led_update           = 0x10028560;
 stock_dac_dvol             = 0x1002DACE;
-stock_bt_enter_pairing     = 0x1002F5B0;
 stock_bt_send_msg          = 0x1002F5B0;
 stock_cm_sync              = 0x100307B8;
 stock_cm_read              = 0x10030868;
@@ -101,7 +100,9 @@ stock_vol_q15_table        = 0x1009282C;
 stock_peq_flat_10bands     = 0x10093088;
 
 /* BLE ATT 与蓝牙栈 v2.1 控制接口 */
+stock_hci_set_scan_enable  = 0x100476EC;
 stock_bt_latency_get       = 0x10055106;
+stock_bt_acl_count         = 0x100561C2;
 stock_att_write_resume     = 0x100590C0;
 stock_bt_conn_state        = 0x1005D9BE;
 stock_bt_link_count        = 0x1005D9D6;

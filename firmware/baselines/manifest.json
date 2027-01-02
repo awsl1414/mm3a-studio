@@ -30,8 +30,8 @@
   },
   "currentPatchBaseline": "1.2.5",
   "v2FirmwareRelease": {
-    "buildRevision": 2,
-    "releaseTag": "v2-r2",
+    "buildRevision": 3,
+    "releaseTag": "v2-r3",
     "releasedAt": "2027-01-02"
   },
   "firmwareVersions": [
@@ -407,7 +407,7 @@
       "runtimeVaEndHex": "0x1003F027",
       "sizeBytes": 408,
       "region": "xip_text",
-      "purpose": "v2-full/v2-debug 专属（v2-lite 严格全零，位于 lock_code_fota 之外，跨 1.2.3/1.2.4/1.2.5 全零、0 Ghidra 引用）：非 TWS MM3A 真实 ACL 断连 v2_bt_disconnect_acl_safe (0x1005E3E6(0xFF))、PDL 清除、BT 离线态游戏模式读回、真 0-Flash-Wear persist=0 音量引擎 v2_set_vol_ram_only、裸 P04 单声道重放与紧缺洞位余量舒压"
+      "purpose": "v2-full/v2-debug 专属（v2-lite 严格全零，位于 lock_code_fota 之外，跨 1.2.3/1.2.4/1.2.5 全零、0 Ghidra 引用）：非 TWS MM3A 真实 ACL 断连 v2_bt_disconnect_acl_safe (0x1005E3E6(0xFF))、真配对入口 v2_bt_enter_pairing_safe、一次性二拖一配对扫描策略钩子 v2_bt_scan_policy_hook、PDL 清除、BT 离线态游戏模式读回与裸 P04 单声道重放"
     },
     {
       "id": "C11",
@@ -1516,6 +1516,15 @@
       "purpose": "BLE ATT 写入入口白名单拦截（非稳定蓝牙拒绝非法写入并回 ATT 0x08）"
     },
     {
+      "id": "bt_scan_policy_pair2",
+      "module": "Module v2.1",
+      "xcodOffsetHex": "0x05B1A0",
+      "runtimeVaHex": "0x1005B1A0",
+      "lengthBytes": 4,
+      "stockBytesHex": "efc0ced4",
+      "purpose": "拦截 FUN_ram_1005b146 调用 stock_hci_set_scan_enable (0x100476EC)，在 V2_RUN_BT_PAIR2 置位且 1/2 连接态时将 scan=2 提升为 scan=3 (Inquiry+Page Scan ON)，并在满槽/禁扫 (a0==0) 时自动清零一次性锁存（勘误 E-28）"
+    },
+    {
       "id": "ble_adv_interval_200ms",
       "module": "mm3a-switch",
       "xcodOffsetHex": "0x05B46A",
@@ -1523,6 +1532,15 @@
       "lengthBytes": 4,
       "stockBytesHex": "93070006",
       "purpose": "将常驻 3 信道 BLE ADV_IND 广播间隔由原厂 60.0 ms (0x60) 原地放宽至 200.0 ms (0x140)，3.3x 降低单射频对 A2DP 抢占"
+    },
+    {
+      "id": "bt_set_scan_unblock",
+      "module": "Module v2.1",
+      "xcodOffsetHex": "0x05CCB0",
+      "runtimeVaHex": "0x1005CCB0",
+      "lengthBytes": 2,
+      "stockBytesHex": "8dc3",
+      "purpose": "将 stock_bt_set_scan 分发目标 0x1005CCAA 的 0x142A1==0 空操作跳转 c.beqz 原地改为 c.nop，解封 0x1005E4F0(mode) -> 0x10047DF8 -> 0x1005B146(2) 真扫描切换链路（勘误 E-28）"
     },
     {
       "id": "acm_tbl_96k_l_end",
@@ -1559,6 +1577,15 @@
       "lengthBytes": 1,
       "stockBytesHex": "03",
       "purpose": "ACM8625S 48k R 初始化表末 P00:04 由 0x03 改为 0x0E"
+    },
+    {
+      "id": "ble_adv_flags_le_only",
+      "module": "mm3a-switch",
+      "xcodOffsetHex": "0x092DFA",
+      "runtimeVaHex": "0x10092DFA",
+      "lengthBytes": 1,
+      "stockBytesHex": "02",
+      "purpose": "全三档 BLE ADV_IND AD Type 0x01 Flags 原地由 0x02 改为 0x06 (LE General Discoverable | BR/EDR Not Supported)，杜绝 Android 将 BLE MAC (last_byte ^ 0x55) 误判为 DUAL 并 Classic Page 超时 PAGE_TIMEOUT(0x04)（勘误 E-28）"
     }
   ],
   "forbiddenCommands": [

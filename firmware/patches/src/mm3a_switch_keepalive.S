@@ -16,6 +16,12 @@
 .section .hook_05b46a, "ax"
     addi a5, zero, 0x140
 
+/* FW-1 (E-28)：BLE ADV_IND Flags 0x02 -> 0x06 (LE General Discoverable | BR/EDR Not Supported)，
+ * 防止 Android 将 BLE MAC (last_byte ^ 0x55) 误判为 DUAL 并发起 Classic Page 超时 (PAGE_TIMEOUT 0x04)
+ */
+.section .hook_092dfa, "a"
+    .byte 0x06
+
 .section .cave_m5, "ax"
 
 /* is_background：入参 a5=mode，仅改写 a4/t1，t1=1 表示背景保活模式 */

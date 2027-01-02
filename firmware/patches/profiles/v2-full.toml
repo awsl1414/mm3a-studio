@@ -98,4 +98,6 @@ planned = [
   "led_ws2812b_filter",
   "bt_low_lat_floor_set",
   "bt_low_lat_floor_init",
+  "bt_scan_policy_pair2",
+  "bt_set_scan_unblock",
 ]

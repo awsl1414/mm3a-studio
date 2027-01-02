@@ -36,7 +36,7 @@
 
 ## 零冲突代码洞（Cave）与 NVRAM 布局
 
-- 全部 32 个洞位 / 93 处锚点唯一真相源：`firmware/baselines/manifest.json`（`R0..R2`/`C1..C24`/`M1..M5`）。
+- 全部 32 个洞位 / 96 处锚点唯一真相源：`firmware/baselines/manifest.json`（`R0..R2`/`C1..C24`/`M1..M5`）。
 - NVRAM `v2_cfg_t` 位于 Page 0 空闲区 `0xC0..0xCF`（16 B，魔数 `0x3256 ("V2")`，`schema_ver=1`，CRC-8/SMBUS `poly 0x07`）。刷回原厂 `1.2.5` 时自动忽略该区域，零副作用。
 - **跨轨道 NVRAM 安全与回滚清洗**：共享 PEQ 槽位 `0..7`（`NVRAM Page 8 0x800`）全栈严禁写入或持久化 `0xFF (Off)`（原厂 `1.2.5` 会发生除零发散导致爆音），禁用槽位统一编码为三轨通用 `Peaking 1000 Hz, Q=0.75, 0.0 dB`；`v2-lite`/`v2-full`/`v2-debug` 全三档均共享 `v2_peq_biquad_safe` 安全护栏，并在任意档位降级/回滚至官方 `1.2.5` 或 `v2-lite` 前自动执行 NVRAM 预清洗并切回 `Monitor (0x00)`，确保回滚 `1.2.5` 零爆音、零静音砖、零功能损坏。
 - 可选 **`--xres-silent-pack`**（默认关闭）：仅原地改写 `XRES.bin` 163 项目录表中 7 个提示音条目（`en_connected/disconnect/max_vol/mode_change/pairing/poweroff/poweron.mp3`）重定向至 `en_aux_mode.mp3`（`0x11003240, 160 B`），严格校验 163 项顺序与 `hifi4_iram.bin`（`0x1BF60`）/`hifi4_sram.bin`（`0x1C580`）零位移。

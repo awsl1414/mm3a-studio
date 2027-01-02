@@ -264,8 +264,8 @@ v2_cfg_save_boot_sync:
     jal  ra, stock_cm_write
     j    v2_cfg_save_body
 
-.section .cave_c23_helpers, "ax"
-/* 2. BT 断连 180 s 超时动态判定（移入 C23 释放 M4 24 B 余量） */
+.section .cave_c5_full, "ax"
+/* 2. BT 断连 180 s 超时动态判定（移入 C5 释放 C23 余量） */
 .globl v2_bt_disc_timeout
 v2_bt_disc_timeout:
     lui  a4, V2_RAM_HI

@@ -535,8 +535,8 @@ fn firmware_update_status_covers_all_four_states_and_disconnected_bundled_metada
     let bundled_rev = mm3a_fot::bundled_v2_build_revision();
     let bundled_tag = mm3a_fot::bundled_v2_release_tag();
     let bundled_at = mm3a_fot::bundled_v2_released_at();
-    assert!(bundled_rev >= 2, "当前内嵌自定义固件构建号应 >= 2");
-    assert_eq!(bundled_tag, "v2-r2");
+    assert!(bundled_rev >= 3, "当前内嵌自定义固件构建号应 >= 3");
+    assert_eq!(bundled_tag, "v2-r3");
     assert_ne!(bundled_at, "");
 
     // 1. Disconnected snapshot 依然完整暴露本机内置固件修订信息，不误报 update_available。
@@ -560,13 +560,13 @@ fn firmware_update_status_covers_all_four_states_and_disconnected_bundled_metada
     assert!(!stock.update_available);
     assert_eq!(stock.installed_build_rev, None);
 
-    // 3. 旧版自定义 v2（Some(0) 早期无自报与 Some(1) r1）均触发 UpdateAvailable。
+    // 3. 旧版自定义 v2（Some(0) 早期无自报、Some(1) r1 与 Some(2) r2）均触发 UpdateAvailable。
     for track in [
         FirmwareTrack::V2Lite,
         FirmwareTrack::V2Full,
         FirmwareTrack::V2Debug,
     ] {
-        for old_rev in [Some(0), Some(1)] {
+        for old_rev in [Some(0), Some(1), Some(2)] {
             let status = FirmwareUpdateStatusDto::evaluate(true, track, old_rev);
             assert_eq!(status.state, FirmwareUpdateState::UpdateAvailable);
             assert!(status.update_available);

@@ -145,16 +145,25 @@ def _case_u06_v21_and_debug(xcod: bytes, is_debug: bool) -> dict:
         send_hid(bytes([0x4B, 0x01, 0x3C, 0x03, 0x01, bad_en, bad_p]))
         assert "bt_send_msg" not in emu.calls and "cm_sync" not in emu.calls
 
-    # 2) HID 0x3C 配对、不关机清 PDL、一拖二 LDAC 互斥
+    # 2) HID 0x3C 真配对 (FW-4 真实 RV32IMC 扫描链)、不关机清 PDL、一拖二 LDAC 互斥
+    hci_ctx = int(bt_state["hci_ctx_addr"])
     emu.calls.clear()
+    emu.write_u(hci_ctx + 0x6C, 0, 1)
+    emu.write_u(0x2176C, 2, 2)
+    emu.write_u(0x21798, 0, 2)
     send_hid(bytes([0x4B, 0x01, 0x3C, 0x02, 0x02, 0x01]))
-    assert emu.calls.get("bt_pair") == [(0x0C,)]
+    assert emu.calls.get("bt_disconnect_acl") == [(0x010400FF,)]
+    assert emu.calls.get("hci_scan_enable") == [(3,)] and emu.read_u(hci_ctx + 0x6C, 1) == 3
+    assert (emu.read_u(0x2BBF1, 1) & 0x10) == 0x10
 
     emu.calls.clear()
+    emu.write_u(hci_ctx + 0x6C, 0, 1)
+    emu.write_u(0x2176C, 2, 2)
     emu.write_u(0x4E4C0, 4, 1)  # BT mode
     send_hid(bytes([0x4B, 0x01, 0x3C, 0x02, 0x03, 0x01]))
     assert emu.calls.get("bt_disconnect_acl") == [(0x010400FF,)]
-    assert emu.calls.get("bt_set_scan") == [(0x0003,)]
+    assert emu.calls.get("hci_scan_enable") == [(3,)] and emu.read_u(hci_ctx + 0x6C, 1) == 3
+    assert (emu.read_u(0x2BBF1, 1) & 0x10) == 0x00  # 清 PDL 同步清除陈旧 V2_RUN_BT_PAIR2
     assert len(emu.calls.get("cm_sync", [])) == 1 and emu.read_u(0x4E4C0) == 4  # 非 TWS 真实 ACL 断连+清 PDL+可发现，绝不关机！
 
     emu.write_u(0x17E54, 1, 1)

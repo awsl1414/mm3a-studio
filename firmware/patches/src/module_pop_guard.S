@@ -560,8 +560,8 @@ v2_pop_reinit_if_dirty:
     j    v2_audio_i2s_reset_preserve_sr
 
 #ifdef V2_ENABLE_FULL
-.section .cave_c23_acm, "ax"
-/* 静音窗内无爆音恢复 L/R 平衡与单声道下混（由 v2_acm_init_unmute_gate 自动调用，裸写 P04 零嵌套软静音/延时） */
+.section .cave_c22_full, "ax"
+/* 静音窗内无爆音恢复 L/R 平衡与单声道下混（由 v2_acm_init_unmute_gate 自动调用，裸写 P04 零嵌套软静音/延时；移入 C22 释放 C23 余量） */
 .globl v2_pop_reapply_amp_state
 v2_pop_reapply_amp_state:
     jalr t0, tp, 0x8c                  /* push ra */

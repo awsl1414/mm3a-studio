@@ -23,7 +23,7 @@
 
 /* 易失控制块与扩展镜像（0x0002BBF0..0x0002BBFF，开机由 0x1003115E 自动清零） */
 .equ V2_VOL_COMMIT_REQ_OFF,   -0x410   /* 0x0002BBF0: u8 v2_flash_commit_req */
-.equ V2_VOL_EXT_FLAGS_OFF,    -0x40F   /* 0x0002BBF1: bits[1:0]=持久镜像(0xD0), bits[3:2]=会话易失运行态(暖重启保活) */
+.equ V2_VOL_EXT_FLAGS_OFF,    -0x40F   /* 0x0002BBF1: bits[1:0]=持久镜像(0xD0), bits[3:2]=会话易失运行态, bit4=V2_RUN_BT_PAIR2(一次性二拖一配对发现锁存) */
 .equ V2_VOL_VER_OFF,          -0x40E   /* 0x0002BBF2: u8 v2_patch_major_minor (0x20) */
 .equ V2_VOL_PROFILE_OFF,      -0x40D   /* 0x0002BBF3: u8 v2_profile_id (1/2/3) */
 .equ V2_VOL_DEBUG_ARMED_OFF,  -0x40C   /* 0x0002BBF4: u8 v2_debug_armed (0=休眠) */
@@ -86,13 +86,15 @@
 .equ V2_FLAG_VALID_MASK,      0x7F
 
 /* v2_cfg_ext flags 位掩码（对齐 manifest.json nvramLayoutExt.flagBits）
- * 0x0002BBF1 拆分：bits[1:0] 为持久化镜像（落盘 0xD0 前严格 & 0x03），bits[3:2] 为上电会话运行态
+ * 0x0002BBF1 拆分：bits[1:0] 为持久化镜像（落盘 0xD0 前严格 & 0x03），bits[3:2] 为上电会话运行态，
+ * bit4 (V2_RUN_BT_PAIR2) 为一次性 2nd-Device 配对发现锁存（满槽/禁扫/关一拖二/清 PDL 自动清零，绝不落盘）。
  */
 .equ V2_EXT_FLAG_MULTIPOINT,  0x01
 .equ V2_EXT_FLAG_BT_GAME,     0x02
 .equ V2_EXT_FLAG_VALID_MASK,  0x03
 .equ V2_RUN_MULTIPOINT,       0x04
 .equ V2_RUN_BT_GAME,          0x08
+.equ V2_RUN_BT_PAIR2,         0x10
 
 /* 协议与 NVRAM 常量 */
 .equ V2_VOL_NVRAM_KEY,        0x04     /* 原厂 Page 0 0x04: master volume */
