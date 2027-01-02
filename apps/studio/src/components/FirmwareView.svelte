@@ -1,12 +1,14 @@
 <script lang="ts">
 import {
   AlertTriangle,
+  ArrowLeft,
   ArrowRight,
   CheckCircle2,
   Clock,
   Cpu,
   Loader2,
   Power,
+  RotateCcw,
   ShieldAlert,
   ShieldCheck,
   UploadCloud,
@@ -15,7 +17,6 @@ import {
 import { untrack } from 'svelte';
 import { formatCommandError } from '../lib/i18n';
 import {
-  formatOtaCompletedBanner,
   formatOtaDetectedProfileLabel,
   formatOtaPreflightCheckDetail,
   formatOtaPreparedSourceLabel,
@@ -34,6 +35,7 @@ import {
 } from '../lib/stores/ota-wizard-machine';
 import type { CommandError } from '../lib/types';
 import { useViewI18n } from '../lib/view-active-context';
+import FirmwareOtaProgressCard from './firmware/FirmwareOtaProgressCard.svelte';
 import FirmwarePrepareStep from './firmware/FirmwarePrepareStep.svelte';
 import { PageContainer, SectionCard, StatusBanner } from './ui';
 
@@ -59,10 +61,13 @@ let wizardInputs = $derived<OtaWizardInputs>({
   otaProgress: otaStore.otaProgress,
   isFlashing: otaStore.isFlashing,
   otaLinkKey,
+  pendingPostOtaLinkReset: otaStore.pendingPostOtaLinkReset,
 });
 let wizard = $derived(deriveOtaWizard(wizardInputs, wizardState.activeStep));
 let activeStep = $derived(wizardState.activeStep);
 let isOtaLocked = $derived(wizard.isOtaLocked);
+let isOtaCompleted = $derived(otaStore.otaProgress.phase === 'completed');
+let isChecklistReadOnly = $derived(isOtaLocked || isOtaCompleted);
 let safetySteps = $derived(
   formatOtaSafetySteps(
     otaStore.preparedSource,
@@ -150,7 +155,6 @@ let statusMessage = $derived(
     ? formatOtaStatusNotice(otaStore.statusNotice, m, (n) => viewI18n.formatNumber(n))
     : null,
 );
-let completedBannerMessage = $derived(formatOtaCompletedBanner(otaStore.sourceTrack, m));
 let showProgressCard = $derived(
   otaStore.otaProgress.blocksSent > 0 ||
     otaStore.isOtaActive ||
@@ -197,8 +201,32 @@ let showStep2 = $derived(wizard.showStep2);
 let showStep3 = $derived(wizard.showStep3);
 
 function selectStep(step: OtaWizardStep): void {
+  if (isOtaLocked) return;
+  if (step < 3 && isOtaCompleted) {
+    otaStore.resetTerminalProgressIfIdle();
+    lastPreflightError = null;
+    const resetState = { activeStep: step, lastAutoPreflightKey: '' };
+    const result = transitionOtaWizard(resetState, { type: 'select_step', step }, wizardInputs);
+    wizardState = result.state;
+    return;
+  }
   const result = transitionOtaWizard(wizardState, { type: 'select_step', step }, wizardInputs);
   wizardState = result.state;
+}
+
+function handlePostOtaGoConsole(): void {
+  if (isOtaLocked) return;
+  otaStore.resetTerminalProgressIfIdle();
+  wizardState = { activeStep: 1, lastAutoPreflightKey: '' };
+  lastPreflightError = null;
+  deviceStore.navigateSection('console');
+}
+
+function handlePostOtaRestart(): void {
+  if (isOtaLocked) return;
+  otaStore.resetTerminalProgressIfIdle();
+  wizardState = { activeStep: 1, lastAutoPreflightKey: '' };
+  lastPreflightError = null;
 }
 
 async function handleRunPreflight(): Promise<void> {
@@ -343,6 +371,8 @@ async function handleStartOta(): Promise<void> {
   {#if !isMobileFormFactor && activeStep === 3}
     <button
       type="button"
+      data-testid="firmware-collapsed-step-2"
+      data-ready={step2Ready ? '1' : '0'}
       disabled={isStepDisabled(2)}
       onclick={() => selectStep(2)}
       class={`studio-focus-ring flex w-full items-center justify-between gap-2 rounded-[var(--studio-radius-inner)] border px-4 py-2.5 text-left text-xs transition-colors ${
@@ -538,21 +568,21 @@ async function handleStartOta(): Promise<void> {
             class={`flex items-start gap-3 rounded-[var(--studio-radius-inner)] border border-transparent px-3.5 transition-colors ${
               isMobileFormFactor ? 'min-h-[48px] py-3' : 'py-2.5'
             } ${
-              isOtaLocked
+              isChecklistReadOnly
                 ? 'cursor-not-allowed bg-studio-surface/65 text-studio-disabled'
                 : 'cursor-pointer bg-studio-surface text-studio-ink hover:border-[var(--studio-card-border)]'
             }`}
           >
             <input
               type="checkbox"
-              disabled={isOtaLocked}
+              disabled={isChecklistReadOnly}
               checked={otaStore.checklist[idx]}
               onchange={() => otaStore.toggleStep(idx)}
               class="mt-0.5 h-4 w-4 shrink-0 accent-[var(--color-accent-amber)]"
             />
             <span class="text-xs leading-relaxed">
               <strong
-                class={`mr-1.5 font-mono ${isOtaLocked ? 'text-studio-disabled' : 'text-accent-amber'}`}
+                class={`mr-1.5 font-mono ${isChecklistReadOnly ? 'text-studio-disabled' : 'text-accent-amber'}`}
               >
                 0{idx + 1}.
               </strong>
@@ -579,136 +609,14 @@ async function handleStartOta(): Promise<void> {
       </div>
 
       {#if showProgressCard}
-        <div
-          data-testid="firmware-ota-progress-card"
-          class="mt-4 space-y-2.5 rounded-[var(--studio-radius-inner)] border border-[var(--studio-card-border)] bg-studio-surface p-3.5"
-        >
-          <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
-            <span class="font-semibold text-studio-ink">{m.firmware.progress.title}</span>
-            <span class="font-mono text-accent-cyan tabular-nums">
-              {m.firmware.progress.blocksLabel(
-                otaStore.otaProgress.blocksSent,
-                otaStore.otaProgress.totalBlocks,
-                otaStore.progressPercent,
-              )}
-            </span>
-          </div>
-
-          <div class="h-2.5 w-full overflow-hidden rounded-full bg-studio-elevated">
-            <div
-              class={`h-full rounded-full transition-[width,background-color] duration-200 ${
-                otaStore.otaProgress.phase === 'failed'
-                  ? 'bg-accent-rose'
-                  : otaStore.otaProgress.phase === 'completed'
-                    ? 'bg-accent-emerald'
-                    : 'bg-accent-amber'
-              }`}
-              style={`width: ${otaStore.progressPercent}%;`}
-            ></div>
-          </div>
-
-          {#if otaStore.otaProgress.phase === 'handshaking'}
-            <StatusBanner variant="info" compact>
-              {#snippet icon()}
-                <Loader2 class="h-4 w-4 animate-spin text-accent-cyan" />
-              {/snippet}
-              <span class="text-accent-cyan">{m.firmware.progress.handshakingBanner}</span>
-            </StatusBanner>
-          {:else if otaStore.otaProgress.phase === 'streaming'}
-            <StatusBanner variant="warning" compact>
-              {#snippet icon()}
-                <Loader2 class="h-4 w-4 animate-spin text-accent-amber" />
-              {/snippet}
-              <span class="text-accent-amber tabular-nums">
-                {m.firmware.progress.streamingBanner(
-                  otaStore.otaProgress.blocksSent,
-                  otaStore.otaProgress.totalBlocks,
-                  otaStore.progressPercent,
-                )}
-              </span>
-            </StatusBanner>
-          {:else if otaStore.isPostCommitHolding}
-            <StatusBanner
-              variant="danger"
-              compact
-              title={m.firmware.progress.holdTitle(otaStore.holdRemainingSec)}
-            >
-              {#snippet icon()}
-                <Clock class="mt-0.5 h-4 w-4 animate-pulse text-accent-rose" />
-              {/snippet}
-              <p class="text-studio-ink">{m.firmware.progress.holdWarning}</p>
-              <p class="mt-1 text-[11px] text-studio-muted">{m.firmware.step2.postFlashRecoveryBody}</p>
-            </StatusBanner>
-          {:else if otaStore.otaProgress.phase === 'completed'}
-            <div
-              data-testid="firmware-ota-completed-banner"
-              role="status"
-              class={`rounded-[var(--studio-radius-control)] border px-4 py-3.5 text-xs leading-relaxed ${
-                otaStore.sourceTrack === 'Stock125'
-                  ? 'border-accent-amber/60 bg-accent-amber/12 text-studio-ink ring-1 ring-accent-amber/25'
-                  : 'border-accent-emerald/50 bg-accent-emerald/12 text-studio-ink'
-              }`}
-            >
-              <div class="flex items-start gap-3">
-                <span
-                  class={`mt-0.5 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border ${
-                    otaStore.sourceTrack === 'Stock125'
-                      ? 'border-accent-amber/45 bg-accent-amber/20 text-accent-amber'
-                      : 'border-accent-emerald/40 bg-accent-emerald/20 text-accent-emerald'
-                  }`}
-                >
-                  {#if otaStore.sourceTrack === 'Stock125'}
-                    <Power class="h-4 w-4" />
-                  {:else}
-                    <CheckCircle2 class="h-4 w-4" />
-                  {/if}
-                </span>
-                <div class="min-w-0 space-y-1">
-                  <p
-                    class={`text-sm font-bold leading-snug ${
-                      otaStore.sourceTrack === 'Stock125'
-                        ? 'text-accent-amber'
-                        : 'text-accent-emerald'
-                    }`}
-                  >
-                    {otaStore.sourceTrack === 'Stock125'
-                      ? m.firmware.progress.completedFromStock125Title
-                      : otaStore.sourceTrack === 'V2Lite' ||
-                          otaStore.sourceTrack === 'V2Full' ||
-                          otaStore.sourceTrack === 'V2Debug'
-                        ? m.firmware.progress.completedFromV2Title
-                        : m.firmware.progress.completedTitle}
-                  </p>
-                  <p class="text-xs leading-relaxed text-studio-ink">{completedBannerMessage}</p>
-                  {#if otaStore.sourceTrack === 'V2Lite' || otaStore.sourceTrack === 'V2Full' || otaStore.sourceTrack === 'V2Debug'}
-                    <p class="pt-0.5 text-[11px] text-studio-muted">
-                      {m.firmware.progress.completedFromV2Fallback}
-                    </p>
-                  {/if}
-                </div>
-              </div>
-            </div>
-          {:else if otaStore.otaProgress.phase === 'preview_simulated'}
-            <StatusBanner variant="info" compact>
-              <span class="text-accent-cyan">{m.firmware.progress.previewSimulatedBanner}</span>
-            </StatusBanner>
-          {:else if otaStore.otaProgress.phase === 'failed'}
-            <StatusBanner variant="danger" compact>
-              {#snippet icon()}
-                <XCircle class="h-4 w-4 text-accent-rose" />
-              {/snippet}
-              <span class="break-words text-accent-rose">
-                {m.firmware.progress.failedBanner(
-                  otaStore.otaProgress.lastError ?? m.errors.byCode.TRANSPORT_IO,
-                )}
-              </span>
-            </StatusBanner>
-          {/if}
-        </div>
+        <FirmwareOtaProgressCard />
       {/if}
 
-      {#if statusMessage}
-        <div class="mt-3 rounded-[var(--studio-radius-inner)] border-0 bg-studio-surface px-3 py-2 text-xs text-studio-ink tabular-nums">
+      {#if statusMessage && !isOtaCompleted}
+        <div
+          data-testid="firmware-ota-status-notice"
+          class="mt-3 rounded-[var(--studio-radius-inner)] border-0 bg-studio-surface px-3 py-2 text-xs text-studio-ink tabular-nums"
+        >
           {statusMessage}
         </div>
       {/if}
@@ -733,50 +641,93 @@ async function handleStartOta(): Promise<void> {
       </StatusBanner>
 
       <div class="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-studio-border-soft pt-3.5">
-        <div class="flex items-center gap-2 text-xs text-studio-muted">
-          <AlertTriangle class="h-4 w-4 shrink-0 text-accent-amber" />
-          <span>{m.firmware.step2.singleBankNotice}</span>
-        </div>
+        {#if isOtaCompleted}
+          <div class="flex items-center gap-2 text-xs text-studio-muted">
+            {#if otaStore.postOtaReconnectState === 'reconnected'}
+              <CheckCircle2 class="h-4 w-4 shrink-0 text-accent-emerald" />
+              <span>{m.firmware.progress.footerReconnectedHint}</span>
+            {:else}
+              <Clock class="h-4 w-4 shrink-0 text-accent-cyan" />
+              <span>{m.firmware.progress.footerWaitingHint}</span>
+            {/if}
+          </div>
 
-        <div
-          class={`flex flex-wrap items-center gap-2.5 ${
-            isMobileFormFactor ? 'w-full flex-col items-stretch' : ''
-          }`}
-        >
-          {#if remainingSafetyChecks > 0 && !isOtaLocked}
-            <span
-              class={`rounded-full border border-accent-amber/35 bg-accent-amber/10 px-2.5 py-1 text-center text-[11px] font-medium text-accent-amber tabular-nums ${
-                isMobileFormFactor ? 'self-start' : ''
-              }`}
-            >
-              {m.firmware.step2.remainingStepsHint(remainingSafetyChecks)}
-            </span>
-          {/if}
-
-          <button
-            type="button"
-            disabled={!wizard.canStartFlash}
-            onclick={() => void handleStartOta()}
-            class={`studio-btn-primary studio-focus-ring studio-disabled-accent inline-flex min-h-[44px] items-center justify-center gap-2 rounded-full border border-transparent bg-accent-amber px-5 text-xs font-semibold text-studio-on-accent ${
-              isMobileFormFactor ? 'w-full py-2.5' : 'py-2'
+          <div
+            data-testid="firmware-ota-completed-actions"
+            class={`flex flex-wrap items-center gap-2.5 ${
+              isMobileFormFactor ? 'w-full flex-col items-stretch' : ''
             }`}
           >
-            {#if isOtaLocked}
-              <Loader2 class="h-4 w-4 animate-spin" />
-            {:else}
-              <UploadCloud class="h-4 w-4" />
+            <button
+              type="button"
+              data-testid="firmware-ota-restart-btn"
+              onclick={handlePostOtaRestart}
+              class={`studio-btn-glass studio-focus-ring inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-full border border-[var(--studio-card-border)] bg-studio-surface px-4 text-xs font-medium text-studio-ink hover:bg-studio-elevated ${
+                isMobileFormFactor ? 'w-full py-2.5' : 'py-2'
+              }`}
+            >
+              <RotateCcw class="h-3.5 w-3.5" />
+              <span>{m.firmware.progress.restartWizardButton}</span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="firmware-ota-done-console-btn"
+              onclick={handlePostOtaGoConsole}
+              class={`studio-btn-primary studio-focus-ring inline-flex min-h-[44px] items-center justify-center gap-2 rounded-full border border-transparent bg-accent-emerald px-5 text-xs font-semibold text-studio-on-accent ${
+                isMobileFormFactor ? 'w-full py-2.5' : 'py-2'
+              }`}
+            >
+              <ArrowLeft class="h-4 w-4" />
+              <span>{m.firmware.progress.returnToConsoleButton}</span>
+            </button>
+          </div>
+        {:else}
+          <div class="flex items-center gap-2 text-xs text-studio-muted">
+            <AlertTriangle class="h-4 w-4 shrink-0 text-accent-amber" />
+            <span>{m.firmware.step2.singleBankNotice}</span>
+          </div>
+
+          <div
+            class={`flex flex-wrap items-center gap-2.5 ${
+              isMobileFormFactor ? 'w-full flex-col items-stretch' : ''
+            }`}
+          >
+            {#if remainingSafetyChecks > 0 && !isOtaLocked}
+              <span
+                class={`rounded-full border border-accent-amber/35 bg-accent-amber/10 px-2.5 py-1 text-center text-[11px] font-medium text-accent-amber tabular-nums ${
+                  isMobileFormFactor ? 'self-start' : ''
+                }`}
+              >
+                {m.firmware.step2.remainingStepsHint(remainingSafetyChecks)}
+              </span>
             {/if}
-            <span>
-              {m.firmware.step2.startFlashButton(
-                formatOtaTargetDisplayLabel(
-                  otaStore.selectedTarget,
-                  otaStore.preparedBaselineVersion,
-                  m,
-                ),
-              )}
-            </span>
-          </button>
-        </div>
+
+            <button
+              type="button"
+              disabled={!wizard.canStartFlash}
+              onclick={() => void handleStartOta()}
+              class={`studio-btn-primary studio-focus-ring studio-disabled-accent inline-flex min-h-[44px] items-center justify-center gap-2 rounded-full border border-transparent bg-accent-amber px-5 text-xs font-semibold text-studio-on-accent ${
+                isMobileFormFactor ? 'w-full py-2.5' : 'py-2'
+              }`}
+            >
+              {#if isOtaLocked}
+                <Loader2 class="h-4 w-4 animate-spin" />
+              {:else}
+                <UploadCloud class="h-4 w-4" />
+              {/if}
+              <span>
+                {m.firmware.step2.startFlashButton(
+                  formatOtaTargetDisplayLabel(
+                    otaStore.selectedTarget,
+                    otaStore.preparedBaselineVersion,
+                    m,
+                  ),
+                )}
+              </span>
+            </button>
+          </div>
+        {/if}
       </div>
     </SectionCard>
   {/if}

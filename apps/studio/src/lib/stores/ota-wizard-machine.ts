@@ -28,6 +28,7 @@ export interface OtaWizardInputs {
   readonly otaProgress: OtaStatusDto;
   readonly isFlashing: boolean;
   readonly otaLinkKey: string;
+  readonly pendingPostOtaLinkReset?: boolean;
 }
 
 export interface OtaWizardState {
@@ -125,9 +126,17 @@ export function deriveOtaWizard(
     inputs.otaProgress.phase === 'failed' ||
     inputs.otaProgress.phase === 'preview_simulated';
   const keepStep3VisibleForResult = hasTerminalResult && step1Ready && !profileMismatch;
+  const isOtaCompleted = inputs.otaProgress.phase === 'completed';
   const canEnterStep2 = step1Ready && !profileMismatch && !isOtaLocked;
   const canEnterStep3 = step1Ready && step2Ready && !profileMismatch && !isOtaLocked;
-  const canStartFlash = step1Ready && step2Ready && !profileMismatch && step3Ready && !isOtaLocked;
+  const canStartFlash =
+    step1Ready &&
+    step2Ready &&
+    !profileMismatch &&
+    step3Ready &&
+    !isOtaLocked &&
+    !isOtaCompleted &&
+    !inputs.pendingPostOtaLinkReset;
   const preflightAutoKey = buildPreflightAutoKey(inputs, step1Ready);
 
   return {

@@ -348,13 +348,17 @@ describe('OtaStore BLE FF15 安全清单与 .fot 门禁', () => {
     expect(store.lastError?.details?.targetProfile).toBe('stock-1.2.5');
     expect(store.lastError?.details?.detectedProfile).toBe('v2-lite');
 
-    // 5. 加载官方 MM3A-1.2.5.fot 后（更换固件来源/路径会重置第 04 项确认，需重新勾选）成功回滚
+    // 5. 加载官方 MM3A-1.2.5.fot 后（离开完刷态会强制重置 01/02，且更换固件重置 04）成功回滚
     const inspectedStock = await store.inspectFotPath(transport, '/firmware/MM3A-1.2.5.fot');
     expect(inspectedStock?.detectedProfile).toBe('stock-1.2.5');
     expect(store.preparedSource).toBe('local_import');
+    expect(store.checklist[0]).toBe(false);
+    expect(store.checklist[1]).toBe(false);
     expect(store.checklist[3]).toBe(false);
     expect(store.canStartFlash).toBe(false);
     await store.runPreflight(transport);
+    store.toggleStep(0);
+    store.toggleStep(1);
     store.toggleStep(3);
     expect(store.canStartFlash).toBe(true);
     const rollbackStatus = await store.startBleFf15Ota(transport);
@@ -421,9 +425,13 @@ describe('OtaStore BLE FF15 安全清单与 .fot 门禁', () => {
     // 2. 从已装 v2-full 回滚官方 1.2.5：刷前锁定 sourceTrack='V2Full'，完成后提示约 6 秒自动重启免按键
     const v2Transport = new MockStudioTransport('V2Full');
     store.selectRollbackStock125();
+    expect(store.checklist[0]).toBe(false);
+    expect(store.checklist[1]).toBe(false);
     await store.inspectFotPath(v2Transport, '/firmware/MM3A-1.2.5.fot');
     await store.runPreflight(v2Transport);
     expect(store.checklist[3]).toBe(false);
+    store.toggleStep(0);
+    store.toggleStep(1);
     store.toggleStep(3);
     await store.startBleFf15Ota(v2Transport);
     expect(store.sourceTrack).toBe('V2Full');
@@ -1061,7 +1069,12 @@ describe('OtaStore BLE FF15 安全清单与 .fot 门禁', () => {
     expect(r2Preflight?.ready).toBe(true);
     expect(store.otaProgress.phase).toBe('idle');
 
-    // 重新勾选 5 项发起 Round 2 -> 正常解除抑制并从 0% 推进至 100%，且 sourceTrack 更新为 V2Full
+    // 重新勾选 01/02/04 项发起 Round 2 -> 正常解除抑制并从 0% 推进至 100%，且 sourceTrack 更新为 V2Full
+    expect(store.checklist[0]).toBe(false);
+    expect(store.checklist[1]).toBe(false);
+    expect(store.checklist[3]).toBe(false);
+    store.toggleStep(0);
+    store.toggleStep(1);
     store.toggleStep(3);
     expect(store.allChecked).toBe(true);
     await store.startBleFf15Ota();
@@ -1297,6 +1310,174 @@ describe('OtaStore BLE FF15 安全清单与 .fot 门禁', () => {
     expect(res?.valid).toBe(true);
     expect(importSpy).toHaveBeenCalledTimes(1);
     expect(store.activeFotPath).toMatch(/^\/mock\/firmware\/imported\/.+\.fot$/);
+    store.destroy();
+  });
+
+  it('完刷后重启断连->重连状态机：保留完成页预检与 5/5 确认，离开后强制复位防二次误刷', async () => {
+    const btV2Snap = {
+      connected: true,
+      transportMode: 'ble_gaia',
+      inputSource: 'Bluetooth' as const,
+      firmwareTrack: 'V2Full' as const,
+    };
+    const kOnlineV2 = buildOtaLinkKey(btV2Snap, false);
+    const kOffline = buildOtaLinkKey({ ...btV2Snap, connected: false }, false);
+    const kOnlineStock = buildOtaLinkKey({ ...btV2Snap, firmwareTrack: 'Stock125' }, false);
+
+    let liveLinkKey = kOnlineV2;
+    const transport = new MockStudioTransport('V2Full');
+    const store = new OtaStore({
+      getSourceTrack: () => 'V2Full',
+      getLinkKey: () => liveLinkKey,
+    });
+    store.attachTransport(transport);
+
+    await store.prepareOfficialFirmware();
+    store.syncDeviceLinkState(kOnlineV2);
+    const preflight = await store.runPreflight();
+    expect(preflight?.ready).toBe(true);
+    for (let i = 0; i < OTA_SAFETY_STEP_COUNT; i += 1) store.toggleStep(i);
+    expect(store.canStartFlash).toBe(true);
+
+    vi.spyOn(transport, 'startBleFf15Ota').mockResolvedValueOnce({
+      phase: 'handshaking',
+      blocksSent: 0,
+      totalBlocks: FOT_CONSTANTS.BLOCKS,
+      minPostCommitHoldMs: FOT_CONSTANTS.MIN_POST_COMMIT_HOLD_MS,
+      holdRemainingMs: 0,
+      lastError: null,
+    });
+    await store.startBleFf15Ota();
+
+    store.syncOtaStatus({
+      phase: 'streaming',
+      blocksSent: FOT_CONSTANTS.BLOCKS,
+      totalBlocks: FOT_CONSTANTS.BLOCKS,
+      minPostCommitHoldMs: FOT_CONSTANTS.MIN_POST_COMMIT_HOLD_MS,
+      holdRemainingMs: 0,
+      lastError: null,
+    });
+    store.syncOtaStatus({
+      phase: 'post_commit_hold',
+      blocksSent: FOT_CONSTANTS.BLOCKS,
+      totalBlocks: FOT_CONSTANTS.BLOCKS,
+      minPostCommitHoldMs: FOT_CONSTANTS.MIN_POST_COMMIT_HOLD_MS,
+      holdRemainingMs: 5_000,
+      lastError: null,
+    });
+    store.syncOtaStatus({
+      phase: 'completed',
+      blocksSent: FOT_CONSTANTS.BLOCKS,
+      totalBlocks: FOT_CONSTANTS.BLOCKS,
+      minPostCommitHoldMs: FOT_CONSTANTS.MIN_POST_COMMIT_HOLD_MS,
+      holdRemainingMs: 0,
+      lastError: null,
+    });
+
+    // 1. 刚进入 completed（设备尚未断连）-> waiting_reboot，禁止二次直刷且 5/5 只读
+    expect(store.postOtaReconnectState).toBe('waiting_reboot');
+    expect(store.pendingPostOtaLinkReset).toBe(false);
+    expect(store.canStartFlash).toBe(false);
+    store.toggleStep(0);
+    expect(store.checklist).toEqual([true, true, true, true, true]);
+
+    // 2. 音箱重启断连 -> reconnecting，绝不清空 preflight 或取消 01/02 勾选
+    liveLinkKey = kOffline;
+    expect(store.syncDeviceLinkState(kOffline)).toBe(false);
+    expect(store.postOtaReconnectState).toBe('reconnecting');
+    expect(store.pendingPostOtaLinkReset).toBe(true);
+    expect(store.preflight?.ready).toBe(true);
+    expect(store.checklist).toEqual([true, true, true, true, true]);
+    expect(store.canStartFlash).toBe(false);
+
+    // 重复收到后端 completed 快照绝不把 reconnecting 倒回 waiting_reboot
+    store.syncOtaStatus({
+      phase: 'completed',
+      blocksSent: FOT_CONSTANTS.BLOCKS,
+      totalBlocks: FOT_CONSTANTS.BLOCKS,
+      minPostCommitHoldMs: FOT_CONSTANTS.MIN_POST_COMMIT_HOLD_MS,
+      holdRemainingMs: 0,
+      lastError: null,
+    });
+    expect(store.postOtaReconnectState).toBe('reconnecting');
+
+    // 3. 音箱重启完成并重新连回 -> reconnected，仍保留展示态且绝不允许直接发起二次刷机
+    liveLinkKey = kOnlineV2;
+    expect(store.syncDeviceLinkState(kOnlineV2)).toBe(false);
+    expect(store.postOtaReconnectState).toBe('reconnected');
+    expect(store.pendingPostOtaLinkReset).toBe(true);
+    expect(store.preflight?.ready).toBe(true);
+    expect(store.checklist).toEqual([true, true, true, true, true]);
+    expect(store.canStartFlash).toBe(false);
+
+    // 4. 离开 completed 终态（resetTerminalProgressIfIdle）-> 铁律复位：清空 preflight + 重置 01/02
+    expect(store.resetTerminalProgressIfIdle()).toBe(true);
+    expect(store.otaProgress.phase).toBe('idle');
+    expect(store.postOtaReconnectState).toBe('idle');
+    expect(store.pendingPostOtaLinkReset).toBe(false);
+    expect(store.preflight).toBeNull();
+    expect(store.checklist).toEqual([false, false, true, true, true]);
+    expect(store.canStartFlash).toBe(false);
+
+    // 5. 若轮询跳过短暂断连窗口、直接观测到轨道由 Stock125 切为 V2Full，仍立即推进至 reconnected
+    liveLinkKey = kOnlineStock;
+    store.syncDeviceLinkState(kOnlineStock);
+    await store.runPreflight();
+    store.toggleStep(0);
+    store.toggleStep(1);
+    expect(store.canStartFlash).toBe(true);
+    store.syncOtaStatus({
+      phase: 'streaming',
+      blocksSent: FOT_CONSTANTS.BLOCKS,
+      totalBlocks: FOT_CONSTANTS.BLOCKS,
+      minPostCommitHoldMs: FOT_CONSTANTS.MIN_POST_COMMIT_HOLD_MS,
+      holdRemainingMs: 0,
+      lastError: null,
+    });
+    store.syncOtaStatus({
+      phase: 'completed',
+      blocksSent: FOT_CONSTANTS.BLOCKS,
+      totalBlocks: FOT_CONSTANTS.BLOCKS,
+      minPostCommitHoldMs: FOT_CONSTANTS.MIN_POST_COMMIT_HOLD_MS,
+      holdRemainingMs: 0,
+      lastError: null,
+    });
+    expect(store.postOtaReconnectState).toBe('waiting_reboot');
+    liveLinkKey = kOnlineV2;
+    expect(store.syncDeviceLinkState(kOnlineV2)).toBe(false);
+    expect(store.postOtaReconnectState).toBe('reconnected');
+    expect(store.pendingPostOtaLinkReset).toBe(true);
+    expect(store.preflight?.ready).toBe(true);
+    expect(store.checklist).toEqual([true, true, true, true, true]);
+
+    // 6. 若在 post_commit_hold 期间就已断连，进入 completed 时直接处于 reconnecting 并在上线后切为 reconnected
+    store.resetTerminalProgressIfIdle();
+    liveLinkKey = kOnlineV2;
+    store.syncDeviceLinkState(kOnlineV2);
+    store.syncOtaStatus({
+      phase: 'post_commit_hold',
+      blocksSent: FOT_CONSTANTS.BLOCKS,
+      totalBlocks: FOT_CONSTANTS.BLOCKS,
+      minPostCommitHoldMs: FOT_CONSTANTS.MIN_POST_COMMIT_HOLD_MS,
+      holdRemainingMs: 5_000,
+      lastError: null,
+    });
+    liveLinkKey = kOffline;
+    expect(store.syncDeviceLinkState(kOffline)).toBe(false);
+    store.syncOtaStatus({
+      phase: 'completed',
+      blocksSent: FOT_CONSTANTS.BLOCKS,
+      totalBlocks: FOT_CONSTANTS.BLOCKS,
+      minPostCommitHoldMs: FOT_CONSTANTS.MIN_POST_COMMIT_HOLD_MS,
+      holdRemainingMs: 0,
+      lastError: null,
+    });
+    expect(store.postOtaReconnectState).toBe('reconnecting');
+    expect(store.pendingPostOtaLinkReset).toBe(true);
+    liveLinkKey = kOnlineV2;
+    expect(store.syncDeviceLinkState(kOnlineV2)).toBe(false);
+    expect(store.postOtaReconnectState).toBe('reconnected');
+
     store.destroy();
   });
 });

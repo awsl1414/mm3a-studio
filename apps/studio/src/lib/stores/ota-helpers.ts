@@ -97,6 +97,47 @@ export function buildOtaLinkKey(snapshot: OtaLinkSnapshot, previewMode?: boolean
   return `${snapshot.connected ? '1' : '0'}|${mode}|${snapshot.inputSource}|${snapshot.firmwareTrack}|${preview ? '1' : '0'}`;
 }
 
+export function hasLinkDependentPreflightState(
+  preflight: unknown,
+  isRunningPreflight: boolean,
+  checklist: readonly boolean[],
+  statusNotice: OtaStatusNotice | null,
+): boolean {
+  return (
+    preflight !== null ||
+    isRunningPreflight ||
+    Boolean(checklist[0]) ||
+    Boolean(checklist[1]) ||
+    isPreflightNotice(statusNotice)
+  );
+}
+
+export function resolveStartOtaBlockingError(input: {
+  profileMismatch: boolean;
+  detectedPatchProfile: OtaTargetProfile | null;
+  selectedTarget: OtaTargetProfile;
+  preflightReady: boolean;
+  preflightBlockingReason: string | null | undefined;
+  allChecked: boolean;
+  fotValidated: boolean;
+  isOtaActive: boolean;
+  isFlashing: boolean;
+}): import('../types').CommandError | null {
+  if (input.profileMismatch && input.detectedPatchProfile) {
+    return buildStartOtaMismatchError(input.selectedTarget, input.detectedPatchProfile);
+  }
+  if (
+    !input.preflightReady &&
+    input.allChecked &&
+    input.fotValidated &&
+    !input.isOtaActive &&
+    !input.isFlashing
+  ) {
+    return buildStartOtaPreflightError(input.preflightBlockingReason ?? 'ota_preflight_failed');
+  }
+  return null;
+}
+
 export function isPreflightNotice(notice: OtaStatusNotice | null): boolean {
   return notice?.kind === 'preflight_ready' || notice?.kind === 'preflight_blocked';
 }
@@ -104,6 +145,53 @@ export function isPreflightNotice(notice: OtaStatusNotice | null): boolean {
 export function resetLinkDependentChecklist(checklist: readonly boolean[]): boolean[] {
   if (!checklist[0] && !checklist[1]) return [...checklist];
   return checklist.map((val, idx) => (idx === 0 || idx === 1 ? false : val));
+}
+
+export function createEmptyChecklist(): boolean[] {
+  return Array.from({ length: OTA_SAFETY_STEP_COUNT }, () => false);
+}
+
+export function resolveInspectPathArgs<T>(
+  transportOrPath: T | string,
+  maybePath: string | undefined,
+  resolveTransport: (explicit?: T | null) => T | null,
+): { transport: T | null; path: string } {
+  if (typeof transportOrPath === 'string') {
+    return { transport: resolveTransport(), path: transportOrPath };
+  }
+  return { transport: resolveTransport(transportOrPath), path: maybePath ?? '' };
+}
+
+export function resolveBuildOfflinePatchArgs<T>(
+  transportOrProfile: T | PatchProfileId,
+  profileOrBaseline: PatchProfileId | string,
+  baselineOrSilent: string | boolean,
+  maybeSilent: boolean | undefined,
+  resolveTransport: (explicit?: T | null) => T | null,
+): {
+  transport: T | null;
+  profile: PatchProfileId;
+  baselinePath: string;
+  xresSilentPack: boolean;
+} {
+  const isImplicit = typeof transportOrProfile === 'string';
+  return {
+    transport: isImplicit ? resolveTransport() : resolveTransport(transportOrProfile),
+    profile: (isImplicit ? transportOrProfile : profileOrBaseline) as PatchProfileId,
+    baselinePath: (isImplicit ? profileOrBaseline : baselineOrSilent) as string,
+    xresSilentPack: Boolean(isImplicit ? baselineOrSilent : maybeSilent),
+  };
+}
+
+export function buildFotBytesNotice(fileName: string, result: FotPrecheckResult): OtaStatusNotice {
+  return result.valid
+    ? { kind: 'fot_valid', fileName, sizeBytes: result.sizeBytes }
+    : {
+        kind: 'fot_error',
+        errorCode: result.errorCode ?? 'invalid_size',
+        sizeBytes: result.sizeBytes,
+        actualProductId: result.actualProductId,
+      };
 }
 
 export function createIdleOtaProgress(): OtaStatusDto {

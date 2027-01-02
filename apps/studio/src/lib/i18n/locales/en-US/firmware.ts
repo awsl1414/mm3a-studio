@@ -178,6 +178,16 @@ export const firmware = {
       'The speaker will reboot and reconnect automatically in about 6 seconds with no button press needed.',
     completedFromV2Fallback:
       'If the LED stays solid blue past 15 seconds without reconnecting, press and hold the knob for 2-3 seconds to power on.',
+    waitingRebootIndicator: 'Waiting for speaker to reboot and reconnect...',
+    reconnectingIndicator: 'Speaker is rebooting, waiting to reconnect...',
+    completedReconnectedTitle: 'Update Complete · Speaker Rebooted and Reconnected',
+    completedReconnectedBanner: (liveStatus: string) =>
+      `Now online: ${liveStatus}. The new firmware has booted and is ready to use.`,
+    footerWaitingHint:
+      'Wait for the speaker to restart, then return to Console or prepare another image',
+    footerReconnectedHint: 'Speaker is back online; return to Console or prepare another image',
+    returnToConsoleButton: 'Back to Console',
+    restartWizardButton: 'Prepare Another Firmware',
     previewSimulatedBanner: 'Preview simulation complete; no hardware written.',
     failedBanner: (detail: string) => `Upgrade stopped: ${detail}`,
   },

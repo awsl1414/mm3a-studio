@@ -408,6 +408,7 @@ describe('W152-R10 组件层真实 DOM 行为与安全门禁回归', () => {
     setActiveOtaPhase('streaming');
 
     const noticeSpy = vi.spyOn(toastStore, 'pushNotice');
+    vi.spyOn(deviceStore, 'init').mockResolvedValue(null);
     mounted.push(mount(App, { target: host }));
     flushSync();
 

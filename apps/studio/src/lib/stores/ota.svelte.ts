@@ -11,36 +11,28 @@ import type {
   PatchProfileId,
   PreparedOfficialFirmwareDto,
 } from '../types';
-import { LatestRequestGate } from '../utils/latest-request-gate';
 import type { FotPrecheckResult, OtaStatusNotice, PreparedFirmwareSource } from './ota-helpers';
 import * as otaH from './ota-helpers';
+import {
+  OtaGateRegistry,
+  OtaHoldCountdown,
+  type PostOtaReconnectState,
+  resolveCompletedLinkTransition,
+  resolveInitialPostOtaReconnect,
+} from './ota-post-flash';
 
+export * from './ota-helpers';
 export {
-  buildOtaLinkKey,
-  classifyOtaTransportMode,
-  deriveOtaTargetUpgradeNotice,
-  type FotPrecheckErrorCode,
-  type FotPrecheckResult,
-  firmwareTrackToOtaTarget,
-  isFirmwareVersionGreater,
-  isLegacyV2VolumeDevice,
-  isV2FirmwareTrack,
-  OFFICIAL_BASELINE_VERSION,
-  OTA_SAFETY_STEP_COUNT,
-  OTA_TARGET_PROFILE_IDS,
-  type OtaLinkSnapshot,
-  type OtaStatusNotice,
-  type OtaTargetUpgradeNoticeKind,
-  type PreparedFirmwareSource,
-  parseFirmwareVersion,
-  precheckFotBuffer,
-} from './ota-helpers';
+  type ParsedOtaLinkKey,
+  type PostOtaReconnectState,
+  parseOtaLinkKey,
+} from './ota-post-flash';
 export type { OtaTargetProfile };
 
 export class OtaStore {
   selectedTarget = $state<OtaTargetProfile>('v2-full');
   /** 全部 5 项安全确认默认严格为 false（未勾选）。 */
-  checklist = $state<boolean[]>(Array.from({ length: otaH.OTA_SAFETY_STEP_COUNT }, () => false));
+  checklist = $state<boolean[]>(otaH.createEmptyChecklist());
   fotCheck = $state<FotPrecheckResult | null>(null);
   inspectedPatch = $state<PatchFotInspectDto | null>(null);
   preflight = $state<OtaPreflightDto | null>(null);
@@ -61,21 +53,21 @@ export class OtaStore {
   lastError = $state<CommandError | null>(null);
   statusNotice = $state<OtaStatusNotice | null>(null);
   otaProgress = $state<OtaStatusDto>(otaH.createIdleOtaProgress());
+  /** 刷写完成后追踪音箱重启断连与重新上线，避免完刷页停滞或误清预检与安全确认。 */
+  postOtaReconnectState = $state<PostOtaReconnectState>('idle');
+  /** 完刷阶段若观察到链路变化，暂存延迟复位标记；离开完成态后强制清空预检与 01/02 勾选。 */
+  pendingPostOtaLinkReset = $state(false);
 
   private transport: StudioTransport | null = null;
   private readonly getSourceTrack: (() => FirmwareTrack | null) | null;
   private readonly getLinkKey: (() => string) | null;
   private readonly getIsMobile: (() => boolean) | null;
   private lastLinkKey: string | null = null;
-  private holdTimer: ReturnType<typeof setInterval> | null = null;
-  private holdEndsAtMs: number | null = null;
+  private latestLockedLinkKey: string | null = null;
+  private readonly holdCountdown = new OtaHoldCountdown();
   /** 新一轮准备开始后屏蔽后端延迟回推的旧终态，直到进入下一轮活跃阶段或显式发起刷机才解除。 */
   private suppressStaleTerminalSync = false;
-  private readonly inspectGate = new LatestRequestGate();
-  private readonly buildGate = new LatestRequestGate();
-  private readonly preflightGate = new LatestRequestGate();
-  private readonly prepareGate = new LatestRequestGate();
-  private readonly cacheStatusGate = new LatestRequestGate();
+  private readonly gates = new OtaGateRegistry();
 
   constructor(
     options: {
@@ -132,14 +124,36 @@ export class OtaStore {
       this.fotValidated &&
       Boolean(this.preflight?.ready) &&
       !this.profileMismatch &&
-      !this.isOtaLocked,
+      !this.isOtaLocked &&
+      this.otaProgress.phase !== 'completed' &&
+      !this.pendingPostOtaLinkReset,
   );
 
+  private initPostOtaReconnectState(): void {
+    const liveKey = this.getLinkKey?.() ?? this.latestLockedLinkKey ?? this.lastLinkKey;
+    const init = resolveInitialPostOtaReconnect(liveKey);
+    this.postOtaReconnectState = init.reconnectState;
+    this.pendingPostOtaLinkReset = init.pendingLinkReset;
+    if (liveKey !== null) this.lastLinkKey = liveKey;
+    this.latestLockedLinkKey = null;
+  }
+
+  private clearPostOtaTracking(): void {
+    this.postOtaReconnectState = 'idle';
+    this.pendingPostOtaLinkReset = false;
+    this.latestLockedLinkKey = null;
+  }
+
+  private clearLinkDependentPreflightState(): void {
+    this.gates.preflight.invalidate();
+    this.isRunningPreflight = false;
+    this.preflight = null;
+    if (otaH.isPreflightNotice(this.statusNotice)) this.statusNotice = null;
+    this.checklist = otaH.resetLinkDependentChecklist(this.checklist);
+  }
+
   private invalidatePrepGates(): void {
-    this.inspectGate.invalidate();
-    this.buildGate.invalidate();
-    this.preflightGate.invalidate();
-    this.prepareGate.invalidate();
+    this.gates.invalidatePrep();
     this.isBuildingPatch = false;
     this.isPreparingOfficial = false;
     this.isRunningPreflight = false;
@@ -148,10 +162,18 @@ export class OtaStore {
   resetTerminalProgressIfIdle(): boolean {
     if (this.isOtaLocked) return false;
     if (!otaH.isFinishedOtaPhase(this.otaProgress.phase)) return false;
-    this.stopHoldTimerOnly();
+    const shouldResetLinkState =
+      this.otaProgress.phase === 'completed' || this.pendingPostOtaLinkReset;
+    this.holdCountdown.stop();
     this.suppressStaleTerminalSync = true;
     this.otaProgress = otaH.createIdleOtaProgress();
     this.sourceTrack = null;
+    this.clearPostOtaTracking();
+    if (shouldResetLinkState) {
+      this.clearLinkDependentPreflightState();
+      const liveKey = this.getLinkKey?.();
+      if (liveKey !== undefined) this.lastLinkKey = liveKey;
+    }
     if (otaH.isStaleOtaNotice(this.statusNotice)) this.statusNotice = null;
     return true;
   }
@@ -174,14 +196,14 @@ export class OtaStore {
   }
 
   toggleStep(index: number): void {
-    if (this.isOtaLocked) return;
+    if (this.isOtaLocked || this.otaProgress.phase === 'completed') return;
     if (index < 0 || index >= this.checklist.length) return;
     this.checklist = this.checklist.map((val, i) => (i === index ? !val : val));
   }
 
   resetChecklist(): void {
     if (this.isOtaLocked) return;
-    this.checklist = Array.from({ length: otaH.OTA_SAFETY_STEP_COUNT }, () => false);
+    this.checklist = otaH.createEmptyChecklist();
   }
 
   setStatusNotice(notice: OtaStatusNotice | null): void {
@@ -200,11 +222,19 @@ export class OtaStore {
       if (this.suppressStaleTerminalSync && otaH.isFinishedOtaPhase(status.phase)) {
         return;
       }
-      if (otaH.isSameOtaStatus(prev, status, enforcedMinHold, 0) && this.holdEndsAtMs === null) {
+      if (
+        otaH.isSameOtaStatus(prev, status, enforcedMinHold, 0) &&
+        this.holdCountdown.targetEndMs === null
+      ) {
         return;
       }
-      this.stopHoldTimerOnly();
+      this.holdCountdown.stop();
       this.otaProgress = { ...status, minPostCommitHoldMs: enforcedMinHold, holdRemainingMs: 0 };
+      if (status.phase === 'completed') {
+        if (prevPhase !== 'completed') this.initPostOtaReconnectState();
+      } else {
+        this.clearPostOtaTracking();
+      }
       this.statusNotice = otaH.resolveTerminalOtaNotice(
         status,
         prevPhase,
@@ -217,14 +247,18 @@ export class OtaStore {
 
     if (status.phase === 'handshaking' || status.phase === 'streaming') {
       this.suppressStaleTerminalSync = false;
+      this.clearPostOtaTracking();
       this.invalidatePrepGates();
       if (this.sourceTrack === null && !this.isOtaActive) {
         this.sourceTrack = this.getSourceTrack?.() ?? null;
       }
-      if (otaH.isSameOtaStatus(prev, status, enforcedMinHold, 0) && this.holdEndsAtMs === null) {
+      if (
+        otaH.isSameOtaStatus(prev, status, enforcedMinHold, 0) &&
+        this.holdCountdown.targetEndMs === null
+      ) {
         return;
       }
-      this.stopHoldTimerOnly();
+      this.holdCountdown.stop();
       this.otaProgress = { ...status, minPostCommitHoldMs: enforcedMinHold, holdRemainingMs: 0 };
       this.statusNotice = {
         kind: 'ota_in_progress',
@@ -236,12 +270,16 @@ export class OtaStore {
 
     if (status.phase === 'post_commit_hold') {
       this.suppressStaleTerminalSync = false;
+      if (this.postOtaReconnectState !== 'idle' || this.pendingPostOtaLinkReset) {
+        this.postOtaReconnectState = 'idle';
+        this.pendingPostOtaLinkReset = false;
+      }
       this.invalidatePrepGates();
       const holdUpdate = otaH.resolvePostCommitHoldSync(
         prev,
         status,
         enforcedMinHold,
-        this.holdEndsAtMs,
+        this.holdCountdown.targetEndMs,
         Date.now(),
       );
       if (holdUpdate.nextStatus) this.otaProgress = holdUpdate.nextStatus;
@@ -299,14 +337,7 @@ export class OtaStore {
     this.preflight = null;
     this.resetFirmwareStepIfChanged(prevSource, prevPath, this.preparedSource, this.activeFotPath);
     this.lastError = null;
-    this.statusNotice = result.valid
-      ? { kind: 'fot_valid', fileName, sizeBytes: result.sizeBytes }
-      : {
-          kind: 'fot_error',
-          errorCode: result.errorCode ?? 'invalid_size',
-          sizeBytes: result.sizeBytes,
-          actualProductId: result.actualProductId,
-        };
+    this.statusNotice = otaH.buildFotBytesNotice(fileName, result);
     return result;
   }
 
@@ -360,9 +391,7 @@ export class OtaStore {
   }
 
   private applyInspectedPatchResult(inspected: PatchFotInspectDto): void {
-    this.buildGate.invalidate();
-    this.prepareGate.invalidate();
-    this.preflightGate.invalidate();
+    this.gates.invalidateOtherPrep('inspect');
     this.commitPreparedPatch(inspected, 'local_import', null, {
       kind: 'fot_valid',
       fileName: inspected.fileName,
@@ -382,22 +411,22 @@ export class OtaStore {
       const localCheck = otaH.precheckFotBuffer(file.name, buffer);
       if (!localCheck.valid) return this.inspectFotBytes(file.name, buffer);
       this.resetTerminalProgressIfIdle();
-      const ticket = this.inspectGate.next();
+      const ticket = this.gates.inspect.next();
       this.lastError = null;
       try {
         const inspected = await transport.importFotBytes(file.name, new Uint8Array(buffer));
-        if (this.inspectGate.isLatest(ticket) && !this.isOtaLocked) {
+        if (this.gates.inspect.isLatest(ticket) && !this.isOtaLocked) {
           this.applyInspectedPatchResult(inspected);
         }
         return this.isOtaLocked ? null : this.fotCheck;
       } catch (err) {
-        if (this.inspectGate.isLatest(ticket) && !this.isOtaLocked) {
+        if (this.gates.inspect.isLatest(ticket) && !this.isOtaLocked) {
           this.clearFot();
           this.lastError = normalizeCommandError(err);
         }
         return null;
       } finally {
-        this.inspectGate.settle(ticket);
+        this.gates.inspect.settle(ticket);
       }
     } catch {
       if (!this.isOtaLocked) {
@@ -415,30 +444,28 @@ export class OtaStore {
     maybePath?: string,
   ): Promise<PatchFotInspectDto | null> {
     if (this.isOtaLocked) return null;
-    const transport =
-      typeof transportOrPath === 'string'
-        ? this.resolveTransport()
-        : this.resolveTransport(transportOrPath);
-    const path = typeof transportOrPath === 'string' ? transportOrPath : (maybePath ?? '');
+    const { transport, path } = otaH.resolveInspectPathArgs(transportOrPath, maybePath, (t) =>
+      this.resolveTransport(t),
+    );
     if (!transport || !path.trim()) return null;
 
     this.resetTerminalProgressIfIdle();
-    const ticket = this.inspectGate.next();
+    const ticket = this.gates.inspect.next();
     this.lastError = null;
     try {
       const inspected = await transport.inspectFotFile(path);
-      if (this.inspectGate.isLatest(ticket) && !this.isOtaLocked) {
+      if (this.gates.inspect.isLatest(ticket) && !this.isOtaLocked) {
         this.applyInspectedPatchResult(inspected);
       }
       return inspected;
     } catch (err) {
-      if (this.inspectGate.isLatest(ticket) && !this.isOtaLocked) {
+      if (this.gates.inspect.isLatest(ticket) && !this.isOtaLocked) {
         this.lastError = normalizeCommandError(err);
         this.resetPreparedFotState(false);
       }
       return null;
     } finally {
-      this.inspectGate.settle(ticket);
+      this.gates.inspect.settle(ticket);
     }
   }
 
@@ -460,19 +487,16 @@ export class OtaStore {
     maybeSilent?: boolean,
   ): Promise<PatchFotInspectDto | null> {
     if (this.isOtaLocked) return null;
-    const isImplicitTransport = typeof transportOrProfile === 'string';
-    const transport = isImplicitTransport
-      ? this.resolveTransport()
-      : this.resolveTransport(transportOrProfile);
-    const profile = (
-      isImplicitTransport ? transportOrProfile : profileOrBaseline
-    ) as PatchProfileId;
-    const baselinePath = (isImplicitTransport ? profileOrBaseline : baselineOrSilent) as string;
-    const xresSilentPack = Boolean(isImplicitTransport ? baselineOrSilent : maybeSilent);
-
+    const { transport, profile, baselinePath, xresSilentPack } = otaH.resolveBuildOfflinePatchArgs(
+      transportOrProfile,
+      profileOrBaseline,
+      baselineOrSilent,
+      maybeSilent,
+      (t) => this.resolveTransport(t),
+    );
     if (!transport) return null;
     this.resetTerminalProgressIfIdle();
-    const ticket = this.buildGate.next();
+    const ticket = this.gates.build.next();
     this.isBuildingPatch = true;
     this.lastError = null;
     try {
@@ -481,10 +505,8 @@ export class OtaStore {
         baselineFotPath: baselinePath,
         xresSilentPack,
       });
-      if (!this.buildGate.isLatest(ticket) || this.isOtaLocked) return built;
-      this.inspectGate.invalidate();
-      this.prepareGate.invalidate();
-      this.preflightGate.invalidate();
+      if (!this.gates.build.isLatest(ticket) || this.isOtaLocked) return built;
+      this.gates.invalidateOtherPrep('build');
       this.selectedTarget = profile;
       this.baselineFotPath = baselinePath;
       this.xresSilentPack = xresSilentPack;
@@ -496,13 +518,13 @@ export class OtaStore {
       });
       return built;
     } catch (err) {
-      if (this.buildGate.isLatest(ticket) && !this.isOtaLocked) {
+      if (this.gates.build.isLatest(ticket) && !this.isOtaLocked) {
         this.lastError = normalizeCommandError(err);
       }
       return null;
     } finally {
-      if (this.buildGate.isLatest(ticket)) this.isBuildingPatch = false;
-      this.buildGate.settle(ticket);
+      if (this.gates.build.isLatest(ticket)) this.isBuildingPatch = false;
+      this.gates.build.settle(ticket);
     }
   }
 
@@ -514,10 +536,10 @@ export class OtaStore {
   ): Promise<OfficialFirmwareCacheStatusDto | null> {
     const transport = this.resolveTransport(explicitTransport);
     if (!transport) return null;
-    const ticket = this.cacheStatusGate.next();
+    const ticket = this.gates.cacheStatus.next();
     try {
       const status = await transport.getOfficialFirmwareCacheStatus();
-      if (!this.cacheStatusGate.isLatest(ticket)) {
+      if (!this.gates.cacheStatus.isLatest(ticket)) {
         return status;
       }
       this.officialCacheStatus = status;
@@ -529,12 +551,12 @@ export class OtaStore {
       }
       return status;
     } catch (err) {
-      if (this.cacheStatusGate.isLatest(ticket)) {
+      if (this.gates.cacheStatus.isLatest(ticket)) {
         console.warn('[OtaStore] Failed to refresh official firmware cache status:', err);
       }
       return null;
     } finally {
-      this.cacheStatusGate.settle(ticket);
+      this.gates.cacheStatus.settle(ticket);
     }
   }
 
@@ -552,7 +574,7 @@ export class OtaStore {
     this.resetTerminalProgressIfIdle();
     const requestedTarget = this.selectedTarget;
     const requestedSilent = requestedTarget !== 'stock-1.2.5' && this.xresSilentPack;
-    const ticket = this.prepareGate.next();
+    const ticket = this.gates.prepare.next();
     this.isPreparingOfficial = true;
     this.lastError = null;
     try {
@@ -562,11 +584,9 @@ export class OtaStore {
         forceRedownload: Boolean(options.forceRedownload),
         preferLatestStock: Boolean(options.preferLatestStock),
       });
-      if (!this.prepareGate.isLatest(ticket) || this.isOtaLocked) return prepared;
-      this.inspectGate.invalidate();
-      this.buildGate.invalidate();
-      this.preflightGate.invalidate();
-      this.cacheStatusGate.invalidate();
+      if (!this.gates.prepare.isLatest(ticket) || this.isOtaLocked) return prepared;
+      this.gates.invalidateOtherPrep('prepare');
+      this.gates.cacheStatus.invalidate();
 
       this.commitPreparedPatch(
         prepared.inspect,
@@ -587,37 +607,53 @@ export class OtaStore {
       this.hasNewerOfficialVersion = prepared.hasNewerOfficialVersion;
       return prepared;
     } catch (err) {
-      if (this.prepareGate.isLatest(ticket) && !this.isOtaLocked) {
+      if (this.gates.prepare.isLatest(ticket) && !this.isOtaLocked) {
         this.lastError = normalizeCommandError(err);
       }
       return null;
     } finally {
-      if (this.prepareGate.isLatest(ticket)) this.isPreparingOfficial = false;
-      this.prepareGate.settle(ticket);
+      if (this.gates.prepare.isLatest(ticket)) this.isPreparingOfficial = false;
+      this.gates.prepare.settle(ticket);
     }
   }
 
   /**
-   * 当实时设备连接/输入源/轨道/预览拓扑变化时立即作废预检与慢请求竞态，保护 OTA 锁定态绝不误清。
+   * 当实时设备连接/输入源/轨道/预览拓扑变化时作废预检与慢请求竞态；
+   * 活跃锁定期间免疫，完刷展示期间仅延迟标记复位而不破坏完成页视图。
    */
   invalidatePreflightOnLinkChange(): boolean {
     if (this.isOtaLocked) return false;
-    const hadState =
-      this.preflight !== null ||
-      this.isRunningPreflight ||
-      Boolean(this.checklist[0]) ||
-      Boolean(this.checklist[1]) ||
-      otaH.isPreflightNotice(this.statusNotice);
-    this.preflightGate.invalidate();
-    this.isRunningPreflight = false;
-    this.preflight = null;
-    if (otaH.isPreflightNotice(this.statusNotice)) this.statusNotice = null;
-    this.checklist = otaH.resetLinkDependentChecklist(this.checklist);
+    if (this.otaProgress.phase === 'completed') {
+      this.pendingPostOtaLinkReset = true;
+      return false;
+    }
+    const hadState = otaH.hasLinkDependentPreflightState(
+      this.preflight,
+      this.isRunningPreflight,
+      this.checklist,
+      this.statusNotice,
+    );
+    this.clearLinkDependentPreflightState();
     return hadState;
   }
 
   syncDeviceLinkState(linkKey: string): boolean {
-    if (this.isOtaLocked) return false;
+    if (this.isOtaLocked) {
+      this.latestLockedLinkKey = linkKey;
+      return false;
+    }
+    if (this.otaProgress.phase === 'completed') {
+      const next = resolveCompletedLinkTransition({
+        prevLinkKey: this.lastLinkKey,
+        nextLinkKey: linkKey,
+        currentState: this.postOtaReconnectState,
+        pendingLinkReset: this.pendingPostOtaLinkReset,
+      });
+      this.lastLinkKey = linkKey;
+      this.postOtaReconnectState = next.nextState;
+      this.pendingPostOtaLinkReset = next.pendingLinkReset;
+      return false;
+    }
     if (this.lastLinkKey === null) {
       this.lastLinkKey = linkKey;
       return false;
@@ -634,14 +670,14 @@ export class OtaStore {
     this.resetTerminalProgressIfIdle();
     const startLinkKey = this.getLinkKey ? this.getLinkKey() : this.lastLinkKey;
     if (startLinkKey !== null) this.lastLinkKey = startLinkKey;
-    const ticket = this.preflightGate.next();
+    const ticket = this.gates.preflight.next();
     this.isRunningPreflight = true;
     this.lastError = null;
     try {
       const report = await transport.runOtaPreflight(this.activeFotPath);
       const currentLinkKey = this.getLinkKey ? this.getLinkKey() : this.lastLinkKey;
       if (
-        !this.preflightGate.isLatest(ticket) ||
+        !this.gates.preflight.isLatest(ticket) ||
         this.isOtaLocked ||
         (startLinkKey !== null && currentLinkKey !== startLinkKey)
       ) {
@@ -653,13 +689,13 @@ export class OtaStore {
         : { kind: 'preflight_blocked', reason: report.blockingReason ?? 'unknown' };
       return report;
     } catch (err) {
-      if (this.preflightGate.isLatest(ticket) && !this.isOtaLocked) {
+      if (this.gates.preflight.isLatest(ticket) && !this.isOtaLocked) {
         this.lastError = normalizeCommandError(err);
       }
       return null;
     } finally {
-      if (this.preflightGate.isLatest(ticket)) this.isRunningPreflight = false;
-      this.preflightGate.settle(ticket);
+      if (this.gates.preflight.isLatest(ticket)) this.isRunningPreflight = false;
+      this.gates.preflight.settle(ticket);
     }
   }
 
@@ -673,23 +709,19 @@ export class OtaStore {
   ): Promise<OtaStatusDto | null> {
     const transport = this.resolveTransport(explicitTransport);
     if (!transport) return null;
-    if (this.profileMismatch && this.detectedPatchProfile) {
-      this.lastError = otaH.buildStartOtaMismatchError(
-        this.selectedTarget,
-        this.detectedPatchProfile,
-      );
-      return null;
-    }
-    if (
-      !this.preflight?.ready &&
-      this.allChecked &&
-      this.fotValidated &&
-      !this.isOtaActive &&
-      !this.isFlashing
-    ) {
-      this.lastError = otaH.buildStartOtaPreflightError(
-        this.preflight?.blockingReason ?? 'ota_preflight_failed',
-      );
+    const blockingErr = otaH.resolveStartOtaBlockingError({
+      profileMismatch: this.profileMismatch,
+      detectedPatchProfile: this.detectedPatchProfile,
+      selectedTarget: this.selectedTarget,
+      preflightReady: Boolean(this.preflight?.ready),
+      preflightBlockingReason: this.preflight?.blockingReason,
+      allChecked: this.allChecked,
+      fotValidated: this.fotValidated,
+      isOtaActive: this.isOtaActive,
+      isFlashing: this.isFlashing,
+    });
+    if (blockingErr) {
+      this.lastError = blockingErr;
       return null;
     }
     if (!this.canStartFlash) return null;
@@ -708,13 +740,19 @@ export class OtaStore {
       this.suppressStaleTerminalSync = false;
       const resolved = otaH.normalizeStartOtaStatus(status, this.selectedTarget, this.sourceTrack);
       if (resolved.startHoldMs !== null) {
+        this.clearPostOtaTracking();
         this.otaProgress = resolved.nextStatus;
         this.startOrShrinkHoldCountdown(resolved.startHoldMs);
       } else if (resolved.useSyncFallback) {
         this.syncOtaStatus(status);
       } else {
-        this.stopHoldTimerOnly();
+        this.holdCountdown.stop();
         this.otaProgress = resolved.nextStatus;
+        if (resolved.nextStatus.phase === 'completed') {
+          this.initPostOtaReconnectState();
+        } else {
+          this.clearPostOtaTracking();
+        }
         this.statusNotice = resolved.notice;
       }
       return this.otaProgress;
@@ -726,56 +764,23 @@ export class OtaStore {
     }
   }
 
-  /**
-   * 不可取消的 >= 5 秒保连倒计时（90 8B FF 终块确认防蓝灯死机红线）。
-   * 若本地已启动倒计时，仅允许按更短剩余时间同步，绝不因重复快照重置回 5 秒。
-   */
   private startOrShrinkHoldCountdown(durationMs: number): void {
-    const safeDurationMs = Math.max(0, durationMs);
-    const now = Date.now();
-    const targetEnd = now + safeDurationMs;
-    if (this.holdEndsAtMs !== null && targetEnd >= this.holdEndsAtMs) {
-      return;
-    }
-    this.holdEndsAtMs = targetEnd;
-    const initialHold = otaH.buildHoldProgressSnapshot(this.otaProgress, safeDurationMs, true);
-    this.otaProgress = initialHold.status;
-    this.statusNotice = initialHold.notice;
-
-    if (this.holdTimer) return;
-    this.holdTimer = setInterval(() => {
-      const remaining = Math.max(0, (this.holdEndsAtMs ?? 0) - Date.now());
-      if (remaining <= 0) {
-        // 严禁本地定时器单方面推进为 completed；保留 holdEndsAtMs 非空防后端后续快照二次拉起倒计时。
-        if (this.holdTimer) {
-          clearInterval(this.holdTimer);
-          this.holdTimer = null;
-        }
-        const expired = otaH.buildHoldProgressSnapshot(this.otaProgress, 0, false);
-        this.otaProgress = expired.status;
-        this.statusNotice = expired.notice;
-        return;
-      }
-      const tick = otaH.buildHoldProgressSnapshot(this.otaProgress, remaining, false);
-      this.otaProgress = tick.status;
-      this.statusNotice = tick.notice;
-    }, FOT_CONSTANTS.HOLD_TICK_INTERVAL_MS);
-  }
-
-  private stopHoldTimerOnly(): void {
-    if (this.holdTimer) {
-      clearInterval(this.holdTimer);
-      this.holdTimer = null;
-    }
-    this.holdEndsAtMs = null;
+    this.holdCountdown.startOrShrink(durationMs, (remainingMs, enforceMinHold) => {
+      const snap = otaH.buildHoldProgressSnapshot(this.otaProgress, remainingMs, enforceMinHold);
+      this.otaProgress = snap.status;
+      this.statusNotice = snap.notice;
+    });
   }
 
   destroy(): void {
-    this.invalidatePrepGates();
-    this.cacheStatusGate.invalidate();
+    this.gates.invalidateAll();
+    this.isBuildingPatch = false;
+    this.isPreparingOfficial = false;
+    this.isRunningPreflight = false;
     this.lastLinkKey = null;
+    this.clearPostOtaTracking();
     this.suppressStaleTerminalSync = false;
-    this.stopHoldTimerOnly();
+    this.holdCountdown.stop();
     this.transport = null;
   }
 

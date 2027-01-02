@@ -747,9 +747,15 @@ describe('FirmwareView 3 步向导门控与自动连接预检', () => {
     i18nStore.setLocale('zh-CN');
     flushSync();
 
-    // 开始 Round 2：进度条正常从 0% 推进至 50% 再至 100% 完成
+    // 开始 Round 2：离开 Round 1 完刷态已强制重置 01/02，换固件已重置 04，补勾后进度条正常推进
+    expect(otaStore.checklist[0]).toBe(false);
+    expect(otaStore.checklist[1]).toBe(false);
+    expect(otaStore.checklist[3]).toBe(false);
+    otaStore.toggleStep(0);
+    otaStore.toggleStep(1);
     otaStore.toggleStep(3);
-    await otaStore.startBleFf15Ota(undefined, 'V2Full');
+    const round2Start = await otaStore.startBleFf15Ota(undefined, 'V2Full');
+    expect(round2Start?.phase).toBe('handshaking');
     otaStore.syncOtaStatus({
       phase: 'streaming',
       blocksSent: 837,

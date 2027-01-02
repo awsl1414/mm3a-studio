@@ -285,5 +285,23 @@ describe('ota-wizard-machine 状态机全矩阵（桌面 + 移动）', () => {
     );
     expect(mismatchRes.derived.keepStep3VisibleForResult).toBe(false);
     expect(mismatchRes.state.activeStep).toBe(2);
+
+    // 完刷态或存在待复位链路标记时，即使保留了 preflight 与 5/5 清单也绝对禁止二次直刷
+    const completedPreserved = makeInputs({
+      preflight: makePreflight(true),
+      checklist: [true, true, true, true, true],
+      otaProgress: makeIdleOta('completed', 0),
+      pendingPostOtaLinkReset: false,
+    });
+    expect(deriveOtaWizard(completedPreserved, 3).canStartFlash).toBe(false);
+    expect(deriveOtaWizard(completedPreserved, 3).step2Ready).toBe(true);
+
+    const pendingResetIdle = makeInputs({
+      preflight: makePreflight(true),
+      checklist: [true, true, true, true, true],
+      otaProgress: makeIdleOta('idle', 0),
+      pendingPostOtaLinkReset: true,
+    });
+    expect(deriveOtaWizard(pendingResetIdle, 3).canStartFlash).toBe(false);
   });
 });
