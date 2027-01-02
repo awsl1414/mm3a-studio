@@ -6,6 +6,7 @@ import {
   Gamepad2,
   GripHorizontal,
   Lightbulb,
+  Loader2,
   MoonStar,
   Pin,
   PinOff,
@@ -96,18 +97,26 @@ let formattedError = $derived(
     ? formatCommandError(deviceStore.hardwareError, m, i18nStore.locale)
     : null,
 );
+let isConnecting = $derived(deviceStore.isConnecting);
+let isScanning = $derived(isConnecting && deviceStore.connectionPhase === 'scanning');
 let connectionDotClass = $derived(
   deviceStore.hardwareError
     ? 'bg-accent-rose'
     : deviceStore.snapshot.connected
       ? 'bg-accent-emerald'
-      : 'bg-studio-subtle',
+      : isConnecting
+        ? 'bg-accent-cyan animate-pulse'
+        : 'bg-studio-subtle',
 );
 let connectionTooltip = $derived(
   formattedError ??
     (deviceStore.snapshot.connected
       ? m.common.connection.connected
-      : m.common.connection.disconnected),
+      : isConnecting
+        ? isScanning
+          ? m.common.connection.scanning
+          : m.common.connection.connecting
+        : m.common.connection.disconnected),
 );
 let sleepMinutes = $derived(
   deviceStore.snapshot.sleep.timeout_sec === 0
@@ -185,6 +194,8 @@ async function applyQuickPeqProfile(profile: QuickPeqProfile): Promise<void> {
           >
             {#if deviceStore.isOnline}
               {deviceStore.snapshot.stream.transport} · {deviceStore.snapshot.stream.bitDepth}b/{sampleRateKhz}kHz
+            {:else if isConnecting}
+              {isScanning ? m.common.connection.scanning : m.common.connection.connecting}
             {:else}
               {m.common.connection.disconnected}
             {/if}
@@ -331,16 +342,19 @@ async function applyQuickPeqProfile(profile: QuickPeqProfile): Promise<void> {
         {#if !deviceStore.isOnline}
           <div class="space-y-2 text-[11px] text-studio-muted">
             <div class="flex items-start gap-2">
-              {#if linuxUsbDenied}
+              {#if linuxUsbDenied && !isConnecting}
                 <ShieldAlert class="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent-amber" />
                 <span class="leading-relaxed text-studio-ink">{m.common.tray.linuxUsbDeniedHint}</span>
+              {:else if isConnecting}
+                <Loader2 class="mt-0.5 h-3.5 w-3.5 shrink-0 animate-spin text-accent-cyan" />
+                <span class="leading-relaxed text-studio-ink">{m.common.tray.connectingHint}</span>
               {:else}
                 <WifiOff class="mt-0.5 h-3.5 w-3.5 shrink-0 text-studio-subtle" />
                 <span class="leading-relaxed">{m.common.tray.offlineHint}</span>
               {/if}
             </div>
             <div class="flex flex-wrap items-center gap-1.5">
-              {#if linuxUsbDenied}
+              {#if linuxUsbDenied && !isConnecting}
                 <button
                   type="button"
                   onclick={() => void deviceStore.focusMainWindowTab('settings')}
@@ -352,10 +366,15 @@ async function applyQuickPeqProfile(profile: QuickPeqProfile): Promise<void> {
               {/if}
               <button
                 type="button"
+                disabled={deviceStore.retryingConnection || deviceStore.isOtaLocked}
                 onclick={() => void deviceStore.refreshSnapshot()}
-                class="studio-btn-secondary studio-focus-ring inline-flex items-center gap-1.5 rounded-full border border-[var(--studio-card-border)] bg-studio-surface px-2.5 py-1 text-[11px] font-medium text-studio-ink hover:border-studio-muted/45 hover:bg-studio-elevated"
+                class="studio-btn-secondary studio-focus-ring studio-disabled-surface inline-flex items-center gap-1.5 rounded-full border border-[var(--studio-card-border)] bg-studio-surface px-2.5 py-1 text-[11px] font-medium text-studio-ink hover:border-studio-muted/45 hover:bg-studio-elevated"
               >
-                <RefreshCw class="h-3 w-3 text-accent-cyan" />
+                {#if deviceStore.retryingConnection}
+                  <Loader2 class="h-3 w-3 animate-spin text-accent-cyan" />
+                {:else}
+                  <RefreshCw class="h-3 w-3 text-accent-cyan" />
+                {/if}
                 <span>{m.common.actions.retryConnect}</span>
               </button>
             </div>

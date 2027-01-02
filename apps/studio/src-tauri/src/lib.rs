@@ -113,7 +113,7 @@ fn spawn_host_connection_monitor(app_handle: tauri::AppHandle, daemon: DaemonRpc
             Some(daemon_reachable),
             move || app_for_ota.state::<StudioState>().is_ota_active(),
             move || app_for_vis.state::<StudioState>().is_any_window_visible(),
-            move |allow_ble_scan| {
+            move |trigger| {
                 let app_for_refresh = app_handle.clone();
                 async move {
                     let app_emit = app_for_refresh.clone();
@@ -122,7 +122,7 @@ fn spawn_host_connection_monitor(app_handle: tauri::AppHandle, daemon: DaemonRpc
                     });
                     let state = app_for_refresh.state::<StudioState>();
                     state
-                        .refresh_snapshot_with_notifier_and_ble(Some(&notifier), allow_ble_scan)
+                        .refresh_snapshot_with_trigger(Some(&notifier), trigger)
                         .await
                         .map_or(PollTransportState::Disconnected, |snap| {
                             PollTransportState::from_snapshot(&snap)

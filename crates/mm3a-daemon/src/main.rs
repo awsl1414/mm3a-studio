@@ -272,7 +272,7 @@ fn spawn_native_hotplug_watcher(
                         has_ble,
                         deferred_disconnect_pending,
                     );
-                    let (changed, next_settle_remaining) = refresh_native_transports_with_settle(
+                    let (mut changed, next_settle_remaining) = refresh_native_transports_with_settle(
                         runtime.controller(),
                         &source,
                         allow_ble_scan,
@@ -281,13 +281,20 @@ fn spawn_native_hotplug_watcher(
                     .await;
                     let (hid_connected, ble_connected) =
                         runtime.controller().transport_status().await;
+                    let connected = hid_connected || ble_connected;
+                    if connected && runtime.controller().needs_capability_probe() {
+                        let prev_track = runtime.controller().track();
+                        let _ = runtime.controller().probe_capabilities_if_needed().await;
+                        if runtime.controller().track() != prev_track {
+                            changed = true;
+                        }
+                    }
                     ble_backoff.observe_after_refresh(
                         Instant::now(),
                         hid_connected,
                         ble_connected,
                         next_settle_remaining.is_some(),
                     );
-                    let connected = hid_connected || ble_connected;
                     let in_quiet_window = runtime.controller().is_in_input_switch_quiet_window();
                     if resolve_hotplug_connection_event(
                         changed,

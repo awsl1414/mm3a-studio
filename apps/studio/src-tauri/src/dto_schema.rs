@@ -221,6 +221,7 @@ fn register_studio_shared_dtos(reg: &mut SchemaRegistry) {
     reg.register_out::<NotificationDispatchResultDto>("NotificationDispatchResultDto");
     reg.register_out::<StorageChangedDomainDto>("StorageChangedDomain");
     reg.register_out::<StorageChangedEventDto>("StorageChangedEventDto");
+    reg.register_out::<crate::snapshot::ConnectionPhase>("ConnectionPhase");
     reg.register_out::<crate::snapshot::model::AudioStreamInfoDto>("AudioStreamInfoDto");
     reg.register_out::<crate::snapshot::OtaStatusDto>("OtaStatusDto");
     reg.register_out::<crate::snapshot::model::DiagnosticSummaryDto>("DiagnosticSummaryDto");

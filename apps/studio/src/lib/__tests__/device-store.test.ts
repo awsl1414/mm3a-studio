@@ -1844,4 +1844,38 @@ describe('DeviceStore 初始化竞态、revision 去重、错误处理与 Flash 
     toast.destroy();
     store.destroy();
   });
+
+  it('副窗被动水合透传 passive: true 且手动重试在未发现设备时诚实提示未找到而非已刷新', async () => {
+    const base = new MockStudioTransport('V2Full');
+    const calls: Array<{ passive?: boolean } | undefined> = [];
+    const offlineSnap = {
+      ...createDisconnectedSnapshot(),
+      revision: 2,
+      connected: false,
+      connectionPhase: 'disconnected' as const,
+    };
+    const transport = delegateTransport(base, {
+      getStudioSnapshot: async (options?: { passive?: boolean }) => {
+        calls.push(options);
+        return structuredClone(offlineSnap);
+      },
+    });
+    const toast = new ToastStore();
+    const store = new DeviceStore({ transport, logs: new LogsStore(), toast });
+
+    await store.init({ passive: true });
+    expect(calls[0]).toEqual({ passive: true });
+
+    await store.refreshSnapshot();
+    expect(calls[1]).toBeUndefined();
+    expect(
+      toast.items.some(
+        (item) =>
+          item.content.kind === 'notice' && item.content.notice.kind === 'connection_not_found',
+      ),
+    ).toBe(true);
+
+    toast.destroy();
+    store.destroy();
+  });
 });

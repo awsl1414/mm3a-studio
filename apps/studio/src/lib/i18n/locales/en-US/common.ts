@@ -85,6 +85,8 @@ export const common = {
   connection: {
     error: 'Link Error',
     connected: 'Connected',
+    connecting: 'Connecting…',
+    scanning: 'Scanning…',
     disconnected: 'Offline',
     standby: 'Standby',
     waitingForDevice: 'Offline',
@@ -221,11 +223,20 @@ export const common = {
   },
   firmwareBadge: {
     previewGroupAriaLabel: 'Preview firmware switcher',
+    connectingLabel: 'Connecting…',
+    scanningLabel: 'Scanning…',
+    connectingSummary: 'Searching for and connecting to MM3A speaker',
     offlineLabel: 'Offline',
     offlineSummary: 'Connect via USB-C or Bluetooth',
     offlineSummaryBleOnly: 'Connect via Bluetooth',
     offlineSummaryAndroidPending:
       'Live Android Bluetooth and USB control is coming in an upcoming update',
+    usbKeepaliveTip:
+      'If the speaker is in USB mode with Bluetooth connected, check or replug the USB cable, or enable Keep Bluetooth in USB Mode in Device preferences',
+    usbFallbackBleHint:
+      'Connected over Bluetooth for now; replug the USB cable if you need wired control',
+    bluetoothUnauthorizedHint:
+      'Bluetooth access is restricted; allow MM3A Studio in system Bluetooth settings and retry',
     hardwareSummary: (deviceName: string, version: string, transportLabel: string) =>
       `${deviceName} · Firmware ${version} · ${transportLabel}`,
     openFirmwareTooltip: (summary: string) =>
@@ -347,6 +358,7 @@ export const common = {
     flashGuardShortUsb: 'Stock USB uses speaker knob; Bluetooth supports OS volume keys',
     flashGuardShortBt: 'Stock BT supports OS volume keys or knob; upgrade to v2 for slider',
     v2LiteUacHint: 'Use OS volume or knob on v2-lite; upgrade to v2-full for slider',
+    connectingHint: 'Connecting to speaker, please wait',
     offlineHint: 'Connect via USB-C or Bluetooth',
     linuxUsbDeniedHint: 'MM3A detected over USB; access permission required',
     authorizeUsbButton: 'Authorize USB',
@@ -375,6 +387,8 @@ export const common = {
   },
   notices: {
     snapshotRefreshed: 'Device status refreshed',
+    connectionRestored: 'Speaker connected',
+    connectionNotFound: 'No speaker found; check the USB cable or Bluetooth status',
     inputSwitched: (label: string) => `Switched to ${label}`,
     usbKeepBleAutoEnabled:
       'Auto-enabled "Keep Bluetooth in USB Mode" to prevent disconnect when switching to USB over Bluetooth',

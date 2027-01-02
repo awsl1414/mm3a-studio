@@ -120,6 +120,7 @@ let consoleState = $derived.by(
     return {
       hydrated: deviceStore.hydrated,
       isOnline: deviceStore.isOnline,
+      isConnecting: deviceStore.isConnecting,
       isOtaLocked: deviceStore.isOtaLocked,
       canSwitchInput: deviceStore.canSwitchInput,
       canControlMasterVolume: deviceStore.canControlMasterVolume,
@@ -232,9 +233,9 @@ let formattedVolumeDeltaNotice = $derived.by<string | null>(() => {
     </div>
   {/if}
 
-  {#if consoleState.hydrated && !consoleState.isOnline && !__MM3A_MOBILE_BUILD__ && linuxUsbDenied && LazyLinuxUsbAuthCard}
+  {#if consoleState.hydrated && !consoleState.isOnline && !consoleState.isConnecting && !__MM3A_MOBILE_BUILD__ && linuxUsbDenied && LazyLinuxUsbAuthCard}
     <LazyLinuxUsbAuthCard variant="inline" onRetry={() => void deviceStore.refreshSnapshot()} />
-  {:else if isMobileFormFactor && consoleState.hydrated && !consoleState.isOnline}
+  {:else if isMobileFormFactor && consoleState.hydrated && !consoleState.isOnline && !consoleState.isConnecting}
     <ConsoleMobileOfflineBanner
       {isAndroidTransportPending}
       supportsUsbHid={resolvedPlatform.supportsUsbHid}

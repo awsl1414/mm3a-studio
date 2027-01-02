@@ -17,6 +17,22 @@ use crate::error::{
 };
 use crate::snapshot::StudioSnapshotDto;
 
+pub(crate) fn build_transport_io_details(message: &str, is_timeout: bool) -> Value {
+    let mut obj = serde_json::Map::new();
+    obj.insert("reason".to_owned(), serde_json::json!("transport_io"));
+    if let Some(ch) = infer_transport_channel_from_message(message) {
+        let label = match ch {
+            TransportErrorChannel::Hid => "hid",
+            TransportErrorChannel::Ble => "ble",
+        };
+        obj.insert("channel".to_owned(), serde_json::json!(label));
+    }
+    if is_timeout {
+        obj.insert("transientTimeout".to_owned(), serde_json::json!(true));
+    }
+    Value::Object(obj)
+}
+
 impl CommandError {
     pub(crate) fn detail_reason(&self) -> Option<&str> {
         self.details.as_ref()?.get("reason")?.as_str()
@@ -29,6 +45,17 @@ impl CommandError {
             .and_then(Value::as_str)
             == Some("ble_timeout")
             || details.and_then(|v| v.get("cause")).and_then(Value::as_str) == Some("ble_timeout")
+    }
+
+    /// 判定错误是否为传输层单次瞬态超时（覆盖 `BleResponseTimeout` 与 `TransportError::Timeout`）。
+    pub(crate) fn is_transient_timeout(&self) -> bool {
+        self.is_ble_timeout()
+            || self
+                .details
+                .as_ref()
+                .and_then(|d| d.get("transientTimeout"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
     }
 
     /// 识别传输错误归属通道：优先读取 `details.channel`，再按 `reason` 与错误文案兜底推断。

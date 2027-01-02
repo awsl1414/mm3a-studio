@@ -188,13 +188,17 @@ export class AppShellController {
   mobileTrackTone = $derived<MobileTrackTone>(
     !deviceStore.isOnline ? 'offline' : deviceStore.showStockFlashGuard ? 'stock' : 'custom',
   );
-  mobileTrackLabel = $derived(
-    deviceStore.isOnline
-      ? this.mobileTrackCopy.shortLabel
-      : i18nStore.m.common.firmwareBadge.offlineLabel,
-  );
+  mobileTrackLabel = $derived.by(() => {
+    if (deviceStore.isOnline) return this.mobileTrackCopy.shortLabel;
+    if (deviceStore.isConnecting) {
+      return deviceStore.connectionPhase === 'scanning'
+        ? i18nStore.m.common.firmwareBadge.scanningLabel
+        : i18nStore.m.common.firmwareBadge.connectingLabel;
+    }
+    return i18nStore.m.common.firmwareBadge.offlineLabel;
+  });
 
-  // 侧栏底部单行紧凑硬件链路微条（在线显真实采样率/蓝牙编码，离线安静显示「待机中」避免多处重复「未连接」）。
+  // 侧栏底部单行紧凑硬件链路微条（在线显真实采样率/蓝牙编码，连接中显正在连接，离线安静显示「待机中」）。
   connectionStatus = $derived.by(() => {
     const m = i18nStore.m;
     if (deviceStore.hardwareError) {
@@ -204,6 +208,19 @@ export class AppShellController {
         detail: '',
         dotClass: 'bg-accent-rose',
         textClass: 'text-accent-rose',
+      };
+    }
+    if (deviceStore.isConnecting) {
+      const text =
+        deviceStore.connectionPhase === 'scanning'
+          ? m.common.connection.scanning
+          : m.common.connection.connecting;
+      return {
+        label: text,
+        transport: text,
+        detail: '',
+        dotClass: 'bg-accent-cyan animate-pulse',
+        textClass: 'text-studio-ink',
       };
     }
     if (deviceStore.snapshot.connected) {

@@ -18,6 +18,10 @@ use crate::snapshot::{StudioSnapshotDto, StudioState, firmware_version_for_track
 
 /// 纯 BLE 模式下允许连续 `ble_timeout` 且轻探活验证失活后才驱逐健康连接句柄的阈值。
 const MAX_CONSECUTIVE_BLE_TIMEOUTS_BEFORE_EVICT: u32 = 3;
+/// 单链路 USB HID 连续瞬态超时驱逐阈值（防单次 250 ms 固件忙超时误判断连）。
+const MAX_CONSECUTIVE_HID_TIMEOUTS_BEFORE_EVICT: u32 = 2;
+/// 能力探测遇单次 `TransportError::Timeout` 后的短退避复探延迟（覆盖 USB 切入与 ACM 重载窗）。
+const PROBE_TRANSIENT_TIMEOUT_RETRY_DELAY_MS: u64 = 180;
 
 struct ConnectionBleScanGuard<'a>(&'a AtomicBool);
 
@@ -77,46 +81,87 @@ impl StudioState {
         allow_native_discovery: bool,
     ) -> Result<Option<DeviceCapabilities>, CommandError> {
         // 同一连接代际内已探测确认的能力轨道直接复用，并依赖控制器锁内双重检查消除并发冷启重复探测。
-        match ctrl.probe_capabilities_if_needed().await {
-            Ok(caps) => Ok(Some(caps)),
+        let first_err = match ctrl.probe_capabilities_if_needed().await {
+            Ok(caps) => {
+                self.reset_consecutive_hid_timeouts();
+                return Ok(Some(caps));
+            }
             Err(
                 CoreError::NoTransportConnected
                 | CoreError::HidNotConnected
                 | CoreError::BleNotConnected,
-            ) => Ok(None),
-            Err(err)
-                if matches!(err, CoreError::Transport(_))
-                    && !err.is_identity_rejected()
-                    && allow_native_discovery =>
-            {
-                let (has_hid, has_ble) = ctrl.transport_status().await;
-                let cmd_err = CommandError::from(err);
-                let channel = cmd_err.transport_channel();
-                // 双链路下仅驱逐失败单通道并在健康对端链路重试能力探测，严禁连杀健康 BLE/HID；
-                // 重试时若触发 ADR-007 身份拒绝错误必须如实透传，严禁静默吞掉。
-                if has_hid && has_ble && channel != Some(TransportErrorChannel::Ble) {
+            ) => return Ok(None),
+            Err(err) => err,
+        };
+
+        // 单次瞬态 Timeout（例如固件切入 USB 400 ms / ACM 重载 300 ms 短忙窗口）：
+        // 退避 180 ms 复探一次再决定是否驱逐，彻底消除单次超时导致的「时连得上，时连不上」。
+        let final_err = if matches!(
+            first_err,
+            CoreError::Transport(mm3a_transport::TransportError::Timeout { .. })
+        ) {
+            tokio::time::sleep(std::time::Duration::from_millis(
+                PROBE_TRANSIENT_TIMEOUT_RETRY_DELAY_MS,
+            ))
+            .await;
+            match ctrl.probe_capabilities_if_needed().await {
+                Ok(caps) => {
+                    self.reset_consecutive_hid_timeouts();
+                    return Ok(Some(caps));
+                }
+                Err(
+                    CoreError::NoTransportConnected
+                    | CoreError::HidNotConnected
+                    | CoreError::BleNotConnected,
+                ) => return Ok(None),
+                Err(retry_err) => retry_err,
+            }
+        } else {
+            first_err
+        };
+
+        if matches!(final_err, CoreError::Transport(_))
+            && !final_err.is_identity_rejected()
+            && allow_native_discovery
+        {
+            let (has_hid, has_ble) = ctrl.transport_status().await;
+            let cmd_err = CommandError::from(final_err);
+            let channel = cmd_err.transport_channel();
+            // 双链路下仅驱逐失败单通道并在健康对端链路重试能力探测，严禁连杀健康 BLE/HID；
+            // 重试时若触发 ADR-007 身份拒绝错误必须如实透传，严禁静默吞掉。
+            if has_hid && has_ble && channel != Some(TransportErrorChannel::Ble) {
+                ctrl.detach_hid().await;
+                self.reset_consecutive_hid_timeouts();
+                return match ctrl.probe_capabilities_if_needed().await {
+                    Ok(caps) => Ok(Some(caps)),
+                    Err(retry_err) if retry_err.is_identity_rejected() => Err(retry_err.into()),
+                    Err(_) => Ok(None),
+                };
+            }
+            if has_hid && has_ble && channel == Some(TransportErrorChannel::Ble) {
+                ctrl.detach_ble().await;
+                self.reset_consecutive_ble_timeouts();
+                return match ctrl.probe_capabilities_if_needed().await {
+                    Ok(caps) => Ok(Some(caps)),
+                    Err(retry_err) if retry_err.is_identity_rejected() => Err(retry_err.into()),
+                    Err(_) => Ok(None),
+                };
+            }
+            if !self.is_in_input_switch_grace_window() {
+                if has_hid && !has_ble {
                     ctrl.detach_hid().await;
-                    return match ctrl.probe_capabilities_if_needed().await {
-                        Ok(caps) => Ok(Some(caps)),
-                        Err(retry_err) if retry_err.is_identity_rejected() => Err(retry_err.into()),
-                        Err(_) => Ok(None),
-                    };
-                }
-                if has_hid && has_ble && channel == Some(TransportErrorChannel::Ble) {
+                    self.reset_consecutive_hid_timeouts();
+                } else if has_ble && !has_hid {
                     ctrl.detach_ble().await;
-                    return match ctrl.probe_capabilities_if_needed().await {
-                        Ok(caps) => Ok(Some(caps)),
-                        Err(retry_err) if retry_err.is_identity_rejected() => Err(retry_err.into()),
-                        Err(_) => Ok(None),
-                    };
-                }
-                if !self.is_in_input_switch_grace_window() {
+                    self.reset_consecutive_ble_timeouts();
+                } else {
                     self.release_controller_transports().await;
                 }
-                Ok(None)
             }
-            Err(err) => Err(err.into()),
+            return Ok(None);
         }
+
+        Err(final_err.into())
     }
 
     /// 显式开发预览轨道切换：仅当 `allow_preview == true`（Debug 构建或测试显式开启）时生效，生产构建硬拒绝。
@@ -136,6 +181,8 @@ impl StudioState {
         self.set_peq_bands_hydrated(false);
         self.mutate(|snap| {
             snap.connected = true;
+            snap.connection_phase = crate::snapshot::ConnectionPhase::Connected;
+            snap.discovery_hint = None;
             snap.transport_mode = if snap.platform.supports_usb_hid {
                 "preview_usb_hid".to_owned()
             } else {
@@ -256,6 +303,29 @@ impl StudioState {
             }
             request_input_switch_handoff_reattach(self.input_switch_grace_remaining_ms());
             return None;
+        }
+
+        // 单链路 USB HID 瞬态超时防抖：若未确认物理拔出，要求连续 >= 2 次超时才卸载句柄并收敛离线，
+        // 避免固件短忙引起的单次 250 ms 超时导致前端瞬间闪断。
+        if has_hid
+            && !has_ble
+            && !in_grace
+            && err.is_transient_timeout()
+            && failed_channel != Some(TransportErrorChannel::Ble)
+        {
+            #[cfg(all(desktop, not(test)))]
+            let physically_absent =
+                mm3a_daemon::discovery::is_any_mm3a_hid_present().await == Some(false);
+            #[cfg(not(all(desktop, not(test))))]
+            let physically_absent = false;
+
+            if !physically_absent {
+                let streak = self.consecutive_hid_timeouts.fetch_add(1, Ordering::AcqRel) + 1;
+                if streak < MAX_CONSECUTIVE_HID_TIMEOUTS_BEFORE_EVICT {
+                    return None;
+                }
+            }
+            self.reset_consecutive_hid_timeouts();
         }
 
         // 无论是否启用自动原生发现，单链路发生不可恢复 TransportIo 时均应卸载死句柄并收敛离线态，防止僵尸在线。
@@ -407,6 +477,7 @@ impl StudioState {
         match res {
             Ok(snap) => {
                 self.reset_consecutive_ble_timeouts();
+                self.reset_consecutive_hid_timeouts();
                 Ok(snap)
             }
             Err(err) => {

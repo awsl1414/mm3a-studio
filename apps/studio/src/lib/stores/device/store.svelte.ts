@@ -21,6 +21,7 @@ import type {
   ActionNotice,
   AssistantMood,
   CommandError,
+  ConnectionPhase,
   DeviceCapabilities,
   InputSource,
   LedConfig,
@@ -88,6 +89,7 @@ export class DeviceStore extends DeviceActionDelegates {
   }
 
   loading = $derived(!this.hydrated);
+  retryingConnection = $state<boolean>(false);
   lastError = $state<CommandError | null>(null);
   lastActionNotice = $state<ActionNotice | null>(null);
   activeSection = $state<NavSection>('console');
@@ -143,6 +145,19 @@ export class DeviceStore extends DeviceActionDelegates {
     readInitialPreviewPlatformOverride();
 
   isOnline = $derived(this.snapshot.connected);
+  connectionPhase = $derived.by<ConnectionPhase>(() => {
+    if (this.snapshot.connected) return 'connected';
+    if (this.retryingConnection) {
+      return this.snapshot.connectionPhase === 'scanning' ? 'scanning' : 'connecting';
+    }
+    if (!this.hydrated) return 'connecting';
+    return this.snapshot.connectionPhase ?? 'disconnected';
+  });
+  isConnecting = $derived(
+    !this.isOnline &&
+      (this.connectionPhase === 'connecting' || this.connectionPhase === 'scanning'),
+  );
+  discoveryHint = $derived<string | null>(this.snapshot.discoveryHint ?? null);
   hardwareError = $derived.by<CommandError | null>(() =>
     isHardwareLinkError(this.lastError) ? this.lastError : null,
   );
@@ -346,7 +361,7 @@ export class DeviceStore extends DeviceActionDelegates {
     return this.transport;
   }
 
-  async init(): Promise<StudioTransport | null> {
+  async init(options?: { passive?: boolean }): Promise<StudioTransport | null> {
     const gen = ++this.initGeneration;
     this.teardownListeners();
     this.hydrated = false;
@@ -356,6 +371,7 @@ export class DeviceStore extends DeviceActionDelegates {
       return await bootstrapDeviceTransport({
         injectedTransport: this.injectedTransport,
         logs: this.logs,
+        passive: options?.passive === true,
         isCurrent: () => gen === this.initGeneration,
         onTransportReady: (transport, activeUnsubs) => {
           this.transport = transport;
@@ -602,19 +618,36 @@ export class DeviceStore extends DeviceActionDelegates {
     return this.commandRunner.runTransportQuery(logSource, action, isCurrent);
   }
 
-  refreshSnapshot(options?: { silent?: boolean }): Promise<void> {
+  async refreshSnapshot(options?: { silent?: boolean }): Promise<void> {
     if (this.isOtaGuarded) {
-      return Promise.resolve();
+      return;
     }
-    return refreshDeviceSnapshotAction({
-      runCommand: (s, a, ok, o) => this.runCommand(s, a, ok, o),
-      logs: this.logs,
-      silent: options?.silent === true,
-      onRefreshed: () => this.notify({ kind: 'snapshot_refreshed' }),
-      afterRefresh: () => {
-        void this.refreshLinuxUsbPermission();
-      },
-    });
+    const wasOnline = this.isOnline;
+    const trackRetrySpinner = options?.silent !== true;
+    if (trackRetrySpinner) {
+      this.retryingConnection = true;
+    }
+    try {
+      await refreshDeviceSnapshotAction({
+        runCommand: (s, a, ok, o) => this.runCommand(s, a, ok, o),
+        logs: this.logs,
+        silent: options?.silent === true,
+        onRefreshed: (snap) => {
+          if (snap.connected) {
+            this.notify({ kind: wasOnline ? 'snapshot_refreshed' : 'connection_restored' });
+          } else {
+            this.notify({ kind: 'connection_not_found' });
+          }
+        },
+        afterRefresh: () => {
+          void this.refreshLinuxUsbPermission();
+        },
+      });
+    } finally {
+      if (trackRetrySpinner) {
+        this.retryingConnection = false;
+      }
+    }
   }
 
   setInputSource(input: InputSource): Promise<void> {

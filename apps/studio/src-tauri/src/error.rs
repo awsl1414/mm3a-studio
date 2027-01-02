@@ -762,16 +762,13 @@ impl From<CoreError> for CommandError {
                 message,
                 json!({ "reason": "ble_timeout", "channel": "ble", "operation": operation, "timeoutMs": timeout_ms }),
             ),
-            CoreError::Transport(_) => {
-                let details = match infer_transport_channel_from_message(&message) {
-                    Some(TransportErrorChannel::Hid) => {
-                        json!({ "reason": "transport_io", "channel": "hid" })
-                    }
-                    Some(TransportErrorChannel::Ble) => {
-                        json!({ "reason": "transport_io", "channel": "ble" })
-                    }
-                    None => json!({ "reason": "transport_io" }),
-                };
+            CoreError::Transport(transport_err) => {
+                let is_timeout = matches!(
+                    transport_err,
+                    mm3a_transport::TransportError::Timeout { .. }
+                );
+                let details =
+                    crate::services::device::build_transport_io_details(&message, is_timeout);
                 Self::with_details(ErrorCode::TransportIo, message, details)
             }
         }

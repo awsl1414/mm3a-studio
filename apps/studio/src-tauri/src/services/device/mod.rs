@@ -12,6 +12,7 @@ mod connection;
 mod debug;
 #[cfg(feature = "dev-debug")]
 mod dev_mock;
+mod discovery_coordinator;
 #[cfg(desktop)]
 mod os_audio_sync;
 mod peq;
@@ -28,7 +29,7 @@ pub(crate) use os_audio_sync::{merge_sync_target, should_sync_os_usb_audio};
 pub(crate) use switch::{
     INPUT_SWITCH_GRACE_HANDOFF_MS, INPUT_SWITCH_GRACE_STANDARD_MS, plan_input_switch_grace,
 };
-pub(crate) use switch_coalescer::InputSwitchCoalescer;
+pub(crate) use switch_coalescer::{InputSwitchCoalescer, build_transport_io_details};
 
 use mm3a_protocol::constants::{
     LR_BALANCE_MAX_DB, LR_BALANCE_MIN_DB, LR_BALANCE_STEP_DB, MASTER_VOL_MAX,
@@ -143,6 +144,19 @@ fn reconcile_fallback_input_source(snap: &mut StudioSnapshotDto, data: &Refreshe
     }
 }
 
+fn resolve_connected_discovery_hint(has_hid: bool, transport_mode: &str) -> Option<String> {
+    #[cfg(desktop)]
+    {
+        if !has_hid && transport_mode == "ble_gaia" && mm3a_daemon::is_any_hid_health_quarantined()
+        {
+            return Some("usb_hid_timeout_fallback_ble".to_owned());
+        }
+    }
+    #[cfg(not(desktop))]
+    let _ = (has_hid, transport_mode);
+    None
+}
+
 /// 当异步回读期间已发生更新的用户写操作（`control_write_epoch` 变化）时，
 /// 仅更新非冲突的链路/能力/VU 遥测元数据，严禁以过时回读覆盖新编辑的硬件控制字段。
 pub(super) fn apply_refreshed_metadata_only(
@@ -151,6 +165,8 @@ pub(super) fn apply_refreshed_metadata_only(
 ) {
     let was_disconnected_or_switched_track = !snap.connected || snap.firmware_track != data.track;
     snap.connected = true;
+    snap.connection_phase = crate::snapshot::ConnectionPhase::Connected;
+    snap.discovery_hint = resolve_connected_discovery_hint(data.has_hid, data.transport_mode);
     data.transport_mode.clone_into(&mut snap.transport_mode);
     snap.can_control_off_timer = data.has_hid;
     snap.firmware_track = data.track;
@@ -178,6 +194,7 @@ pub(super) fn apply_refreshed_snapshot(snap: &mut StudioSnapshotDto, data: &Refr
             snap.vu = None;
         }
         snap.apply_hardware_snapshot(hw, data.vu, data.transport_mode, data.has_hid);
+        snap.discovery_hint = resolve_connected_discovery_hint(data.has_hid, data.transport_mode);
         if data.caps.max_peq_bands > 0
             && hw.max_peq_bands.is_none()
             && data.vu.and_then(|v| v.max_peq_bands).is_none()
@@ -192,6 +209,8 @@ pub(super) fn apply_refreshed_snapshot(snap: &mut StudioSnapshotDto, data: &Refr
         }
     } else {
         snap.connected = true;
+        snap.connection_phase = crate::snapshot::ConnectionPhase::Connected;
+        snap.discovery_hint = resolve_connected_discovery_hint(data.has_hid, data.transport_mode);
         data.transport_mode.clone_into(&mut snap.transport_mode);
         snap.can_control_off_timer = data.has_hid;
         snap.firmware_track = data.track;

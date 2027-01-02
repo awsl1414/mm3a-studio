@@ -3,6 +3,8 @@
   "sampleSnapshot": {
     "revision": 1,
     "connected": true,
+    "connectionPhase": "connected",
+    "discoveryHint": null,
     "transportMode": "usb_hid",
     "canControlOffTimer": true,
     "deviceName": "MOONDROP MM3A",

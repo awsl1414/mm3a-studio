@@ -1,0 +1,85 @@
+//! `StudioSnapshotDto` 附属类型：连接生命周期阶段（`ConnectionPhase`）与 OTA 原子预占守卫（`StudioOtaGuard`）。
+
+use std::sync::{Arc, Mutex};
+
+use mm3a_fot::FOT_BLOCKS;
+use mm3a_protocol::constants::OTA_MIN_POST_COMMIT_HOLD_MS;
+use serde::{Deserialize, Serialize};
+
+use super::model::{OtaStatusDto, SnapshotNotifier, StudioSnapshotDto, is_ota_phase_active};
+
+/// 面向 UI 诚实呈现的连接生命周期阶段（冷启动与手动重试期间严禁闪现「未连接」）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "dto-schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum ConnectionPhase {
+    /// 冷启动首轮探测或手动重试已启动，正在等待快速链路握手。
+    Connecting,
+    /// 正在执行主动蓝牙广播扫描。
+    Scanning,
+    /// 已成功建立并验证至少一条真实传输链路。
+    Connected,
+    /// 完整探测结束仍未发现可用设备，或设备已明确断开。
+    #[default]
+    Disconnected,
+}
+
+/// 进程内 OTA 原子预占守卫（RAII）：
+/// - 创建时已将 `ota_in_progress` 原子置为 `true`；
+/// - 提前返回、取消或异常退出时释放标志，若 `snap.ota.phase` 仍为活动态则回滚至进入前快照。
+pub struct StudioOtaGuard {
+    pub(crate) flag: Arc<std::sync::atomic::AtomicBool>,
+    pub(crate) inner: Arc<Mutex<StudioSnapshotDto>>,
+    pub(crate) previous_ota: OtaStatusDto,
+    pub(crate) notifier: Option<SnapshotNotifier>,
+    pub(crate) rollback_on_drop: bool,
+}
+
+impl StudioOtaGuard {
+    pub(crate) fn set_notifier(&mut self, notifier: Option<SnapshotNotifier>) {
+        self.notifier = notifier;
+    }
+
+    pub(crate) fn mark_handshaking(&self) {
+        let updated = {
+            let Ok(mut guard) = self.inner.lock() else {
+                return;
+            };
+            guard.ota = OtaStatusDto {
+                phase: "handshaking".to_owned(),
+                blocks_sent: 0,
+                total_blocks: FOT_BLOCKS,
+                min_post_commit_hold_ms: OTA_MIN_POST_COMMIT_HOLD_MS,
+                hold_remaining_ms: 0,
+                last_error: None,
+            };
+            guard.revision = guard.revision.saturating_add(1);
+            guard.clone()
+        };
+        if let Some(cb) = &self.notifier {
+            cb(&updated);
+        }
+    }
+
+    pub(crate) fn disarm(&mut self) {
+        self.rollback_on_drop = false;
+    }
+}
+
+impl Drop for StudioOtaGuard {
+    fn drop(&mut self) {
+        let mut rolled_back = None;
+        if self.rollback_on_drop
+            && let Ok(mut guard) = self.inner.lock()
+            && is_ota_phase_active(&guard.ota.phase)
+        {
+            guard.ota = self.previous_ota.clone();
+            guard.revision = guard.revision.saturating_add(1);
+            rolled_back = Some(guard.clone());
+        }
+        self.flag.store(false, std::sync::atomic::Ordering::Release);
+        if let (Some(updated), Some(cb)) = (rolled_back, &self.notifier) {
+            cb(&updated);
+        }
+    }
+}

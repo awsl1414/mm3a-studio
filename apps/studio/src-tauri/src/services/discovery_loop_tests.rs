@@ -40,8 +40,8 @@ async fn host_connection_loop_shortens_sleep_and_skips_initial_ble_while_usb_set
         None,
         || false,
         || true,
-        move |allow_ble_scan| {
-            if allow_ble_scan {
+        move |trigger| {
+            if trigger.allow_ble_scan {
                 ble_ref.fetch_add(1, Ordering::AcqRel);
             }
             let n = calls_ref.fetch_add(1, Ordering::AcqRel) + 1;
@@ -108,8 +108,8 @@ async fn host_connection_loop_handoff_reattach_and_proactive_ble_bypass_backoff(
         None,
         || false,
         || true,
-        move |allow_ble_scan| {
-            if allow_ble_scan {
+        move |trigger| {
+            if trigger.allow_ble_scan {
                 ble_ref.fetch_add(1, Ordering::AcqRel);
             } else {
                 non_ble_ref.fetch_add(1, Ordering::AcqRel);
@@ -214,14 +214,14 @@ async fn adaptive_poll_uses_3s_for_usb_12s_for_pure_ble_and_pauses_when_hidden_u
             None,
             || false,
             move || visible_for_loop.load(Ordering::Acquire),
-            move |allow_ble_scan| {
+            move |trigger| {
                 let current_mode = *mode_for_cb
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 times_for_cb
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .push((tokio::time::Instant::now(), allow_ble_scan));
+                    .push((tokio::time::Instant::now(), trigger.allow_ble_scan));
                 async move { current_mode }
             },
             || false,
@@ -326,11 +326,11 @@ async fn disconnected_loop_backs_off_ble_scans_and_resets_on_manual_refresh_and_
             None,
             || false,
             || true,
-            move |allow_ble_scan| {
+            move |trigger| {
                 let current_mode = *mode_for_cb
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if allow_ble_scan {
+                if trigger.allow_ble_scan {
                     scans_for_cb
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -498,7 +498,7 @@ async fn high01_high02_daemon_event_session_never_busy_spins_and_preserves_frame
     let ota_for_session = Arc::clone(&ota_active);
     let refresh_for_session = Arc::clone(&refresh_count);
     let session_task = tokio::spawn(async move {
-        let mut on_refresh = move |_allow_ble: bool| {
+        let mut on_refresh = move |_trigger: HostRefreshTrigger| {
             let cnt = Arc::clone(&refresh_for_session);
             async move {
                 cnt.fetch_add(1, Ordering::AcqRel);
@@ -552,4 +552,159 @@ async fn high01_high02_daemon_event_session_never_busy_spins_and_preserves_frame
     let _ = srv_shutdown_tx.send(true);
     let _ = server_task.await;
     let _ = std::fs::remove_file(&endpoint);
+}
+
+#[tokio::test(start_paused = true)]
+async fn cold_boot_hidden_preserves_first_probe_until_visible() {
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let handoff = Arc::new(HandoffSignal::new());
+    let visible = Arc::new(AtomicBool::new(false));
+    let events: Arc<Mutex<Vec<(Duration, HostRefreshTrigger)>>> = Arc::new(Mutex::new(Vec::new()));
+
+    let start = tokio::time::Instant::now();
+    let visible_for_loop = Arc::clone(&visible);
+    let events_for_cb = Arc::clone(&events);
+    let handoff_for_loop = Arc::clone(&handoff);
+    let missing_daemon = DaemonRpcBackend::new(
+        std::path::PathBuf::from("/tmp/mm3a-nonexistent-w170c-coldboot-test.sock"),
+        "mm3a-studio-test",
+    );
+
+    let loop_task = tokio::spawn(async move {
+        run_host_connection_loop_with_handoff(
+            missing_daemon,
+            None,
+            || false,
+            move || visible_for_loop.load(Ordering::Acquire),
+            move |trigger| {
+                events_for_cb
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push((tokio::time::Instant::now().duration_since(start), trigger));
+                async move { PollTransportState::Disconnected }
+            },
+            || false,
+            || None,
+            default_test_schedule(300),
+            &handoff_for_loop,
+            Some(shutdown_rx),
+        )
+        .await;
+    });
+
+    // t=0 窗口尚隐藏：仅执行快速 USB 探测（bypass_usb_settle=true, skip_daemon_probe=true），
+    // 不做主动 BLE 扫描，也不永久消耗 `first_offline_probe`。
+    tokio::task::yield_now().await;
+    tokio::time::advance(Duration::from_millis(50)).await;
+    tokio::task::yield_now().await;
+    {
+        let log = events
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert_eq!(log.len(), 1);
+        assert!(!log[0].1.allow_ble_scan);
+        assert!(log[0].1.bypass_usb_settle);
+        assert!(log[0].1.skip_daemon_probe);
+    }
+
+    // t=100ms 窗口完成显现并触发 foreground_resume：必须在 0 ms 内立即触发主动 BLE 扫描（绝不推迟到 +9s）。
+    tokio::time::advance(Duration::from_millis(50)).await;
+    let resume_at = tokio::time::Instant::now().duration_since(start);
+    visible.store(true, Ordering::Release);
+    handoff.request_foreground_resume();
+    tokio::task::yield_now().await;
+    tokio::time::advance(Duration::from_millis(20)).await;
+    tokio::task::yield_now().await;
+    {
+        let log = events
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let first_ble = log
+            .iter()
+            .find(|(_, trig)| trig.allow_ble_scan)
+            .expect("冷启动恢复前景后必须立即触发主动 BLE 扫描");
+        assert!(
+            first_ble.0.saturating_sub(resume_at) < Duration::from_secs(1),
+            "恢复前景后必须 0 ms 立即扫 BLE，实际延迟：{:?}",
+            first_ble.0.saturating_sub(resume_at)
+        );
+        assert!(first_ble.1.bypass_usb_settle);
+        assert!(first_ble.1.skip_daemon_probe);
+    }
+
+    let _ = shutdown_tx.send(true);
+    let _ = loop_task.await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn foreground_resume_while_disconnected_triggers_immediate_ble_scan_not_9s_backoff() {
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let handoff = Arc::new(HandoffSignal::new());
+    let visible = Arc::new(AtomicBool::new(true));
+    let events: Arc<Mutex<Vec<(Duration, HostRefreshTrigger)>>> = Arc::new(Mutex::new(Vec::new()));
+
+    let start = tokio::time::Instant::now();
+    let visible_for_loop = Arc::clone(&visible);
+    let events_for_cb = Arc::clone(&events);
+    let handoff_for_loop = Arc::clone(&handoff);
+    let missing_daemon = DaemonRpcBackend::new(
+        std::path::PathBuf::from("/tmp/mm3a-nonexistent-w170c-fg-resume-test.sock"),
+        "mm3a-studio-test",
+    );
+
+    let loop_task = tokio::spawn(async move {
+        run_host_connection_loop_with_handoff(
+            missing_daemon,
+            None,
+            || false,
+            move || visible_for_loop.load(Ordering::Acquire),
+            move |trigger| {
+                events_for_cb
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push((tokio::time::Instant::now().duration_since(start), trigger));
+                async move { PollTransportState::Disconnected }
+            },
+            || false,
+            || None,
+            default_test_schedule(300),
+            &handoff_for_loop,
+            Some(shutdown_rx),
+        )
+        .await;
+    });
+
+    // 首轮冷启完成后隐藏窗口，2 秒后再切回前台：此时退避尚未到 9 s，但前景恢复必须 0 ms 立即扫 BLE！
+    tokio::task::yield_now().await;
+    tokio::time::advance(Duration::from_millis(20)).await;
+    tokio::task::yield_now().await;
+    visible.store(false, Ordering::Release);
+    handoff.notify_visibility_changed();
+    advance_virtual_secs(2).await;
+
+    let count_before = events
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .len();
+    let resume_at = tokio::time::Instant::now().duration_since(start);
+    visible.store(true, Ordering::Release);
+    handoff.request_foreground_resume();
+    tokio::task::yield_now().await;
+    tokio::time::advance(Duration::from_millis(20)).await;
+    tokio::task::yield_now().await;
+    {
+        let log = events
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let immediate_ble = log[count_before..]
+            .iter()
+            .find(|(_, trig)| trig.allow_ble_scan)
+            .expect("离线态前景恢复必须 0 ms 立即触发 BLE 扫描而非推迟到 +9s");
+        assert!(immediate_ble.0.saturating_sub(resume_at) < Duration::from_secs(1));
+        assert!(immediate_ble.1.bypass_usb_settle);
+        assert!(immediate_ble.1.skip_daemon_probe);
+    }
+
+    let _ = shutdown_tx.send(true);
+    let _ = loop_task.await;
 }

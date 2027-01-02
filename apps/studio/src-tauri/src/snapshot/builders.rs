@@ -14,7 +14,7 @@ use mm3a_daemon::DaemonRpcBackend;
 use mm3a_protocol::FirmwareTrack;
 
 use super::{
-    PREF_HISTORY_CAPACITY, PlatformCapabilities, StudioSnapshotDto, StudioState,
+    ConnectionPhase, PREF_HISTORY_CAPACITY, PlatformCapabilities, StudioSnapshotDto, StudioState,
     VisualPreferencesDto,
 };
 use crate::bridge::{CommunityBridge, default_offline_builds_dir};
@@ -118,10 +118,14 @@ impl StudioState {
         enable_native_discovery: bool,
     ) -> Self {
         let mut snap = StudioSnapshotDto::disconnected(PlatformCapabilities::current());
+        if enable_native_discovery {
+            snap.connection_phase = ConnectionPhase::Connecting;
+        }
         if let Some(loaded) = initial_prefs {
             snap.preferences = VisualPreferencesDto::from_studio_preferences(&loaded);
         }
         let pref_history = initial_pref_history(&snap.preferences);
+        let (discovery_pass_seq, _) = tokio::sync::watch::channel(0_u64);
         let community = match resolve_dev_community_api_base() {
             Some(api_base) => CommunityBridge::with_api_base(credential_store, Some(api_base)),
             None => CommunityBridge::new(credential_store),
@@ -146,11 +150,15 @@ impl StudioState {
             allow_preview,
             enable_native_discovery,
             discovery_lock: tokio::sync::Mutex::new(()),
+            discovery_pass_seq,
             ble_scan_in_progress: AtomicBool::new(false),
+            initial_discovery_completed: AtomicBool::new(!enable_native_discovery),
+            active_discovery_in_flight: AtomicBool::new(false),
             main_window_visible: AtomicBool::new(true),
             popover_window_visible: AtomicBool::new(false),
             auto_reconnect_in_flight: AtomicBool::new(false),
             consecutive_ble_timeouts: AtomicU32::new(0),
+            consecutive_hid_timeouts: AtomicU32::new(0),
             peq_bands_hydrated: Arc::new(AtomicBool::new(false)),
             #[cfg(desktop)]
             os_audio_sync: Arc::new(
@@ -213,10 +221,14 @@ impl StudioState {
         enable_native_discovery: bool,
     ) -> Self {
         let mut snap = StudioSnapshotDto::disconnected(PlatformCapabilities::current());
+        if enable_native_discovery {
+            snap.connection_phase = ConnectionPhase::Connecting;
+        }
         if let Some(loaded) = initial_prefs {
             snap.preferences = VisualPreferencesDto::from_studio_preferences(&loaded);
         }
         let pref_history = initial_pref_history(&snap.preferences);
+        let (discovery_pass_seq, _) = tokio::sync::watch::channel(0_u64);
         let community = match resolve_dev_community_api_base() {
             Some(api_base) => CommunityBridge::with_api_base(credential_store, Some(api_base)),
             None => CommunityBridge::new(credential_store),
@@ -239,11 +251,15 @@ impl StudioState {
             allow_preview,
             enable_native_discovery,
             discovery_lock: tokio::sync::Mutex::new(()),
+            discovery_pass_seq,
             ble_scan_in_progress: AtomicBool::new(false),
+            initial_discovery_completed: AtomicBool::new(!enable_native_discovery),
+            active_discovery_in_flight: AtomicBool::new(false),
             main_window_visible: AtomicBool::new(true),
             popover_window_visible: AtomicBool::new(false),
             auto_reconnect_in_flight: AtomicBool::new(false),
             consecutive_ble_timeouts: AtomicU32::new(0),
+            consecutive_hid_timeouts: AtomicU32::new(0),
             peq_bands_hydrated: Arc::new(AtomicBool::new(false)),
             #[cfg(desktop)]
             os_audio_sync: Arc::new(
@@ -300,6 +316,7 @@ impl StudioState {
             snap.preferences = VisualPreferencesDto::from_studio_preferences(&loaded);
         }
         let pref_history = initial_pref_history(&snap.preferences);
+        let (discovery_pass_seq, _) = tokio::sync::watch::channel(0_u64);
         Self {
             inner: Arc::new(Mutex::new(snap)),
             vu_notifier: Mutex::new(None),
@@ -322,11 +339,15 @@ impl StudioState {
             allow_preview: true,
             enable_native_discovery: false,
             discovery_lock: tokio::sync::Mutex::new(()),
+            discovery_pass_seq,
             ble_scan_in_progress: AtomicBool::new(false),
+            initial_discovery_completed: AtomicBool::new(true),
+            active_discovery_in_flight: AtomicBool::new(false),
             main_window_visible: AtomicBool::new(true),
             popover_window_visible: AtomicBool::new(false),
             auto_reconnect_in_flight: AtomicBool::new(false),
             consecutive_ble_timeouts: AtomicU32::new(0),
+            consecutive_hid_timeouts: AtomicU32::new(0),
             peq_bands_hydrated: Arc::new(AtomicBool::new(false)),
             #[cfg(desktop)]
             os_audio_sync: Arc::new(
@@ -354,6 +375,7 @@ impl StudioState {
     ) -> Self {
         let initial_snap = StudioSnapshotDto::disconnected(PlatformCapabilities::current());
         let pref_history = initial_pref_history(&initial_snap.preferences);
+        let (discovery_pass_seq, _) = tokio::sync::watch::channel(0_u64);
         Self {
             inner: Arc::new(Mutex::new(initial_snap)),
             vu_notifier: Mutex::new(None),
@@ -376,11 +398,15 @@ impl StudioState {
             allow_preview: false,
             enable_native_discovery: false,
             discovery_lock: tokio::sync::Mutex::new(()),
+            discovery_pass_seq,
             ble_scan_in_progress: AtomicBool::new(false),
+            initial_discovery_completed: AtomicBool::new(true),
+            active_discovery_in_flight: AtomicBool::new(false),
             main_window_visible: AtomicBool::new(true),
             popover_window_visible: AtomicBool::new(false),
             auto_reconnect_in_flight: AtomicBool::new(false),
             consecutive_ble_timeouts: AtomicU32::new(0),
+            consecutive_hid_timeouts: AtomicU32::new(0),
             peq_bands_hydrated: Arc::new(AtomicBool::new(false)),
             #[cfg(desktop)]
             os_audio_sync: Arc::new(

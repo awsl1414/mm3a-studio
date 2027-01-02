@@ -2,6 +2,7 @@
 
 mod builders;
 pub mod model;
+pub mod types;
 pub mod validators;
 
 use std::collections::VecDeque;
@@ -26,8 +27,8 @@ use crate::error::CommandError;
 #[cfg(test)]
 pub use model::default_peq_bands;
 pub use model::{
-    OtaStatusDto, PlatformCapabilities, SnapshotNotifier, StudioOtaGuard, StudioSnapshotDto,
-    VisualPreferencesDto, firmware_version_for_track, is_ota_phase_active,
+    ConnectionPhase, OtaStatusDto, PlatformCapabilities, SnapshotNotifier, StudioOtaGuard,
+    StudioSnapshotDto, VisualPreferencesDto, firmware_version_for_track, is_ota_phase_active,
     normalize_display_peq_bands, preset_gains, signed_balance_to_attenuation_pair,
     volume_step_to_db,
 };
@@ -95,8 +96,14 @@ pub struct StudioState {
     pub(crate) allow_preview: bool,
     pub(crate) enable_native_discovery: bool,
     pub(crate) discovery_lock: tokio::sync::Mutex<()>,
+    /// 单飞发现合并序号广播：并发冷启/手动重试请求可等待在途完整探测收敛并复用最新快照，杜绝 `try_lock` 静默丢扫。
+    pub(crate) discovery_pass_seq: tokio::sync::watch::Sender<u64>,
     /// 后台发现锁内是否正执行慢速 BLE 扫描。
     pub(crate) ble_scan_in_progress: AtomicBool,
+    /// 冷启动首轮完整 USB+BLE 探测是否已收口（未收口前严禁闪现 `Disconnected`）。
+    pub(crate) initial_discovery_completed: AtomicBool,
+    /// 冷启动或用户手动重试探测是否正在执行（抑制中间步骤误置 `Disconnected`）。
+    pub(crate) active_discovery_in_flight: AtomicBool,
     /// 主窗口当前是否可见且未最小化（用于纯 BLE 隐藏时跳过 VU GATT 轮询与后台暂停）。
     pub(crate) main_window_visible: AtomicBool,
     /// 托盘快捷控制浮窗当前是否可见（与主窗共同决定 `is_any_window_visible()`）。
@@ -105,6 +112,8 @@ pub struct StudioState {
     pub(crate) auto_reconnect_in_flight: AtomicBool,
     /// 纯 BLE 模式下连续 `ble_timeout` 硬超时计数器：用于防止单次固件忙超时误杀健康 BLE 连接。
     pub(crate) consecutive_ble_timeouts: AtomicU32,
+    /// 单链路 USB HID 连续瞬态超时计数器（需连续 `>= 2` 次或确认物理拔出才驱逐，防固件短忙闪断）。
+    pub(crate) consecutive_hid_timeouts: AtomicU32,
     /// 当前连接代际内是否已完成真实硬件 PEQ 频段回读水合（断连/切轨后自动清零，避免高频轮询重复读取）。
     pub(crate) peq_bands_hydrated: Arc<AtomicBool>,
     /// 桌面端 Studio → OS USB 音频端点异步防回环同步队列（可注入测试钩子，消除 `cfg!(test)` 绕过）。
@@ -274,6 +283,28 @@ impl StudioState {
         self.consecutive_ble_timeouts.store(0, Ordering::Release);
     }
 
+    pub(crate) fn reset_consecutive_hid_timeouts(&self) {
+        self.consecutive_hid_timeouts.store(0, Ordering::Release);
+    }
+
+    pub(crate) fn mark_initial_discovery_completed(&self) {
+        self.initial_discovery_completed
+            .store(true, Ordering::Release);
+    }
+
+    pub(crate) fn set_disconnected_connection_phase(
+        &self,
+        phase: ConnectionPhase,
+        discovery_hint: Option<String>,
+    ) -> Result<StudioSnapshotDto, CommandError> {
+        self.apply_or_keep_snapshot(|snap| {
+            if !snap.connected {
+                snap.connection_phase = phase;
+                snap.discovery_hint = discovery_hint;
+            }
+        })
+    }
+
     pub(crate) fn is_peq_bands_hydrated(&self) -> bool {
         self.peq_bands_hydrated.load(Ordering::Acquire)
     }
@@ -318,16 +349,44 @@ impl StudioState {
         &self,
     ) -> Result<StudioSnapshotDto, CommandError> {
         self.reset_consecutive_ble_timeouts();
+        self.reset_consecutive_hid_timeouts();
         self.set_peq_bands_hydrated(false);
+        let in_flight_discovery = self.active_discovery_in_flight.load(Ordering::Acquire)
+            || !self.initial_discovery_completed.load(Ordering::Acquire);
         let (snapshot, vu_cleared) = {
             let mut guard = self.lock()?;
+            let target_phase = if in_flight_discovery {
+                match guard.connection_phase {
+                    ConnectionPhase::Scanning => ConnectionPhase::Scanning,
+                    _ => ConnectionPhase::Connecting,
+                }
+            } else {
+                ConnectionPhase::Disconnected
+            };
+            #[cfg(desktop)]
+            let target_hint = if target_phase == ConnectionPhase::Disconnected
+                && mm3a_daemon::is_any_hid_health_quarantined()
+            {
+                Some("usb_keepalive_disabled_hint".to_owned())
+            } else {
+                None
+            };
+            #[cfg(not(desktop))]
+            let target_hint: Option<String> = None;
+
             let mut vu_cleared = false;
-            if guard.connected || guard.transport_mode != "disconnected" {
+            if guard.connected
+                || guard.transport_mode != "disconnected"
+                || guard.connection_phase != target_phase
+                || guard.discovery_hint != target_hint
+            {
                 let prefs = guard.preferences.clone();
                 let ota = guard.ota.clone();
                 vu_cleared = guard.vu.is_some();
                 let next_rev = guard.revision.saturating_add(1);
                 let mut disconnected = StudioSnapshotDto::disconnected(guard.platform.clone());
+                disconnected.connection_phase = target_phase;
+                disconnected.discovery_hint = target_hint;
                 disconnected.preferences = prefs;
                 disconnected.ota = ota;
                 disconnected.revision = next_rev;

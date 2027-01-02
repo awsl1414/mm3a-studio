@@ -23,12 +23,14 @@ let retrying = $state(false);
 const viewI18n = useViewI18n();
 let m = $derived(viewI18n.m);
 let isOnline = $derived(deviceStore.isOnline);
+let isConnecting = $derived(!isOnline && (deviceStore.isConnecting || retrying));
+let isScanning = $derived(isConnecting && deviceStore.connectionPhase === 'scanning');
 let shouldShowRetry = $derived(!isOnline || Boolean(deviceStore.hardwareError));
 let isStock = $derived(deviceStore.showStockFlashGuard);
 let isFirmwareSection = $derived(deviceStore.activeSection === 'firmware');
 let isOtaNavLocked = $derived(otaStore.isOtaActive || otaStore.isPostCommitHolding);
 let linuxUsbDenied = $derived(
-  !isOnline && deviceStore.linuxUsbPermission?.state === 'permission_denied',
+  !isOnline && !isConnecting && deviceStore.linuxUsbPermission?.state === 'permission_denied',
 );
 let trackCopy = $derived(m.common.firmwareTracks[deviceStore.snapshot.firmwareTrack]);
 let displayedVersion = $derived(deviceStore.snapshot.firmwareVersion || trackCopy.shortLabel);
@@ -50,14 +52,27 @@ let transportLabel = $derived.by(() => {
   }
 });
 
-let statusTone = $derived<'offline' | 'stock' | 'custom' | 'denied'>(
-  linuxUsbDenied ? 'denied' : !isOnline ? 'offline' : isStock ? 'stock' : 'custom',
+let statusTone = $derived<'offline' | 'connecting' | 'stock' | 'custom' | 'denied'>(
+  linuxUsbDenied
+    ? 'denied'
+    : isOnline
+      ? isStock
+        ? 'stock'
+        : 'custom'
+      : isConnecting
+        ? 'connecting'
+        : 'offline',
 );
 
 let pillLabel = $derived.by(() => {
   if (linuxUsbDenied) return m.common.connectionSheet.linuxUsbDenied;
-  if (!isOnline) return m.common.firmwareBadge.offlineLabel;
-  return `${trackCopy.shortLabel} · ${transportLabel}`;
+  if (isOnline) return `${trackCopy.shortLabel} · ${transportLabel}`;
+  if (isConnecting) {
+    return isScanning
+      ? m.common.firmwareBadge.scanningLabel
+      : m.common.firmwareBadge.connectingLabel;
+  }
+  return m.common.firmwareBadge.offlineLabel;
 });
 
 let offlineGuidance = $derived(
@@ -66,6 +81,28 @@ let offlineGuidance = $derived(
     : m.common.firmwareBadge.offlineSummaryBleOnly,
 );
 
+let discoveryTipText = $derived.by<string | null>(() => {
+  const hint = deviceStore.discoveryHint;
+  if (hint === 'bluetooth_unauthorized') {
+    return m.common.firmwareBadge.bluetoothUnauthorizedHint;
+  }
+  if (hint === 'usb_hid_timeout_fallback_ble') {
+    return m.common.firmwareBadge.usbFallbackBleHint;
+  }
+  if (hint === 'usb_keepalive_disabled_hint') {
+    return m.common.firmwareBadge.usbKeepaliveTip;
+  }
+  if (
+    !isOnline &&
+    !isConnecting &&
+    !linuxUsbDenied &&
+    deviceStore.extendedPlatform.supportsUsbHid
+  ) {
+    return m.common.firmwareBadge.usbKeepaliveTip;
+  }
+  return null;
+});
+
 let hardwareDetails = $derived(
   isOnline
     ? m.common.firmwareBadge.hardwareSummary(
@@ -73,7 +110,9 @@ let hardwareDetails = $derived(
         displayedVersion,
         transportLabel,
       )
-    : offlineGuidance,
+    : isConnecting
+      ? m.common.firmwareBadge.connectingSummary
+      : offlineGuidance,
 );
 
 let pillTooltip = $derived(m.common.firmwareBadge.openFirmwareTooltip(hardwareDetails));
@@ -123,16 +162,20 @@ function handleAuthorizeLinuxUsb(): void {
         class={`firmware-status-icon inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center ${
           statusTone === 'denied'
             ? 'text-accent-amber'
-            : statusTone === 'offline'
-              ? 'text-studio-muted'
-              : statusTone === 'custom'
-                ? 'text-accent-emerald'
-                : 'text-accent-amber'
+            : statusTone === 'connecting'
+              ? 'text-accent-cyan'
+              : statusTone === 'offline'
+                ? 'text-studio-muted'
+                : statusTone === 'custom'
+                  ? 'text-accent-emerald'
+                  : 'text-accent-amber'
         }`}
         aria-hidden="true"
       >
         {#if statusTone === 'denied'}
           <ShieldAlert class="h-3.5 w-3.5" />
+        {:else if statusTone === 'connecting'}
+          <Loader2 data-testid="topbar-firmware-spinner" class="h-3.5 w-3.5 animate-spin" />
         {:else if statusTone === 'offline'}
           <WifiOff class="h-3.5 w-3.5" />
         {:else if statusTone === 'custom'}
@@ -184,7 +227,9 @@ function handleAuthorizeLinuxUsb(): void {
                   ? 'border-accent-amber/45 bg-accent-amber/12 text-accent-amber'
                   : isOnline
                     ? 'border-accent-emerald/45 bg-accent-emerald/12 text-accent-emerald'
-                    : 'border-[var(--studio-card-border)] bg-studio-surface text-studio-muted'
+                    : isConnecting
+                      ? 'border-accent-cyan/45 bg-accent-cyan/12 text-accent-cyan'
+                      : 'border-[var(--studio-card-border)] bg-studio-surface text-studio-muted'
               }`}
             >
               <span
@@ -193,7 +238,9 @@ function handleAuthorizeLinuxUsb(): void {
                     ? 'bg-accent-amber'
                     : isOnline
                       ? 'bg-accent-emerald'
-                      : 'bg-studio-subtle'
+                      : isConnecting
+                        ? 'animate-pulse bg-accent-cyan'
+                        : 'bg-studio-subtle'
                 }`}
               ></span>
               <span>
@@ -201,19 +248,42 @@ function handleAuthorizeLinuxUsb(): void {
                   ? m.common.connectionSheet.linuxUsbDenied
                   : isOnline
                     ? m.common.connection.connected
-                    : m.common.connection.disconnected}
+                    : isConnecting
+                      ? isScanning
+                        ? m.common.connection.scanning
+                        : m.common.connection.connecting
+                      : m.common.connection.disconnected}
               </span>
             </span>
           </div>
           <p class="text-[11px] leading-snug text-studio-muted">
-            {isOnline ? trackCopy.summary : offlineGuidance}
+            {isOnline
+              ? trackCopy.summary
+              : isConnecting
+                ? m.common.firmwareBadge.connectingSummary
+                : offlineGuidance}
           </p>
         </div>
+
+        {#if discoveryTipText}
+          <p
+            data-testid="connection-popover-discovery-tip"
+            class="rounded-[var(--studio-radius-inner)] border border-[var(--studio-card-border-soft)] bg-studio-surface/70 px-2.5 py-2 text-[11px] leading-relaxed text-studio-muted"
+          >
+            {discoveryTipText}
+          </p>
+        {/if}
 
         <div class="space-y-1.5 rounded-[var(--studio-radius-inner)] border border-[var(--studio-card-border-soft)] bg-studio-surface/80 px-3 py-2">
           <KeyValueRow
             label={m.common.connectionSheet.transport}
-            value={isOnline ? transportLabel : m.common.connection.disconnected}
+            value={isOnline
+              ? transportLabel
+              : isConnecting
+                ? isScanning
+                  ? m.common.connection.scanning
+                  : m.common.connection.connecting
+                : m.common.connection.disconnected}
             mono={false}
           />
           <KeyValueRow

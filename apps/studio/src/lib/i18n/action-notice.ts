@@ -18,6 +18,10 @@ export function formatActionNotice(notice: ActionNotice, m: Messages): string {
   switch (notice.kind) {
     case 'snapshot_refreshed':
       return n.snapshotRefreshed;
+    case 'connection_restored':
+      return n.connectionRestored;
+    case 'connection_not_found':
+      return n.connectionNotFound;
     case 'input_switched':
       return n.inputSwitched(m.common.inputs[notice.input].label);
     case 'usb_keep_ble_auto_enabled':

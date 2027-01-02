@@ -1,5 +1,5 @@
 import { flushSync, mount, unmount } from 'svelte';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BT_CODEC_CODES, createDisconnectedSnapshot } from '../../lib/constants';
 import { deviceStore, i18nStore, toastStore } from '../../lib/stores';
 import FirmwareBadge from '../FirmwareBadge.svelte';
@@ -250,6 +250,93 @@ describe('FirmwareBadge 规范连接与固件胶囊（ConnectionPill）', () => 
     };
     flushSync();
     expect(retryBtn()?.textContent?.trim()).toBe('重试连接');
+  });
+
+  it('connecting/scanning 阶段诚实展示正在连接/正在搜索与旋转指示器，仅在 disconnected 后显示未连接与消费级排障提示', async () => {
+    const baseDisconnected = createDisconnectedSnapshot();
+    deviceStore.snapshot = {
+      ...baseDisconnected,
+      platform: {
+        ...baseDisconnected.platform,
+        os: 'macos',
+        supportsUsbHid: true,
+      },
+      connected: false,
+      connectionPhase: 'connecting',
+      transportMode: 'disconnected',
+    };
+    instance = mount(FirmwareBadge, { target: host });
+    const pill = host.querySelector<HTMLButtonElement>('[data-testid="topbar-firmware-pill"]');
+    expect(pill).not.toBeNull();
+    if (!pill) return;
+
+    expect(pill.dataset.tone).toBe('connecting');
+    expect(pill.textContent?.trim()).toBe('正在连接…');
+    expect(pill.querySelector('[data-testid="topbar-firmware-spinner"]')).not.toBeNull();
+
+    // 切换至 scanning 阶段
+    deviceStore.snapshot = {
+      ...deviceStore.snapshot,
+      connectionPhase: 'scanning',
+    };
+    flushSync();
+    expect(pill.dataset.tone).toBe('connecting');
+    expect(pill.textContent?.trim()).toBe('正在搜索…');
+
+    i18nStore.setLocale('en-US');
+    flushSync();
+    expect(pill.textContent?.trim()).toBe('Scanning…');
+
+    // 完整探测收口至 disconnected 后才显示「未连接」，并在弹窗展示简洁 USB+蓝牙提示
+    i18nStore.setLocale('zh-CN');
+    deviceStore.snapshot = {
+      ...deviceStore.snapshot,
+      connectionPhase: 'disconnected',
+      discoveryHint: 'usb_keepalive_disabled_hint',
+    };
+    flushSync();
+    expect(pill.dataset.tone).toBe('offline');
+    expect(pill.textContent?.trim()).toBe('未连接');
+    expect(pill.querySelector('[data-testid="topbar-firmware-spinner"]')).toBeNull();
+
+    pill.click();
+    flushSync();
+    const tip = document.querySelector<HTMLElement>(
+      '[data-testid="connection-popover-discovery-tip"]',
+    );
+    expect(tip).not.toBeNull();
+    expect(tip?.textContent).toContain('USB 模式保持蓝牙连接');
+
+    // 点击「重试连接」：在 refreshSnapshot Promise 解决前必须持续保持加载态与禁用防重复点击
+    const deferred: { resolve: () => void } = { resolve: () => undefined };
+    const retrySpy = vi.spyOn(deviceStore, 'refreshSnapshot').mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          deferred.resolve = resolve;
+        }),
+    );
+    try {
+      const retryBtn = document.querySelector<HTMLButtonElement>(
+        '[data-testid="connection-popover-retry-btn"]',
+      );
+      expect(retryBtn).not.toBeNull();
+      retryBtn?.click();
+      flushSync();
+
+      expect(retryBtn?.disabled).toBe(true);
+      expect(pill.dataset.tone).toBe('connecting');
+      expect(pill.querySelector('[data-testid="topbar-firmware-spinner"]')).not.toBeNull();
+
+      deferred.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+      flushSync();
+
+      expect(retryBtn?.disabled).toBe(false);
+      expect(retrySpy).toHaveBeenCalledTimes(1);
+    } finally {
+      retrySpy.mockRestore();
+    }
   });
 });
 

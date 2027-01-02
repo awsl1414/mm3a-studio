@@ -31,15 +31,20 @@ pub struct BleDiscoveryInput {
 
 /// 纯函数：判定本轮传输刷新允许执行的 BLE 发现动作。
 ///
-/// 规则（修复 BUG-H1）：
-/// - BLE 已连接或 `!allow_ble_scan`：`Skip`；
+/// 规则（修复 BUG-H1 与零射频伴生链路检索）：
+/// - BLE 已连接：`Skip`；
+/// - `!allow_ble_scan`（未到期或本轮禁用主动射频扫描）：仍始终允许零射频 `PassiveCachedOnly`
+///   （检索操作系统已连外设缓存，含 `cur_hid == true && !cur_ble` 伴生链路检查，零射频开销）；
 /// - USB HID 已在线且属于常规后台轮询（`cur_hid && !cur_ble && !bypass_usb_settle`）：
 ///   仅允许 `PassiveCachedOnly`（零射频检索已连外设），严禁周期性触发 1M PHY 主动扫描干扰 A2DP；
 /// - 全断开态（`!cur_hid && !cur_ble && allow_ble_scan`）或用户显式刷新/切离 USB 主动交接
 ///   （`bypass_usb_settle && allow_ble_scan`）：允许 `ActiveScan`。
 pub const fn decide_ble_discovery_action(input: BleDiscoveryInput) -> BleDiscoveryAction {
-    if input.cur_ble || !input.allow_ble_scan {
+    if input.cur_ble {
         return BleDiscoveryAction::Skip;
+    }
+    if !input.allow_ble_scan {
+        return BleDiscoveryAction::PassiveCachedOnly;
     }
     if input.cur_hid && !input.bypass_usb_settle {
         return BleDiscoveryAction::PassiveCachedOnly;

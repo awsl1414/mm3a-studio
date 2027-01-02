@@ -411,6 +411,8 @@ export interface CommunityTagDto {
   uuid: string;
 }
 
+export type ConnectionPhase = 'connecting' | 'scanning' | 'connected' | 'disconnected';
+
 export interface CustomThemeDefinition {
   id: string;
   name: string;
@@ -1121,8 +1123,10 @@ export interface StudioSnapshotDto {
   canControlOffTimer: boolean;
   capabilities: DeviceCapabilities;
   connected: boolean;
+  connectionPhase: ConnectionPhase;
   deviceName: string;
   diagnostics: DiagnosticSummaryDto;
+  discoveryHint: string | null;
   eqPreset: EqPreset;
   firmwareTrack: FirmwareTrack;
   firmwareVersion: string;

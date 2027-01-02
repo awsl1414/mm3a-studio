@@ -246,6 +246,8 @@ export function deviceFieldsEqual(a: StudioSnapshotDto, b: StudioSnapshotDto): b
   return (
     a === b ||
     (a.connected === b.connected &&
+      a.connectionPhase === b.connectionPhase &&
+      (a.discoveryHint ?? null) === (b.discoveryHint ?? null) &&
       a.transportMode === b.transportMode &&
       a.canControlOffTimer === b.canControlOffTimer &&
       a.deviceName === b.deviceName &&

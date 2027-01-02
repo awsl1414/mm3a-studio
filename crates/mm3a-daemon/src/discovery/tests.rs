@@ -225,24 +225,72 @@ async fn refresh_transports_probes_usb_hid_only_once_on_cold_start() {
 }
 
 #[test]
-fn usb_attach_settle_gate_defers_until_window_elapses_and_resets_on_unplug() {
+fn usb_attach_settle_gate_cold_boot_is_immediate_until_unplugged() {
     let t0 = Instant::now();
-    let mut gate = UsbAttachSettleGate::default_window();
-    assert_eq!(gate.settle_window(), Duration::from_millis(800));
-
-    // 首次发现新 USB 候选：延迟并记录起始时刻。
+    let mut cold_boot_gate = UsbAttachSettleGate::default_window();
     assert_eq!(
-        gate.evaluate(t0, Some("/dev/hidraw0"), false, false),
+        cold_boot_gate.evaluate(t0, Some("/dev/hidraw0"), false, false),
+        UsbAttachSettleDecision::Ready
+    );
+    assert_eq!(cold_boot_gate.remaining_at(t0), None);
+    assert_eq!(
+        cold_boot_gate.evaluate(
+            t0 + Duration::from_millis(50),
+            Some("/dev/hidraw0"),
+            false,
+            false
+        ),
+        UsbAttachSettleDecision::Ready
+    );
+    // 冷启动在线设备随后被物理拔出（Absent）再重插（Present）：转为运行期热插拔，完整等待 800 ms。
+    assert_eq!(
+        cold_boot_gate.evaluate(t0 + Duration::from_millis(100), None, false, false),
+        UsbAttachSettleDecision::Absent
+    );
+    assert_eq!(
+        cold_boot_gate.evaluate(
+            t0 + Duration::from_millis(150),
+            Some("/dev/hidraw0"),
+            false,
+            false
+        ),
         UsbAttachSettleDecision::Settling {
             remaining: Duration::from_millis(800)
         }
     );
-    assert_eq!(gate.remaining_at(t0), Some(Duration::from_millis(800)));
+}
+
+#[test]
+fn usb_attach_settle_gate_runtime_hotplug_defers_800ms_and_resets_on_unplug() {
+    let t0 = Instant::now();
+    let mut gate = UsbAttachSettleGate::default_window();
+    assert_eq!(gate.settle_window(), Duration::from_millis(800));
+    assert_eq!(
+        gate.evaluate(t0, None, false, false),
+        UsbAttachSettleDecision::Absent
+    );
+
+    // 首次发现运行期热插拔新 USB 候选：延迟并记录起始时刻。
+    assert_eq!(
+        gate.evaluate(
+            t0 + Duration::from_millis(10),
+            Some("/dev/hidraw0"),
+            false,
+            false
+        ),
+        UsbAttachSettleDecision::Settling {
+            remaining: Duration::from_millis(800)
+        }
+    );
+    assert_eq!(
+        gate.remaining_at(t0 + Duration::from_millis(10)),
+        Some(Duration::from_millis(800))
+    );
 
     // 过 350 ms 仍在避让窗口内，返回精确剩余时长 450 ms。
     assert_eq!(
         gate.evaluate(
-            t0 + Duration::from_millis(350),
+            t0 + Duration::from_millis(360),
             Some("/dev/hidraw0"),
             false,
             false
@@ -255,19 +303,28 @@ fn usb_attach_settle_gate_defers_until_window_elapses_and_resets_on_unplug() {
     // 达到 800 ms 边界：允许立即挂载探测。
     assert_eq!(
         gate.evaluate(
-            t0 + Duration::from_millis(800),
+            t0 + Duration::from_millis(810),
             Some("/dev/hidraw0"),
             false,
             false
         ),
         UsbAttachSettleDecision::Ready
     );
-    assert_eq!(gate.remaining_at(t0 + Duration::from_millis(800)), None);
+    assert_eq!(gate.remaining_at(t0 + Duration::from_millis(810)), None);
 
     // 拔线（候选消失）立即清零；随后重新插入必须重新等待完整 800 ms。
     let mut unplug_gate = UsbAttachSettleGate::default_window();
+    assert_eq!(
+        unplug_gate.evaluate(t0, None, false, false),
+        UsbAttachSettleDecision::Absent
+    );
     assert!(matches!(
-        unplug_gate.evaluate(t0, Some("/dev/hidraw0"), false, false),
+        unplug_gate.evaluate(
+            t0 + Duration::from_millis(10),
+            Some("/dev/hidraw0"),
+            false,
+            false
+        ),
         UsbAttachSettleDecision::Settling { .. }
     ));
     assert_eq!(
@@ -304,10 +361,19 @@ fn usb_attach_settle_gate_defers_until_window_elapses_and_resets_on_unplug() {
 fn usb_attach_settle_gate_bypasses_when_attached_or_manual() {
     let t0 = Instant::now();
     let mut gate = UsbAttachSettleGate::default_window();
+    assert_eq!(
+        gate.evaluate(t0, None, false, false),
+        UsbAttachSettleDecision::Absent
+    );
 
     // 已连接 USB 时零延迟并清零残留状态。
     assert!(matches!(
-        gate.evaluate(t0, Some("/dev/hidraw0"), false, false),
+        gate.evaluate(
+            t0 + Duration::from_millis(5),
+            Some("/dev/hidraw0"),
+            false,
+            false
+        ),
         UsbAttachSettleDecision::Settling { .. }
     ));
     assert_eq!(
@@ -375,7 +441,7 @@ fn ble_discovery_action_blocks_active_scan_when_usb_hid_is_connected_on_routine_
         }
     }
 
-    // 2. allow_ble_scan == false：一律 Skip。
+    // 2. allow_ble_scan == false 且 !cur_ble：仍允许零射频 PassiveCachedOnly（含 USB 在线伴生检查），严禁 ActiveScan。
     for cur_hid in [false, true] {
         for bypass_usb_settle in [false, true] {
             assert_eq!(
@@ -385,7 +451,7 @@ fn ble_discovery_action_blocks_active_scan_when_usb_hid_is_connected_on_routine_
                     allow_ble_scan: false,
                     bypass_usb_settle,
                 }),
-                BleDiscoveryAction::Skip
+                BleDiscoveryAction::PassiveCachedOnly
             );
         }
     }
@@ -477,9 +543,6 @@ async fn refresh_native_transports_never_triggers_active_ble_scan_while_usb_conn
                 }
             }
         },
-        || async {
-            panic!("USB 已在线时不得走全断开 ReconnectCoordinator 分支");
-        },
     )
     .await;
     assert!(!changed);
@@ -517,9 +580,6 @@ async fn refresh_native_transports_never_triggers_active_ble_scan_while_usb_conn
                     BleDiscoveryAction::Skip => {}
                 }
             }
-        },
-        || async {
-            panic!("USB 已在线时不得走全断开 ReconnectCoordinator 分支");
         },
     )
     .await;

@@ -152,7 +152,7 @@ export function createSystemHandlers(
     subscribeMascotTransitionPhase: ctx.mascotTransitionPhaseBus.subscribe,
     subscribeMascotNearHomeSlot: ctx.mascotNearHomeSlotBus.subscribe,
 
-    async getStudioSnapshot() {
+    async getStudioSnapshot(_options?: { passive?: boolean }) {
       await ctx.beforeRpcCall('getStudioSnapshot');
       return clone(ctx.state);
     },

@@ -1022,6 +1022,8 @@ export function createDisconnectedSnapshot(): StudioSnapshotDto {
   return {
     revision: 0,
     connected: false,
+    connectionPhase: 'disconnected',
+    discoveryHint: null,
     transportMode: 'disconnected',
     canControlOffTimer: false,
     deviceName: 'MOONDROP MM3A',

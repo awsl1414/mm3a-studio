@@ -454,8 +454,9 @@ export class TracingStudioTransport implements StudioTransport {
     });
   }
 
-  getStudioSnapshot(): Promise<StudioSnapshotDto> {
-    return this.traceCall('getStudioSnapshot', [], () => this.inner.getStudioSnapshot());
+  getStudioSnapshot(options?: { passive?: boolean }): Promise<StudioSnapshotDto> {
+    const args = options?.passive !== undefined ? [options] : [];
+    return this.traceCall('getStudioSnapshot', args, () => this.inner.getStudioSnapshot(options));
   }
 
   setInputSource(inputSource: InputSource): Promise<StudioSnapshotDto> {

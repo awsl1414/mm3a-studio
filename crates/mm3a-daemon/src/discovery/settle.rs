@@ -23,9 +23,14 @@ pub enum UsbAttachSettleDecision {
 }
 
 /// 确定性、非阻塞的 USB 热插拔建流避让追踪器（支持注入 `Instant` 单测）。
+///
+/// 区分冷启动已在线 USB 设备（首轮观测立即放行 `Ready`，`0 ms` 零延迟）与运行期热插拔
+/// （`Absent -> Present` 完整等待 `800 ms` 音频建流避让窗口）。
 #[derive(Debug, Clone)]
 pub struct UsbAttachSettleGate {
     settle_window: Duration,
+    cold_boot_pending: bool,
+    cold_boot_settled_key: Option<String>,
     first_seen_at: Option<Instant>,
     last_candidate_key: Option<String>,
 }
@@ -40,6 +45,8 @@ impl UsbAttachSettleGate {
     pub const fn new(settle_window: Duration) -> Self {
         Self {
             settle_window,
+            cold_boot_pending: true,
+            cold_boot_settled_key: None,
             first_seen_at: None,
             last_candidate_key: None,
         }
@@ -54,6 +61,8 @@ impl UsbAttachSettleGate {
     }
 
     pub fn reset(&mut self) {
+        self.cold_boot_pending = false;
+        self.cold_boot_settled_key = None;
         self.first_seen_at = None;
         self.last_candidate_key = None;
     }
@@ -66,6 +75,9 @@ impl UsbAttachSettleGate {
         already_attached: bool,
         bypass_settle: bool,
     ) -> UsbAttachSettleDecision {
+        let is_cold_boot = self.cold_boot_pending;
+        self.cold_boot_pending = false;
+
         if already_attached {
             self.reset();
             return UsbAttachSettleDecision::Ready;
@@ -74,10 +86,22 @@ impl UsbAttachSettleGate {
             self.reset();
             return UsbAttachSettleDecision::Absent;
         };
-        if bypass_settle || self.settle_window.is_zero() {
-            self.reset();
+        if bypass_settle || is_cold_boot || self.settle_window.is_zero() {
+            // 冷启动时已插在主机上的 USB 设备已完成操作系统枚举与音频初始化，
+            // 无需额外 800 ms 热插拔避让；记录该候选键，仅当后续物理拔插时才启动避让窗。
+            self.first_seen_at = None;
+            self.last_candidate_key = Some(key.to_owned());
+            if is_cold_boot {
+                self.cold_boot_settled_key = Some(key.to_owned());
+            } else {
+                self.cold_boot_settled_key = None;
+            }
             return UsbAttachSettleDecision::Ready;
         }
+        if self.cold_boot_settled_key.as_deref() == Some(key) {
+            return UsbAttachSettleDecision::Ready;
+        }
+        self.cold_boot_settled_key = None;
 
         let same_candidate = self.last_candidate_key.as_deref() == Some(key);
         let first_seen = if same_candidate {

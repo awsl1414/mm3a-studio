@@ -144,6 +144,8 @@ export type CommunityPresetId =
 
 export type ActionNotice =
   | { kind: 'snapshot_refreshed' }
+  | { kind: 'connection_restored' }
+  | { kind: 'connection_not_found' }
   | { kind: 'input_switched'; input: G.InputSource }
   | { kind: 'usb_keep_ble_auto_enabled' }
   | { kind: 'volume_stepped'; delta: number; volume: number; maxVolume?: number }

@@ -4,6 +4,7 @@ mod ai;
 mod automation;
 mod community;
 mod community_social;
+mod connection_ux_regressions;
 mod contract;
 mod debug;
 mod device;

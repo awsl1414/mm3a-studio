@@ -183,7 +183,7 @@ export interface StudioTransport {
   ): Promise<() => void>;
   subscribeAiStatus?(handler: (status: AiStatusDto) => void): Promise<() => void>;
   subscribeStorageChanged?(handler: (event: StorageChangedEventDto) => void): Promise<() => void>;
-  getStudioSnapshot(): Promise<StudioSnapshotDto>;
+  getStudioSnapshot(options?: { passive?: boolean }): Promise<StudioSnapshotDto>;
   setInputSource(inputSource: InputSource): Promise<StudioSnapshotDto>;
   setMasterVolume(volume: number, persist?: boolean): Promise<StudioSnapshotDto>;
   stepMasterVolume(delta: number, unmuteOnUp?: boolean): Promise<StudioSnapshotDto>;
@@ -563,8 +563,10 @@ export class TauriStudioTransport implements StudioTransport {
     });
   }
 
-  getStudioSnapshot(): Promise<StudioSnapshotDto> {
-    return invokeChecked<StudioSnapshotDto>('get_studio_snapshot');
+  getStudioSnapshot(options?: { passive?: boolean }): Promise<StudioSnapshotDto> {
+    return invokeChecked<StudioSnapshotDto>('get_studio_snapshot', {
+      passive: options?.passive ?? null,
+    });
   }
 
   setInputSource(inputSource: InputSource): Promise<StudioSnapshotDto> {

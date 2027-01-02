@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 mod ble_policy;
+mod hid_quarantine;
 mod settle;
 #[cfg(test)]
 mod tests;
@@ -17,6 +18,12 @@ pub use ble_policy::{
     BleDiscoveryAction, BleDiscoveryInput, DISCONNECTED_BLE_BACKOFF_INITIAL,
     DISCONNECTED_BLE_BACKOFF_MAX, DisconnectedBleBackoff, USB_CONNECTED_PASSIVE_BLE_INTERVAL,
     decide_ble_discovery_action,
+};
+pub use hid_quarantine::{
+    DEFAULT_HID_PRE_ATTACH_HEALTH_TIMEOUT, HID_QUARANTINE_BACKOFF_SECS, HidHealthQuarantine,
+    canonical_hid_quarantine_key, check_hid_pre_attach_health, clear_hid_health_quarantine,
+    is_any_hid_health_quarantined, is_global_hid_quarantined, observe_global_hid_present_keys,
+    record_global_hid_failure, record_global_hid_success,
 };
 pub use settle::{
     DEFAULT_USB_ATTACH_SETTLE_MS, UsbAttachSettleDecision, UsbAttachSettleGate,
@@ -87,11 +94,6 @@ impl NativeDiscoverySource {
     pub const fn ble_scan_timeout(&self) -> Duration {
         self.ble_scan_timeout
     }
-
-    pub(crate) const fn with_active_ble_even_with_hid(mut self, enabled: bool) -> Self {
-        self.active_ble_even_with_hid = enabled;
-        self
-    }
 }
 
 impl DeviceDiscoverySource for NativeDiscoverySource {
@@ -99,13 +101,30 @@ impl DeviceDiscoverySource for NativeDiscoverySource {
         let ble_timeout = self.ble_scan_timeout;
         let active_ble_even_with_hid = self.active_ble_even_with_hid;
         Box::pin(async move {
-            let hid_list = discover_and_open_native_hid().await;
-            let ble_action = if hid_list.is_empty() || active_ble_even_with_hid {
+            // 先非阻塞检测是否存在未被隔离的 USB HID 候选：若无可用 USB（未插或处于故障隔离期），
+            // 直接并发拉起主动 BLE 扫描，严禁将 BLE 串行阻塞在可能卡死的 USB HID 之后。
+            let has_unquarantined_hid = first_mm3a_hid_candidate_key().await.is_some();
+            let initial_ble_action = if active_ble_even_with_hid || !has_unquarantined_hid {
                 BleDiscoveryAction::ActiveScan
             } else {
                 BleDiscoveryAction::PassiveCachedOnly
             };
-            let ble_list = discover_and_open_native_ble_for_action(ble_action, ble_timeout).await;
+            let (hid_list, mut ble_list) = tokio::join!(
+                discover_and_open_native_hid(),
+                discover_and_open_native_ble_for_action(initial_ble_action, ble_timeout),
+            );
+            // 若 USB 候选预挂载探活失败并进入隔离（hid_list 为空），且此前仅执行被动 BLE 检索未命中，
+            // 立刻补发一次主动 BLE 扫描，确保秒级回退蓝牙而绝不卡死在离线态。
+            if hid_list.is_empty()
+                && ble_list.is_empty()
+                && initial_ble_action != BleDiscoveryAction::ActiveScan
+            {
+                ble_list = discover_and_open_native_ble_for_action(
+                    BleDiscoveryAction::ActiveScan,
+                    ble_timeout,
+                )
+                .await;
+            }
             Ok(combine_discovered_transports(hid_list, ble_list))
         })
     }
@@ -166,18 +185,30 @@ fn combine_discovered_transports(
 
 #[cfg(feature = "native-hid")]
 async fn discover_and_open_native_hid() -> Vec<OpenedNativeHid> {
-    let Ok(result) = tokio::task::spawn_blocking(|| {
+    let Ok(candidates) = tokio::task::spawn_blocking(|| {
         let Ok(devices) = mm3a_transport::native_hid::discover_mm3a_hid_devices() else {
             return Vec::new();
         };
+        let present_keys: Vec<String> = devices
+            .iter()
+            .map(|dev| {
+                canonical_hid_quarantine_key(&dev.info.path, dev.info.serial_number.as_deref())
+            })
+            .collect();
+        observe_global_hid_present_keys(&present_keys);
+
         let mut opened = Vec::new();
-        for dev in devices {
+        for (dev, quarantine_key) in devices.into_iter().zip(present_keys) {
+            if is_global_hid_quarantined(&quarantine_key) {
+                continue;
+            }
             if dev.identity.verify_usb_device_fail_closed().is_err() {
                 continue;
             }
             let Ok(transport) =
                 mm3a_transport::native_hid::NativeHidTransport::open_discovered(&dev)
             else {
+                let _ = record_global_hid_failure(&quarantine_key);
                 continue;
             };
             let unit_key = dev.identity.hid_usb_ancestor_path.as_deref().map_or_else(
@@ -189,11 +220,14 @@ async fn discover_and_open_native_hid() -> Vec<OpenedNativeHid> {
                 .advertised_name
                 .clone()
                 .or_else(|| dev.info.product_string.clone());
-            opened.push(OpenedNativeHid {
-                unit_key,
-                advertised_name,
-                transport: Arc::new(transport),
-            });
+            opened.push((
+                quarantine_key,
+                OpenedNativeHid {
+                    unit_key,
+                    advertised_name,
+                    transport: Arc::new(transport),
+                },
+            ));
         }
         opened
     })
@@ -201,7 +235,25 @@ async fn discover_and_open_native_hid() -> Vec<OpenedNativeHid> {
     else {
         return Vec::new();
     };
-    result
+
+    let mut healthy = Vec::with_capacity(candidates.len());
+    for (quarantine_key, opened) in candidates {
+        match check_hid_pre_attach_health(
+            opened.transport.as_ref(),
+            DEFAULT_HID_PRE_ATTACH_HEALTH_TIMEOUT,
+        )
+        .await
+        {
+            Ok(()) => {
+                record_global_hid_success(&quarantine_key);
+                healthy.push(opened);
+            }
+            Err(_) => {
+                let _ = record_global_hid_failure(&quarantine_key);
+            }
+        }
+    }
+    healthy
 }
 
 #[cfg(not(feature = "native-hid"))]
@@ -282,16 +334,22 @@ async fn first_mm3a_hid_candidate_key() -> Option<String> {
         mm3a_transport::native_hid::enumerate_mm3a_hid_devices()
             .ok()
             .and_then(|list| {
-                list.into_iter()
+                let all_keys: Vec<String> = list
+                    .into_iter()
                     .map(|dev| {
-                        if !dev.path.is_empty() {
-                            dev.path
-                        } else if let Some(serial) = dev.serial_number {
-                            format!("serial:{serial}")
-                        } else {
+                        let base_path = if dev.path.is_empty() {
                             format!("iface:{}:{}", dev.interface_number, dev.usage_page)
-                        }
+                        } else {
+                            dev.path
+                        };
+                        canonical_hid_quarantine_key(&base_path, dev.serial_number.as_deref())
                     })
+                    .collect();
+                observe_global_hid_present_keys(&all_keys);
+                // 隔离期内的故障 USB HID 视为不可用，立刻解锁 BLE 主动扫描并防止每 3 秒重复挂载。
+                all_keys
+                    .into_iter()
+                    .filter(|key| !is_global_hid_quarantined(key))
                     .min()
             })
     })
@@ -305,8 +363,9 @@ async fn first_mm3a_hid_candidate_key() -> Option<String> {
     None
 }
 
+/// 非侵入式检查当前操作系统枚举表中是否存在任意 MM3A USB HID 接口（供单链超时判别物理拔出）。
 #[cfg(feature = "native-hid")]
-async fn is_any_mm3a_hid_present() -> Option<bool> {
+pub async fn is_any_mm3a_hid_present() -> Option<bool> {
     tokio::task::spawn_blocking(|| {
         mm3a_transport::native_hid::enumerate_mm3a_hid_devices()
             .ok()
@@ -318,7 +377,7 @@ async fn is_any_mm3a_hid_present() -> Option<bool> {
 }
 
 #[cfg(not(feature = "native-hid"))]
-async fn is_any_mm3a_hid_present() -> Option<bool> {
+pub async fn is_any_mm3a_hid_present() -> Option<bool> {
     None
 }
 
@@ -406,7 +465,6 @@ pub async fn refresh_native_transports_with_settle(
     bypass_usb_settle: bool,
 ) -> (bool, Option<Duration>) {
     let scan_timeout = source.ble_scan_timeout();
-    let reconnect_source = source.with_active_ble_even_with_hid(bypass_usb_settle);
     refresh_native_transports_with_hooks(
         controller,
         allow_ble_scan,
@@ -425,18 +483,6 @@ pub async fn refresh_native_transports_with_settle(
                 .map(|h| h.transport)
         },
         |action| attach_first_native_ble_for_action(controller, action, scan_timeout),
-        || async {
-            let coordinator = ReconnectCoordinator::new(
-                Arc::clone(controller),
-                Arc::new(reconnect_source),
-                ReconnectPolicy {
-                    wake_settle_ms: 0,
-                    max_attempts: 1,
-                    ..ReconnectPolicy::default()
-                },
-            );
-            let _ = coordinator.scan_and_attach_once().await;
-        },
     )
     .await
 }
@@ -453,8 +499,6 @@ pub(super) async fn refresh_native_transports_with_hooks<
     DhF,
     Ab,
     AbF,
-    Rc,
-    RcF,
 >(
     controller: &Arc<Mm3aController>,
     allow_ble_scan: bool,
@@ -465,7 +509,6 @@ pub(super) async fn refresh_native_transports_with_hooks<
     mut reset_usb_settle: Rs,
     discover_first_hid: Dh,
     mut attach_ble_with_action: Ab,
-    reconnect_once: Rc,
 ) -> (bool, Option<Duration>)
 where
     Hp: FnOnce() -> HpF,
@@ -478,8 +521,6 @@ where
     DhF: Future<Output = Option<Arc<dyn HidTransport>>>,
     Ab: FnMut(BleDiscoveryAction) -> AbF,
     AbF: Future<Output = ()>,
-    Rc: FnOnce() -> RcF,
-    RcF: Future<Output = ()>,
 {
     let (had_hid, had_ble) = controller.transport_status().await;
     let prev_track = controller.track();
@@ -498,7 +539,6 @@ where
         allow_ble_scan,
         bypass_usb_settle,
     });
-    let mut attempted_probe = false;
     let hid_candidate = if cur_hid {
         None
     } else {
@@ -507,7 +547,8 @@ where
     let settle_decision = eval_usb_settle(hid_candidate.as_deref(), cur_hid, bypass_usb_settle);
     let mut next_settle_remaining = None;
 
-    // 2. 全断开态：按避让闸门决定立即挂载 USB HID 或仅延迟 USB 探测（BLE 按策略执行）。
+    // 2. 全断开态：USB HID 预挂载探活与 BLE 发现并发执行（tokio::join!），
+    //    严禁让卡死的 USB HID 串行阻塞 BLE 连接；USB 被隔离或探活失败时立即放行 BLE ActiveScan。
     if !cur_hid && !cur_ble {
         match settle_decision {
             UsbAttachSettleDecision::Settling { remaining } => {
@@ -517,25 +558,31 @@ where
                 }
             }
             UsbAttachSettleDecision::Ready => {
-                if ble_action != BleDiscoveryAction::Skip {
-                    reconnect_once().await;
-                    attempted_probe = true;
-                } else if let Some(hid) = discover_first_hid().await {
+                let (hid_opt, ()) = tokio::join!(discover_first_hid(), async {
+                    if ble_action != BleDiscoveryAction::Skip {
+                        attach_ble_with_action(ble_action).await;
+                    }
+                });
+                if let Some(hid) = hid_opt {
                     controller.attach_hid(hid).await;
                     let _ = controller.reactivate();
-                }
-                if controller.transport_status().await.0 {
                     reset_usb_settle();
+                } else if controller.transport_status().await.1 {
+                    let _ = controller.reactivate();
                 }
             }
             UsbAttachSettleDecision::Absent => {
                 if ble_action != BleDiscoveryAction::Skip {
                     attach_ble_with_action(ble_action).await;
                 }
+                if controller.transport_status().await.1 {
+                    let _ = controller.reactivate();
+                }
             }
         }
     } else {
-        // 3. 半连接态补齐缺失通道：USB 在线常规轮询仅允许 PassiveCachedOnly，严禁主动射频扫描。
+        // 3. 半连接态补齐缺失通道：USB 在线常规轮询仅允许 PassiveCachedOnly，严禁主动射频扫描；
+        //    纯 BLE 在线时若 USB 候选已隔离则 `settle_decision == Absent`，保持 BLE 零抖动稳定在线。
         if !cur_hid {
             match settle_decision {
                 UsbAttachSettleDecision::Settling { remaining } => {
@@ -557,10 +604,6 @@ where
 
     let (after_hid, after_ble) = controller.transport_status().await;
     let transport_changed = after_hid != had_hid || after_ble != had_ble;
-    if (after_hid || after_ble) && !attempted_probe && controller.needs_capability_probe() {
-        // 仅在本次调用尚未探测且能力矩阵失效（新挂 USB / 切回纯 BLE / 上次探针瞬时失败）时补探一次。
-        let _ = controller.probe_capabilities_if_needed().await;
-    }
     (
         transport_changed || controller.track() != prev_track,
         next_settle_remaining,

@@ -402,9 +402,7 @@ fn is_window_effectively_visible(app: &AppHandle, label: &str) -> bool {
         .is_some_and(|w| w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(false))
 }
 
-/// 将 Tauri 桌面端窗口事件同步到 `StudioState` 可见性原子位与后台轮询控制器：
-/// - 全部窗口隐藏/最小化时暂停纯 BLE 后台轮询与 VU 遥测；
-/// - 窗口恢复显现/聚焦时立即触发前景补采并重置断连 BLE 扫描指数退避。
+/// 将 Tauri 桌面端窗口事件同步到 `StudioState` 可见性原子位与后台轮询控制器。
 pub fn sync_desktop_window_visibility_on_run_event(app: &AppHandle, event: &tauri::RunEvent) {
     let tauri::RunEvent::WindowEvent {
         label,
@@ -418,35 +416,34 @@ pub fn sync_desktop_window_visibility_on_run_event(app: &AppHandle, event: &taur
         return;
     }
     match win_event {
-        WindowEvent::Focused(true) => {
-            if label == MAIN_WINDOW_LABEL {
-                sync_main_visibility(app, is_window_effectively_visible(app, MAIN_WINDOW_LABEL));
-            } else {
-                sync_popover_visibility(
-                    app,
-                    is_window_effectively_visible(app, POPOVER_WINDOW_LABEL),
-                );
-            }
-            crate::services::discovery_loop::reset_disconnected_ble_scan_backoff();
-        }
-        WindowEvent::Focused(false) | WindowEvent::Resized(_) | WindowEvent::Moved(_) => {
-            if label == MAIN_WINDOW_LABEL {
-                sync_main_visibility(app, is_window_effectively_visible(app, MAIN_WINDOW_LABEL));
-            } else {
-                sync_popover_visibility(
-                    app,
-                    is_window_effectively_visible(app, POPOVER_WINDOW_LABEL),
-                );
+        WindowEvent::Focused(focused) => {
+            sync_window_visibility_for_label(app, label);
+            if *focused {
+                crate::services::discovery_loop::reset_disconnected_ble_scan_backoff();
             }
         }
-        WindowEvent::Destroyed => {
-            if label == MAIN_WINDOW_LABEL {
-                sync_main_visibility(app, false);
-            } else {
-                sync_popover_visibility(app, false);
-            }
+        WindowEvent::Resized(_) | WindowEvent::Moved(_) => {
+            sync_window_visibility_for_label(app, label);
         }
+        WindowEvent::Destroyed if label == MAIN_WINDOW_LABEL => sync_main_visibility(app, false),
+        WindowEvent::Destroyed => sync_popover_visibility(app, false),
         _ => {}
+    }
+}
+
+fn sync_window_visibility_for_label(app: &AppHandle, label: &str) {
+    let vis = is_window_effectively_visible(app, label);
+    if label == MAIN_WINDOW_LABEL {
+        let shown = app
+            .try_state::<MainWindowReadyState>()
+            .is_none_or(|r| r.is_main_window_shown());
+        if let Some(next) =
+            crate::services::discovery_signal::resolve_main_window_visibility_on_event(shown, vis)
+        {
+            sync_main_visibility(app, next);
+        }
+    } else {
+        sync_popover_visibility(app, vis);
     }
 }
 

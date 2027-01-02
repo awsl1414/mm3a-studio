@@ -34,11 +34,20 @@ impl Drop for ColdBootProbeGuard {
 pub(super) async fn get_studio_snapshot(
     app: AppHandle,
     state: &StudioState,
+    passive: bool,
 ) -> Result<StudioSnapshotDto, CommandError> {
     let started = trace_clock();
 
-    // 主窗口尚未完成首帧展示时走零阻塞冷启动快路径：毫秒级返回权威本地偏好与当前状态快照，
-    // 并将 daemon/HID/BLE 硬件探测下沉至后台异步推送 `SNAPSHOT_EVENT`，彻底消除首帧 I/O 阻塞。
+    // 副窗口（托盘浮窗 `popover`、桌宠 `mascot`）挂载水合使用被动缓存读路径：
+    // 毫秒级返回内存快照并仅靠 `SNAPSHOT_EVENT` 增量同步，绝不触发硬件重扫、不失效缓存、不重置 BLE 退避。
+    if passive {
+        let res = state.snapshot();
+        trace_snapshot_command(state, "get_studio_snapshot", started, &res);
+        return res;
+    }
+
+    // 主窗口尚未完成首帧展示时走零阻塞冷启动快路径：毫秒级返回权威本地偏好与 `Connecting` 快照，
+    // 并将单飞合并的 daemon/HID/BLE 硬件探测下沉至后台异步推送 `SNAPSHOT_EVENT`，彻底消除首帧 I/O 阻塞。
     #[cfg(desktop)]
     let is_cold_boot = app
         .try_state::<crate::tray::MainWindowReadyState>()
@@ -62,25 +71,15 @@ pub(super) async fn get_studio_snapshot(
                     broadcast_snapshot(&app_emit, updated);
                 });
                 let st = app_for_bg.state::<StudioState>();
-                let refresh_res = st
-                    .refresh_snapshot_for_user_request(Some(&bg_notifier))
-                    .await;
-                if let Ok(ref snap) = refresh_res
-                    && !snap.connected
-                    && st.native_discovery_enabled()
-                    && !st.is_ota_active()
-                    && !st.is_preview_active()
-                {
-                    let _ = st
-                        .refresh_snapshot_with_notifier_and_ble(Some(&bg_notifier), true)
-                        .await;
-                }
+                let _ = st.run_cold_boot_discovery(Some(&bg_notifier)).await;
             });
         }
         trace_snapshot_command(state, "get_studio_snapshot", started, &res);
         return res;
     }
 
+    // 显式用户手动「重试连接 / 刷新状态」：完整等待本轮 USB + BLE 发现收敛后再返回，
+    // 让前端加载指示器与最终提示 100% 诚实反映真实连接结果。
     let app_for_updates = app.clone();
     let notifier: SnapshotNotifier = Arc::new(move |snapshot| {
         broadcast_snapshot(&app_for_updates, snapshot);
@@ -88,25 +87,6 @@ pub(super) async fn get_studio_snapshot(
     let res = state
         .refresh_snapshot_for_user_request(Some(&notifier))
         .await;
-    // 离线态不阻塞当前快照响应；在后台异步发起一次 BLE 发现（若监控循环已在扫则会立即跳过）。
-    if let Ok(ref snap) = res
-        && !snap.connected
-        && state.native_discovery_enabled()
-        && !state.is_ota_active()
-        && !state.is_preview_active()
-    {
-        let app_for_ble = app.clone();
-        tauri::async_runtime::spawn(async move {
-            let app_emit = app_for_ble.clone();
-            let bg_notifier: SnapshotNotifier = Arc::new(move |updated| {
-                broadcast_snapshot(&app_emit, updated);
-            });
-            let st = app_for_ble.state::<StudioState>();
-            let _ = st
-                .refresh_snapshot_with_notifier_and_ble(Some(&bg_notifier), true)
-                .await;
-        });
-    }
     trace_snapshot_command(state, "get_studio_snapshot", started, &res);
     res
 }

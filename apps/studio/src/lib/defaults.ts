@@ -47,6 +47,8 @@ export function createMockSnapshot(track: FirmwareTrack = 'V2Full'): StudioSnaps
   return {
     revision: 1,
     connected: true,
+    connectionPhase: 'connected',
+    discoveryHint: null,
     transportMode: 'preview',
     canControlOffTimer: true,
     deviceName: 'MOONDROP MM3A',

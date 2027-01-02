@@ -231,10 +231,10 @@ pub(crate) fn broadcast_storage_changed(app: &AppHandle, event: &StorageChangedE
 pub async fn get_studio_snapshot(
     app: AppHandle,
     state: State<'_, StudioState>,
+    passive: Option<bool>,
 ) -> Result<StudioSnapshotDto, CommandError> {
-    device::get_studio_snapshot(app, &state).await
+    device::get_studio_snapshot(app, &state, passive.unwrap_or(false)).await
 }
-
 #[tauri::command]
 pub async fn set_input_source(
     app: AppHandle,

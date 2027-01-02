@@ -257,7 +257,9 @@ export async function mountStudioStores(windowKind: StudioWindowKind = 'main'): 
   glassStore.hydrateFromStorage();
 
   skipInitialPreviewSync = hasStoredPrefs;
-  const transport = await deviceStore.init();
+  // 托盘浮窗（popover）与桌宠（mascot）使用被动缓存快照水合，仅订阅事件流增量更新，
+  // 绝不干扰主窗冷启动探测或重置断连 BLE 扫描退避。
+  const transport = await deviceStore.init({ passive: windowKind !== 'main' });
   skipInitialPreviewSync = false;
 
   if (gen !== mountGeneration) {

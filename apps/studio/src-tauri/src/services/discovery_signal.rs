@@ -107,6 +107,7 @@ pub(crate) struct HandoffSignal {
     proactive_ble_due_ms: AtomicU64,
     foreground_resume_pending: AtomicBool,
     ble_scan_backoff_reset_pending: AtomicBool,
+    ble_scan_due_immediately: AtomicBool,
     wake: tokio::sync::Notify,
 }
 
@@ -120,6 +121,7 @@ impl HandoffSignal {
             proactive_ble_due_ms: AtomicU64::new(0),
             foreground_resume_pending: AtomicBool::new(false),
             ble_scan_backoff_reset_pending: AtomicBool::new(false),
+            ble_scan_due_immediately: AtomicBool::new(false),
             wake: tokio::sync::Notify::new(),
         }
     }
@@ -182,12 +184,17 @@ impl HandoffSignal {
         self.proactive_ble_due_ms.store(0, Ordering::Release);
     }
 
-    /// Studio 窗口由隐藏/最小化回到前台时调用：立即唤醒后台循环执行一次新鲜轮询并重置断连 BLE 退避。
+    /// Studio 窗口由隐藏/最小化回到前台时调用：立即唤醒后台循环执行新鲜轮询；
+    /// 若当前处于离线态，触发 `0 ms` 立即 BLE 发现而非将退避推迟到 `+9 s`。
     pub(crate) fn request_foreground_resume(&self) {
         self.foreground_resume_pending
             .store(true, Ordering::Release);
-        self.ble_scan_backoff_reset_pending
-            .store(true, Ordering::Release);
+        self.request_immediate_ble_scan();
+    }
+
+    /// 显式要求后台循环在断开态下以 `0 ms` 延迟立即触发一次 BLE 扫描（用于手动重试/前景恢复）。
+    pub(crate) fn request_immediate_ble_scan(&self) {
+        self.ble_scan_due_immediately.store(true, Ordering::Release);
         self.wake.notify_one();
     }
 
@@ -212,9 +219,14 @@ impl HandoffSignal {
             .swap(false, Ordering::AcqRel)
     }
 
+    pub(crate) fn take_ble_scan_due_immediately(&self) -> bool {
+        self.ble_scan_due_immediately.swap(false, Ordering::AcqRel)
+    }
+
     pub(crate) fn has_pending_wake_work(&self) -> bool {
         self.foreground_resume_pending.load(Ordering::Acquire)
             || self.ble_scan_backoff_reset_pending.load(Ordering::Acquire)
+            || self.ble_scan_due_immediately.load(Ordering::Acquire)
             || self.expiry_check_due_ms.load(Ordering::Acquire) > 0
             || self.proactive_ble_due_ms.load(Ordering::Acquire) > 0
             || self.is_reattach_active()
@@ -359,4 +371,20 @@ pub(crate) fn reset_disconnected_ble_scan_backoff() {
 #[cfg(desktop)]
 pub(crate) fn notify_window_visibility_changed() {
     global_handoff_signal().notify_visibility_changed();
+}
+
+/// 纯函数：判断主窗口事件发生时是否应更新 `main_window_visible`。
+///
+/// 冷启动期间主窗口尚未完成 `notify_main_window_ready()`，系统发出的隐藏态 `Resized`/`Moved`/`Focused(false)`
+/// 不得将 `main_window_visible` 误置为 `false`，否则会跳过首轮 BLE 发现。
+#[cfg(desktop)]
+pub(crate) const fn resolve_main_window_visibility_on_event(
+    main_window_shown: bool,
+    effectively_visible: bool,
+) -> Option<bool> {
+    if !main_window_shown && !effectively_visible {
+        None
+    } else {
+        Some(effectively_visible)
+    }
 }

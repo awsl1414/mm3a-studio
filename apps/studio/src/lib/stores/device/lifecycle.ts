@@ -13,6 +13,7 @@ import { subscribeDeviceEvents } from './subscriptions';
 export interface BootstrapDeviceTransportOptions {
   injectedTransport: StudioTransport | null;
   logs: LogsStore;
+  passive?: boolean;
   isCurrent: () => boolean;
   onTransportReady: (transport: StudioTransport, unsubs: Array<() => void>) => void;
   onStorageReload: (scope: 'all' | 'console' | 'favorites') => Promise<void>;
@@ -50,7 +51,10 @@ export async function bootstrapDeviceTransport(
   }
   opts.onTransportReady(transport, activeUnsubs);
 
-  const [initial] = await Promise.all([transport.getStudioSnapshot(), opts.onStorageReload('all')]);
+  const [initial] = await Promise.all([
+    transport.getStudioSnapshot(opts.passive ? { passive: true } : undefined),
+    opts.onStorageReload('all'),
+  ]);
   if (!opts.isCurrent()) return null;
   opts.onSnapshot(initial, { forceRehydrate: true });
   opts.onAfterInitialSnapshot();
@@ -75,7 +79,7 @@ export async function refreshDeviceSnapshotAction(params: {
   ) => Promise<boolean>;
   logs: LogsStore;
   silent: boolean;
-  onRefreshed: () => void;
+  onRefreshed: (snap: StudioSnapshotDto) => void;
   afterRefresh: () => void;
 }): Promise<void> {
   await params.runCommand(
@@ -83,15 +87,17 @@ export async function refreshDeviceSnapshotAction(params: {
     (t) => t.getStudioSnapshot(),
     (snap) => {
       const level =
-        snap.transportMode === 'ble_gatt' || snap.transportMode === 'preview_ble_gatt'
+        snap.transportMode === 'ble_gatt' ||
+        snap.transportMode === 'ble_gaia' ||
+        snap.transportMode === 'preview_ble_gatt'
           ? 'BLE'
           : 'USB';
       params.logs.push(
         level,
         level === 'BLE' ? 'BLE' : 'HID 0x4B',
-        `Snapshot rev=${snap.revision} fw=${snap.firmwareVersion}`,
+        `Snapshot rev=${snap.revision} phase=${snap.connectionPhase} fw=${snap.firmwareVersion}`,
       );
-      if (!params.silent) params.onRefreshed();
+      if (!params.silent) params.onRefreshed(snap);
     },
     { skipDisconnectRefresh: true },
   );

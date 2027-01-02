@@ -83,6 +83,8 @@ export const common = {
   connection: {
     error: '通信异常',
     connected: '已连接',
+    connecting: '正在连接…',
+    scanning: '正在搜索…',
     disconnected: '未连接',
     standby: '待机中',
     waitingForDevice: '未连接',
@@ -218,10 +220,18 @@ export const common = {
   },
   firmwareBadge: {
     previewGroupAriaLabel: '预览模式固件切换',
+    connectingLabel: '正在连接…',
+    scanningLabel: '正在搜索…',
+    connectingSummary: '正在搜索并连接 MM3A 音箱，请稍候',
     offlineLabel: '未连接',
     offlineSummary: '请通过 USB-C 或蓝牙连接音箱',
     offlineSummaryBleOnly: '请通过蓝牙连接音箱',
     offlineSummaryAndroidPending: 'Android 实时蓝牙与 USB 连接正在适配中，当前可浏览调音与社区内容',
+    usbKeepaliveTip:
+      '若音箱处于 USB 模式且蓝牙已连接，可检查 USB 数据线或重插 USB，或在设备偏好中开启「USB 模式保持蓝牙连接」',
+    usbFallbackBleHint: '当前已通过蓝牙保持连接，如需恢复有线控制可尝试重新插拔 USB 数据线',
+    bluetoothUnauthorizedHint:
+      '系统未授予蓝牙访问权限，请在系统设置中允许 MM3A Studio 使用蓝牙后重试',
     hardwareSummary: (deviceName: string, version: string, transportLabel: string) =>
       `${deviceName} · 固件 ${version} · ${transportLabel}`,
     openFirmwareTooltip: (summary: string) => `${summary} · 点击查看连接与固件详情`,
@@ -337,6 +347,7 @@ export const common = {
     flashGuardShortUsb: '原厂 USB 需用旋钮调音，蓝牙可用系统音量键',
     flashGuardShortBt: '原厂蓝牙可用系统音量键或旋钮，升级 v2 解锁滑块',
     v2LiteUacHint: 'v2-lite 支持系统音量与旋钮，升级 v2-full 解锁滑块',
+    connectingHint: '正在连接音箱，请稍候',
     offlineHint: '请通过 USB-C 或蓝牙连接音箱',
     linuxUsbDeniedHint: '已检测到 MM3A，需授予 USB 访问权限',
     authorizeUsbButton: '授权 USB',
@@ -365,6 +376,8 @@ export const common = {
   },
   notices: {
     snapshotRefreshed: '已刷新设备状态',
+    connectionRestored: '已重新连接音箱',
+    connectionNotFound: '暂未发现音箱，请检查 USB 数据线或蓝牙状态',
     inputSwitched: (label: string) => `已切换至 ${label}`,
     usbKeepBleAutoEnabled: '已自动开启「USB 模式保持蓝牙连接」，防止纯蓝牙切换至 USB 时断连',
     volumeStepped: (deltaText: string, volume: number, maxVolume = 100) =>

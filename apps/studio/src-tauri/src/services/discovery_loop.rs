@@ -121,11 +121,40 @@ pub async fn run_daemon_event_loop<F, Fut>(
     }
 }
 
+/// 单次后台连接循环触发刷新的显式意图（避免在循环与快照刷新间重复探测 `daemon.ping()`）。
+#[cfg(desktop)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HostRefreshTrigger {
+    pub allow_ble_scan: bool,
+    pub bypass_usb_settle: bool,
+    /// 本轮已确认 `mm3a-daemon` 不可达，跳过快照层冗余 `daemon.ping().await`。
+    pub skip_daemon_probe: bool,
+}
+
+#[cfg(desktop)]
+impl HostRefreshTrigger {
+    pub const fn daemon_event() -> Self {
+        Self {
+            allow_ble_scan: false,
+            bypass_usb_settle: false,
+            skip_daemon_probe: false,
+        }
+    }
+
+    pub const fn offline(allow_ble_scan: bool, bypass_usb_settle: bool) -> Self {
+        Self {
+            allow_ble_scan,
+            bypass_usb_settle,
+            skip_daemon_probe: true,
+        }
+    }
+}
+
 /// 宿主后台连接管理循环（`mm3a-daemon` 优先订阅 + 进程内自适应 USB/BLE 轮询与退避）。
 ///
 /// - `daemon_reachable`：由本循环实时更新，使热路径控制写入可直接读原子缓存而免去串行 `ping().await`；
 /// - USB HID 在线时保持 3 s 轮询；纯 BLE 在线时放宽至 12 s 且全窗隐藏时完全暂停（恢复前景立即补采）；
-/// - 断连态主动 BLE 扫描采用 `9s -> 18s -> 36s -> 60s` 指数退避（手动刷新/聚焦/USB 插拔/主动交接立即归零）。
+/// - 断连态主动 BLE 扫描采用 `9s -> 18s -> 36s -> 60s` 指数退避（冷启动/前景恢复/手动重试以 0 ms 立即触发）。
 #[cfg(desktop)]
 pub async fn run_host_connection_loop<F, Fut, G, V>(
     daemon: DaemonRpcBackend,
@@ -137,7 +166,7 @@ pub async fn run_host_connection_loop<F, Fut, G, V>(
 ) where
     G: Fn() -> bool,
     V: Fn() -> bool,
-    F: FnMut(bool) -> Fut,
+    F: FnMut(HostRefreshTrigger) -> Fut,
     Fut: std::future::Future<Output = PollTransportState>,
 {
     let schedule = HostPollSchedule {
@@ -235,11 +264,12 @@ pub(crate) async fn run_daemon_event_session<F, Fut, G, V>(
 where
     G: Fn() -> bool,
     V: Fn() -> bool,
-    F: FnMut(bool) -> Fut,
+    F: FnMut(HostRefreshTrigger) -> Fut,
     Fut: std::future::Future<Output = PollTransportState>,
 {
     // 守护进程在线期间由守护进程独占原生 BLE 发现，清空进程内主动补扫预约防止到期 0 ms 忙旋。
     handoff_signal.clear_proactive_ble();
+    let _ = handoff_signal.take_ble_scan_due_immediately();
 
     let (evt_tx, mut evt_rx) = tokio::sync::mpsc::channel(64);
     let _reader_guard = AbortTaskOnDrop(tokio::spawn(async move {
@@ -262,7 +292,7 @@ where
     let mut last_transport = if is_ota_active() {
         PollTransportState::Disconnected
     } else {
-        on_refresh(false).await
+        on_refresh(HostRefreshTrigger::daemon_event()).await
     };
     loop {
         let handoff_wait = handoff_signal.next_wake_delay(handoff_poll_interval);
@@ -307,10 +337,11 @@ where
                 // 必须在 OTA 门控判断前无条件消费全部到期信号，避免 OTA 期间 `next_wake_delay()` 恒返 0 ms 忙旋。
                 let resumed = handoff_signal.take_foreground_resume();
                 let _ = handoff_signal.take_ble_scan_backoff_reset();
+                let _ = handoff_signal.take_ble_scan_due_immediately();
                 let _ = handoff_signal.take_due_proactive_ble_scan();
                 let expiry_due = handoff_signal.take_expiry_check_due();
                 if !is_ota_active() && (resumed || expiry_due) {
-                    last_transport = on_refresh(false).await;
+                    last_transport = on_refresh(HostRefreshTrigger::daemon_event()).await;
                 }
             }
             DaemonWaitOutcome::Event(Some(Ok(evt)))
@@ -323,7 +354,7 @@ where
                     && !is_any_window_visible()
                     && evt.topic == EventTopic::DeviceSnapshotUpdated;
                 if !is_ota_active() && !paused_hidden_ble {
-                    last_transport = on_refresh(false).await;
+                    last_transport = on_refresh(HostRefreshTrigger::daemon_event()).await;
                 }
             }
             DaemonWaitOutcome::Event(Some(Ok(_))) => {}
@@ -348,7 +379,7 @@ async fn run_offline_discovery_tick<F, Fut, G, V, B, P>(
 where
     G: Fn() -> bool,
     V: Fn() -> bool,
-    F: FnMut(bool) -> Fut,
+    F: FnMut(HostRefreshTrigger) -> Fut,
     Fut: std::future::Future<Output = PollTransportState>,
     B: Fn() -> bool,
     P: Fn() -> Option<Duration>,
@@ -362,35 +393,42 @@ where
         state.ble_scan_backoff.reset(now);
     }
     let foreground_resumed = handoff_signal.take_foreground_resume();
+    let ble_scan_due_immediately = handoff_signal.take_ble_scan_due_immediately();
     let window_visible = is_any_window_visible();
 
     if state.first_offline_probe {
-        state.first_offline_probe = false;
-        let first_transport = on_refresh(false).await;
+        // 冷启动首轮探测：立即可跳过 USB 热插拔避让（已插设备 0 ms 挂载）；
+        // 若窗口尚隐藏则先试快速 USB，不永久消耗 `first_offline_probe`，待窗口可见后再跑立即 BLE 回退。
+        let first_transport = on_refresh(HostRefreshTrigger::offline(false, true)).await;
         state.record_transport_transition(first_transport);
-        if first_transport == PollTransportState::Disconnected
-            && !is_ota_active()
-            && pending_settle().is_none()
-            && window_visible
-        {
-            let after_ble = on_refresh(true).await;
-            state.record_transport_transition(after_ble);
-            state.ble_scan_backoff.reset(tokio::time::Instant::now());
+        if first_transport != PollTransportState::Disconnected {
+            state.first_offline_probe = false;
+        } else if window_visible {
+            state.first_offline_probe = false;
+            if !is_ota_active() && pending_settle().is_none() {
+                let after_ble = on_refresh(HostRefreshTrigger::offline(true, true)).await;
+                state.record_transport_transition(after_ble);
+                state.ble_scan_backoff.reset(tokio::time::Instant::now());
+            }
         }
     } else if handoff_signal.take_due_proactive_ble_scan() {
         // 桌面无 BLE 切离 USB ~600 ms 后定向补扫 BLE，快速接管控制权并重置退避。
         state.ble_scan_backoff.reset(now);
-        let next = on_refresh(true).await;
+        let next = on_refresh(HostRefreshTrigger::offline(true, true)).await;
         state.record_transport_transition(next);
     } else if handoff_signal.is_reattach_active() || handoff_signal.take_expiry_check_due() {
         // 切源物理交接空窗期每 300 ms 快速探测重挂，到期后立刻执行 Fail-Closed 收敛。
-        let next = on_refresh(false).await;
+        let next = on_refresh(HostRefreshTrigger::offline(false, false)).await;
         state.record_transport_transition(next);
-    } else if foreground_resumed {
-        // 窗口回到前台：跳过 12 s 慢周期与退避，立即拉取一次最新硬件状态。
-        state.ble_scan_backoff.reset(now);
-        let next = on_refresh(false).await;
+    } else if foreground_resumed || ble_scan_due_immediately {
+        // 窗口从隐藏/冷启动恢复到前台，或手动重试要求立即扫描：
+        // 若当前处于离线态，以 0 ms 立即执行 USB+BLE 发现（绝不把退避推迟到 +9 s），扫描完成后再重置退避。
+        let immediate_ble = state.last_transport == PollTransportState::Disconnected
+            && window_visible
+            && (ble_scan_due_immediately || foreground_resumed);
+        let next = on_refresh(HostRefreshTrigger::offline(immediate_ble, immediate_ble)).await;
         state.record_transport_transition(next);
+        state.ble_scan_backoff.reset(tokio::time::Instant::now());
     } else if state.last_transport == PollTransportState::PureBleOnly && !window_visible {
         // 纯 BLE 模式下所有 Studio 窗口已隐藏/最小化：完全暂停后台轮询，零 GATT 流量。
         if !handoff_signal.has_pending_wake_work() {
@@ -401,7 +439,7 @@ where
         let allow_ble_scan = state.last_transport == PollTransportState::Disconnected
             && window_visible
             && state.ble_scan_backoff.take_due(now);
-        let next = on_refresh(allow_ble_scan).await;
+        let next = on_refresh(HostRefreshTrigger::offline(allow_ble_scan, false)).await;
         state.record_transport_transition(next);
     }
 
@@ -484,7 +522,7 @@ pub(crate) async fn run_host_connection_loop_with_handoff<F, Fut, G, V, B, P>(
 ) where
     G: Fn() -> bool,
     V: Fn() -> bool,
-    F: FnMut(bool) -> Fut,
+    F: FnMut(HostRefreshTrigger) -> Fut,
     Fut: std::future::Future<Output = PollTransportState>,
     B: Fn() -> bool,
     P: Fn() -> Option<Duration>,
@@ -528,7 +566,7 @@ pub(crate) async fn run_host_connection_loop_with_handoff<F, Fut, G, V, B, P>(
                 }
                 set_reachable(false);
                 if !is_ota_active() {
-                    let next = on_refresh(false).await;
+                    let next = on_refresh(HostRefreshTrigger::offline(false, false)).await;
                     offline.record_transport_transition(next);
                 }
             } else {

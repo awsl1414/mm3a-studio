@@ -18,7 +18,8 @@ pub use client::{
     DaemonClient, DaemonRpcBackend, MAX_BUFFERED_EVENTS,
 };
 pub use discovery::{
-    DEFAULT_NATIVE_BLE_SCAN_TIMEOUT, NativeDiscoverySource, refresh_native_transports,
+    DEFAULT_NATIVE_BLE_SCAN_TIMEOUT, HidHealthQuarantine, NativeDiscoverySource,
+    clear_hid_health_quarantine, is_any_hid_health_quarantined, refresh_native_transports,
     refresh_transports_with_source,
 };
 pub use protocol::{
