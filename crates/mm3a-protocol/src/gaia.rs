@@ -4,42 +4,38 @@
 //! - 放行下行 BLE TX 长通知（如 64 B `F5 0x0A05` 全量 PEQ、27 B `F0 0x0001` 能力表）与 Classic RFCOMM（上限 240 B）；
 //! - 零 `.expect()` / `.unwrap()` 生产路径。
 
+pub use crate::build_info::{decode_f23_build_info_response, f23_get_build_info};
 use crate::constants::{
-    BLE_GAIA_MAX_RX_LEN, BOOT_SOURCE_FOLLOW_LAST, COMPACT_CAP_PEQ_18BAND, COMPACT_LDAC_HIRES_BIT,
-    COMPACT_SR_CODE_MASK, GAIA_ERR_IN_PROGRESS, GAIA_F5_ALL_BANDS_PAYLOAD_LEN,
-    GAIA_F5_EXT_BANDS_PAYLOAD_LEN, GAIA_F5_INTERNAL_BAND_LEN,
-    GAIA_F5_SINGLE_BAND_APPLY_PAYLOAD_LEN, GAIA_F5_SINGLE_BAND_PAYLOAD_LEN,
-    GAIA_F23_BUILD_INFO_RSP_LEN, GAIA_F30_STATUS_TAG, GAIA_F31_COMPACT_SNAPSHOT_PAYLOAD_LEN,
+    BLE_GAIA_MAX_RX_LEN, BOOT_SOURCE_FOLLOW_LAST, GAIA_ERR_IN_PROGRESS,
+    GAIA_F5_ALL_BANDS_PAYLOAD_LEN, GAIA_F5_EXT_BANDS_PAYLOAD_LEN, GAIA_F5_INTERNAL_BAND_LEN,
+    GAIA_F5_SINGLE_BAND_APPLY_PAYLOAD_LEN, GAIA_F5_SINGLE_BAND_PAYLOAD_LEN, GAIA_F30_STATUS_TAG,
     GAIA_OP_CODE_MASK, GAIA_OP_ERROR_BIT, GAIA_PDU_HEADER_LEN, GAIA_VENDOR_ID,
     HID_ACOUSTIC_SUBOP_LR_BALANCE, HID_ACOUSTIC_SUBOP_MONO_DOWNMIX, HID_BOOT_CONFIG_RSP_LEN,
     HID_BT_CTRL_ACTION_CONFIRM, HID_LED_CTRL_RSP_LEN, HID_LR_BALANCE_RSP_LEN,
-    HID_MONO_DOWNMIX_RSP_LEN, HID_SLEEP_TIMEOUT_RSP_LEN, HID_VU_TELEMETRY_V21_RSP_LEN,
-    MASTER_VOL_MAX_FINE, PEQ_BAND_COUNT, PEQ_BAND_COUNT_MAX, PEQ_BAND_EXT_COUNT,
-    PEQ_BAND_MAX_INDEX, PEQ_BAND_MAX_INDEX_EXT, PEQ_FREQ_MAX_HZ, PEQ_FREQ_MIN_HZ, PEQ_GAIN_MAX_DB,
-    PEQ_GAIN_MIN_DB, PEQ_Q_MAX, PEQ_Q_MIN, PROMPT_TONE_VOLUME_MAX, Q12_SCALE_F32, Q12_SCALE_F64,
-    RFCOMM_GAIA_FLAGS_ZERO, RFCOMM_GAIA_MAX_LEN, RFCOMM_GAIA_MIN_FRAME_LEN, RFCOMM_GAIA_SOF,
-    RFCOMM_GAIA_VER_3, RFCOMM_GAIA_VER_4, SIXTIETH_DB_SCALE_F64, SLEEP_TIMEOUT_MAX_SEC,
-    SLEEP_TIMEOUT_MIN_SEC, V2_PROFILE_ID_DEBUG, V2_PROFILE_ID_FULL, V2_PROFILE_ID_LITE,
-    V2_SNAPSHOT_PAGE0_MAGIC,
+    HID_MONO_DOWNMIX_RSP_LEN, HID_SLEEP_TIMEOUT_RSP_LEN, MASTER_VOL_MAX_FINE, PEQ_BAND_COUNT,
+    PEQ_BAND_COUNT_MAX, PEQ_BAND_EXT_COUNT, PEQ_BAND_MAX_INDEX, PEQ_BAND_MAX_INDEX_EXT,
+    PEQ_FREQ_MAX_HZ, PEQ_FREQ_MIN_HZ, PEQ_GAIN_MAX_DB, PEQ_GAIN_MIN_DB, PEQ_Q_MAX, PEQ_Q_MIN,
+    PROMPT_TONE_VOLUME_MAX, Q12_SCALE_F32, Q12_SCALE_F64, RFCOMM_GAIA_FLAGS_ZERO,
+    RFCOMM_GAIA_MAX_LEN, RFCOMM_GAIA_MIN_FRAME_LEN, RFCOMM_GAIA_SOF, RFCOMM_GAIA_VER_3,
+    RFCOMM_GAIA_VER_4, SIXTIETH_DB_SCALE_F64, SLEEP_TIMEOUT_MAX_SEC, SLEEP_TIMEOUT_MIN_SEC,
 };
 use crate::error::ProtocolError;
 use crate::hid::{
-    decode_lr_balance_attenuation_steps, decode_vu_telemetry_v21_payload,
-    encode_lr_balance_attenuation_steps, validate_peq_band, validate_peq_band_with_limit,
+    decode_lr_balance_attenuation_steps, encode_lr_balance_attenuation_steps, validate_peq_band,
+    validate_peq_band_with_limit,
 };
-use crate::nvram::{
-    V2_FLAG_AUTO_SLEEP, V2_FLAG_LED_MODE_MASK, V2_FLAG_PROMPT_TONE_MUTED, V2_FLAG_USB_KEEPALIVE,
-    V2_FLAG_VALID_MASK, validate_v2_flags,
-};
+use crate::nvram::{V2_FLAG_LED_MODE_MASK, V2_FLAG_VALID_MASK, validate_v2_flags};
 use crate::pregain::{encode_pre_gain_sixtieth_strict, sixtieth_db_to_db};
+pub use crate::telemetry_wire::{
+    decode_f31_compact_snapshot_response, decode_f31_vu_telemetry_response,
+    f31_get_compact_snapshot, f31_get_vu_telemetry,
+};
 use crate::types::{
-    BootConfig, DeviceSnapshot, EqPreset, FilterType, FirmwareBuildInfo, FirmwareTrack,
-    InputSource, LedConfig, LedMode, PeqBand, PersistenceMode, SleepConfig, StereoVuTelemetry,
-    VolumeCommand, sample_rate_from_sys52,
+    BootConfig, EqPreset, FilterType, InputSource, LedConfig, LedMode, PeqBand, PersistenceMode,
+    VolumeCommand,
 };
 use crate::volume_wire::{
-    encode_volume_command_payload, validate_compact_snapshot_vol, validate_master_vol_get_triplet,
-    validate_master_vol_set_pair,
+    encode_volume_command_payload, validate_master_vol_get_triplet, validate_master_vol_set_pair,
 };
 
 const VENDOR_HI: u8 = (GAIA_VENDOR_ID >> 8) as u8;
@@ -280,7 +276,7 @@ impl GaiaPdu {
     }
 }
 
-fn fixed_request(feature: GaiaFeature, op: u8) -> Vec<u8> {
+pub(crate) fn fixed_request(feature: GaiaFeature, op: u8) -> Vec<u8> {
     vec![VENDOR_HI, VENDOR_LO, feature.request_byte(), op]
 }
 
@@ -289,7 +285,10 @@ fn fixed_request_1(feature: GaiaFeature, op: u8, arg0: u8) -> Vec<u8> {
 }
 
 /// 统一校验 GAIA 响应操作码的错误标志位（`bit 7 = 0x80`），映射为强类型设备错误。
-fn check_gaia_error_bit(pdu: &GaiaPdu, feature: GaiaFeature) -> Result<(), ProtocolError> {
+pub(crate) fn check_gaia_error_bit(
+    pdu: &GaiaPdu,
+    feature: GaiaFeature,
+) -> Result<(), ProtocolError> {
     if (pdu.op & GAIA_OP_ERROR_BIT) != 0 {
         let base_op = pdu.op & GAIA_OP_CODE_MASK;
         let code = pdu.payload.first().copied().unwrap_or(0xFF);
@@ -308,7 +307,7 @@ fn check_gaia_error_bit(pdu: &GaiaPdu, feature: GaiaFeature) -> Result<(), Proto
     Ok(())
 }
 
-fn check_gaia_response_feature(
+pub(crate) fn check_gaia_response_feature(
     pdu: &GaiaPdu,
     feature: GaiaFeature,
     reason: &str,
@@ -790,12 +789,7 @@ pub fn f23_set_input_source(source: InputSource) -> Vec<u8> {
     )
 }
 
-/// 编码 `BLE/SPP GAIA F23 op 0x03`（`GET_BUILD_INFO`，`00 1D 2E 03`，4 B）只读固件构建信息查询请求。
-pub fn f23_get_build_info() -> Vec<u8> {
-    fixed_request(GaiaFeature::AudioResource, gaia_ops::F23_GET_BUILD_INFO)
-}
-
-fn check_f23_error_and_header(pdu: &GaiaPdu) -> Result<(), ProtocolError> {
+pub(crate) fn check_f23_error_and_header(pdu: &GaiaPdu) -> Result<(), ProtocolError> {
     if pdu.feature_byte != GaiaFeature::AudioResource.response_byte() {
         return Err(ProtocolError::InvalidGaiaPdu {
             reason: "非预期的 F23 输入源响应".to_owned(),
@@ -866,49 +860,6 @@ pub fn decode_f23_set_input_source_response(
             ),
         }),
     }
-}
-
-/// 解码 `BLE/SPP GAIA F23 op 0x03`（`GET_BUILD_INFO`）4 字节响应：
-/// `[profile_id(1=lite,2=full,3=debug), build_rev_lo, build_rev_hi, compat_flags]`。
-pub fn decode_f23_build_info_response(bytes: &[u8]) -> Result<FirmwareBuildInfo, ProtocolError> {
-    let pdu = GaiaPdu::decode_ble(bytes)?;
-    check_f23_error_and_header(&pdu)?;
-    if pdu.op != gaia_ops::F23_GET_BUILD_INFO {
-        return Err(ProtocolError::InvalidGaiaPdu {
-            reason: format!("非预期的 F23 GET_BUILD_INFO 操作码 0x{:02X}", pdu.op),
-        });
-    }
-    if pdu.payload.len() != GAIA_F23_BUILD_INFO_RSP_LEN {
-        return Err(ProtocolError::InvalidGaiaPdu {
-            reason: format!(
-                "F23 GET_BUILD_INFO 响应载荷长度非法（期望 {GAIA_F23_BUILD_INFO_RSP_LEN} 字节，实际 {} 字节）",
-                pdu.payload.len()
-            ),
-        });
-    }
-    let track = match pdu.payload[0] {
-        V2_PROFILE_ID_LITE => FirmwareTrack::V2Lite,
-        V2_PROFILE_ID_FULL => FirmwareTrack::V2Full,
-        V2_PROFILE_ID_DEBUG => FirmwareTrack::V2Debug,
-        other => {
-            return Err(ProtocolError::InvalidEnumValue {
-                kind: "v2_profile_id",
-                value: other,
-            });
-        }
-    };
-    let build_revision = u16::from_le_bytes([pdu.payload[1], pdu.payload[2]]);
-    if build_revision == 0 {
-        return Err(ProtocolError::InvalidParameter {
-            field: "build_revision",
-            reason: "F23 GET_BUILD_INFO 返回了非法的 build_revision=0".to_owned(),
-        });
-    }
-    Ok(FirmwareBuildInfo {
-        track,
-        build_revision,
-        compat_flags: pdu.payload[3],
-    })
 }
 
 pub fn f24_power_off() -> Vec<u8> {
@@ -1142,112 +1093,6 @@ pub fn decode_f31_led_ctrl_response(bytes: &[u8]) -> Result<LedConfig, ProtocolE
     ))
 }
 
-pub fn f31_get_compact_snapshot() -> Vec<u8> {
-    fixed_request(GaiaFeature::UnifiedV2, gaia_ops::F31_GET_COMPACT_SNAPSHOT)
-}
-
-/// 解码 F31 `op 0x07` 20 字节紧凑原子快照（`00 1D 3F 07` + 16 B 载荷）。
-///
-/// 载荷布局：`[ver(0x20), prof(1|2|3), src, mode, vol, mute, eq, pg_hi, pg_lo, lr, flags, bri, R, G, B, sr_ldac]`，
-/// 其中 `sr_ldac` 低 4 位为 `SYS+0x52` 采样率码，高位 `0x80` 表示 LDAC 高解析使能。
-pub fn decode_f31_compact_snapshot_response(
-    bytes: &[u8],
-    firmware_version: impl Into<String>,
-) -> Result<DeviceSnapshot, ProtocolError> {
-    let pdu = GaiaPdu::decode_ble(bytes)?;
-    check_gaia_response_feature(
-        &pdu,
-        GaiaFeature::UnifiedV2,
-        "非预期的 F31 op 0x07 紧凑快照响应",
-    )?;
-    if pdu.op != gaia_ops::F31_GET_COMPACT_SNAPSHOT
-        || pdu.payload.len() != GAIA_F31_COMPACT_SNAPSHOT_PAYLOAD_LEN
-    {
-        return Err(ProtocolError::InvalidGaiaPdu {
-            reason: format!(
-                "非预期的 F31 op 0x07 紧凑快照响应（期望 {GAIA_F31_COMPACT_SNAPSHOT_PAYLOAD_LEN} B 载荷，实际 {} B）",
-                pdu.payload.len()
-            ),
-        });
-    }
-    let p = &pdu.payload;
-    if p[0] != V2_SNAPSHOT_PAGE0_MAGIC {
-        return Err(ProtocolError::InvalidParameter {
-            field: "v2_magic_ver",
-            reason: format!(
-                "期望 0x{V2_SNAPSHOT_PAGE0_MAGIC:02X}，实际为 0x{:02X}",
-                p[0]
-            ),
-        });
-    }
-    let track = match p[1] {
-        V2_PROFILE_ID_LITE => FirmwareTrack::V2Lite,
-        V2_PROFILE_ID_FULL => FirmwareTrack::V2Full,
-        V2_PROFILE_ID_DEBUG => FirmwareTrack::V2Debug,
-        other => {
-            return Err(ProtocolError::InvalidEnumValue {
-                kind: "v2_profile_id",
-                value: other,
-            });
-        }
-    };
-    let source = InputSource::try_from(p[2])?;
-    let internal_mode = p[3];
-    let master_volume = p[4];
-    let muted = p[5] != 0;
-    let eq_preset = EqPreset::try_from(p[6])?;
-    let pre_gain_60th = i16::from_be_bytes([p[7], p[8]]);
-    if pre_gain_60th > 0 {
-        return Err(ProtocolError::PositivePreGainForbidden {
-            db: sixtieth_db_to_db(pre_gain_60th),
-        });
-    }
-    let lr_reverse = p[9] != 0;
-    let v2_flags = p[10];
-    validate_v2_flags(v2_flags)?;
-    let led_mode = LedMode::from_v2_flags(v2_flags)?;
-    let sr_ldac = p[15];
-    let master_volume_max = validate_compact_snapshot_vol(master_volume, sr_ldac)?;
-    let sample_rate_hz = sample_rate_from_sys52(sr_ldac & COMPACT_SR_CODE_MASK);
-    let ldac_hires = (sr_ldac & COMPACT_LDAC_HIRES_BIT) != 0;
-    #[allow(clippy::cast_possible_truncation)]
-    let max_peq_bands = Some(if (sr_ldac & COMPACT_CAP_PEQ_18BAND) != 0 {
-        PEQ_BAND_COUNT_MAX as u8
-    } else {
-        PEQ_BAND_COUNT as u8
-    });
-
-    Ok(DeviceSnapshot {
-        track,
-        firmware_version: firmware_version.into(),
-        source,
-        internal_mode,
-        master_volume,
-        master_volume_max,
-        muted,
-        eq_preset,
-        pre_gain_db: sixtieth_db_to_db(pre_gain_60th),
-        lr_reverse,
-        led: LedConfig::from_mode(led_mode, p[11], [p[12], p[13], p[14]], true),
-        led_state: None,
-        sleep: SleepConfig {
-            auto_sleep_enabled: (v2_flags & V2_FLAG_AUTO_SLEEP) != 0,
-            timeout_sec: 0,
-            off_timer_enabled: false,
-            off_timer_minutes: 0,
-        },
-        sample_rate_hz,
-        ldac_hires,
-        prompt_tone_muted: (v2_flags & V2_FLAG_PROMPT_TONE_MUTED) != 0,
-        boot_default_source: None,
-        usb_keepalive_enabled: (v2_flags & V2_FLAG_USB_KEEPALIVE) != 0,
-        awake: true,
-        active_boot_slot: None,
-        max_peq_bands,
-        vu: None,
-    })
-}
-
 pub fn f31_get_boot_config() -> Vec<u8> {
     fixed_request(GaiaFeature::UnifiedV2, gaia_ops::F31_GET_BOOT_CONFIG)
 }
@@ -1335,30 +1180,6 @@ pub fn decode_f31_boot_config_response(bytes: &[u8]) -> Result<BootConfig, Proto
         v2_flags: pdu.payload[1],
         prompt_tone_muted: pdu.payload[2] != 0,
     })
-}
-
-/// 编码 `v2.1` `GAIA F31 op 0x0A` 实时立体声 VU 与蓝牙遥测读取请求（`4 B <= 20 B`）。
-pub fn f31_get_vu_telemetry() -> Vec<u8> {
-    fixed_request(GaiaFeature::UnifiedV2, gaia_ops::F31_GET_VU_TELEMETRY)
-}
-
-/// 解码 `v2.1` `GAIA F31 op 0x0A` 遥测响应（`4 B` 头 + `14 B` 载荷 = `18 B <= 20 B`）。
-pub fn decode_f31_vu_telemetry_response(bytes: &[u8]) -> Result<StereoVuTelemetry, ProtocolError> {
-    let pdu = GaiaPdu::decode_ble(bytes)?;
-    if pdu.feature_byte != GaiaFeature::UnifiedV2.response_byte() {
-        return Err(ProtocolError::InvalidGaiaPdu {
-            reason: "非预期的 F31 op 0x0A VU 遥测响应".to_owned(),
-        });
-    }
-    check_gaia_error_bit(&pdu, GaiaFeature::UnifiedV2)?;
-    if pdu.op != gaia_ops::F31_GET_VU_TELEMETRY
-        || pdu.payload.len() != usize::from(HID_VU_TELEMETRY_V21_RSP_LEN)
-    {
-        return Err(ProtocolError::InvalidGaiaPdu {
-            reason: "非预期的 F31 op 0x0A VU 遥测响应".to_owned(),
-        });
-    }
-    decode_vu_telemetry_v21_payload(&pdu.payload)
 }
 
 /// 编码 `v2.1` `GAIA F31 op 0x0B` 蓝牙游戏低延迟模式读取请求。

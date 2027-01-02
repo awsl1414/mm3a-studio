@@ -4,6 +4,7 @@
 
 pub mod apo;
 pub mod autoeq;
+pub mod build_info;
 pub mod capabilities;
 pub mod constants;
 pub mod dsp;
@@ -14,6 +15,7 @@ pub mod nvram;
 pub mod policy;
 pub mod pregain;
 pub mod snapshot;
+pub mod telemetry_wire;
 pub mod types;
 pub mod volume_wire;
 

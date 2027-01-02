@@ -43,11 +43,11 @@ export const MAX_RUST_FILE_LINES = 800;
 
 /** 存量超 800 L 生产 `.rs` 文件的显式递减棘轮上限（只准降不准涨，拆完即移除）。 */
 export const RUST_FILE_LINE_RATCHET_LIMITS = new Map([
-  ['crates/mm3a-protocol/src/gaia.rs', 1589],
   ['apps/studio/src-tauri/src/dev_debug.rs', 1510],
-  ['crates/mm3a-protocol/src/hid.rs', 1495],
+  ['crates/mm3a-protocol/src/gaia.rs', 1460],
   ['apps/studio/src-tauri/src/commands.rs', 1435],
   ['apps/studio/src-tauri/src/automation_runtime.rs', 1342],
+  ['crates/mm3a-protocol/src/hid.rs', 1251],
   ['apps/studio/src-tauri/src/tray.rs', 1055],
   ['apps/studio/src-tauri/src/updater.rs', 1034],
   ['apps/studio/src-tauri/src/dto.rs', 978],
