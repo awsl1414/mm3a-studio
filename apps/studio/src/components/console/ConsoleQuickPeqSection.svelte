@@ -1,6 +1,11 @@
 <script lang="ts">
 import { Plus, Settings2, SlidersHorizontal } from '@lucide/svelte';
-import type { QuickPeqProfile } from '../../lib/stores/quick-peq.svelte';
+import { deviceStore, otaStore } from '../../lib/stores';
+import {
+  countActiveQuickPeqBands,
+  exceedsQuickPeqBandLimit,
+  type QuickPeqProfile,
+} from '../../lib/stores/quick-peq.svelte';
 import { useViewI18n } from '../../lib/view-active-context';
 
 export interface QuickPeqRow {
@@ -35,6 +40,21 @@ let {
 
 const viewI18n = useViewI18n();
 let m = $derived(viewI18n.m);
+let effectiveOtaLocked = $derived(isOtaLocked || otaStore.isOtaLocked);
+let hardwareBandLimit = $derived(deviceStore.snapshot.capabilities.max_peq_bands);
+let decoratedRows = $derived(
+  rows.map((row) => {
+    const activeBands = countActiveQuickPeqBands(row.profile);
+    const exceedsBandLimit =
+      canWritePeqHardware && exceedsQuickPeqBandLimit(row.profile, hardwareBandLimit);
+    return {
+      ...row,
+      activeBands,
+      exceedsBandLimit,
+      applyDisabled: row.pending || effectiveOtaLocked || exceedsBandLimit,
+    };
+  }),
+);
 </script>
 
 <div class="mt-3 border-t border-studio-border-soft pt-3">
@@ -75,7 +95,7 @@ let m = $derived(viewI18n.m);
         ? 'flex snap-x snap-proximity gap-2 overflow-x-auto overscroll-x-contain pb-1'
         : 'grid grid-cols-2 gap-1.5'}
     >
-      {#each rows as { profile, active, pending } (profile.id)}
+      {#each decoratedRows as { profile, active, activeBands, exceedsBandLimit, applyDisabled } (profile.id)}
         <div
           data-testid="console-quick-peq-item"
           class={`flex min-w-0 items-center rounded-full border transition-colors ${
@@ -83,24 +103,34 @@ let m = $derived(viewI18n.m);
           } ${
             active
               ? 'border-accent-cyan/55 bg-accent-cyan/14 text-accent-cyan'
-              : 'border-[var(--studio-card-border)] bg-studio-panel text-studio-ink hover:border-studio-muted/50'
+              : exceedsBandLimit
+                ? 'border-accent-amber/40 bg-studio-panel text-studio-muted'
+                : 'border-[var(--studio-card-border)] bg-studio-panel text-studio-ink hover:border-studio-muted/50'
           }`}
         >
           <button
             type="button"
             data-testid="console-quick-peq-apply-btn"
-            disabled={pending || isOtaLocked}
-            title={canWritePeqHardware
-              ? m.console.quickPeq.applyTooltip(profile.name)
-              : m.console.quickPeq.previewTooltip(profile.name)}
+            disabled={applyDisabled}
+            title={effectiveOtaLocked
+              ? m.console.quickPeq.otaLockedTooltip
+              : exceedsBandLimit
+                ? m.console.quickPeq.bandLimitExceededHint(activeBands, hardwareBandLimit)
+                : canWritePeqHardware
+                  ? m.console.quickPeq.applyTooltip(profile.name)
+                  : m.console.quickPeq.previewTooltip(profile.name)}
             onclick={() => {
-              if (!isOtaLocked) onApplyProfile(profile);
+              if (!applyDisabled) onApplyProfile(profile);
             }}
             class="studio-focus-ring studio-disabled-surface flex min-w-0 flex-1 items-center gap-1.5 rounded-l-full px-2.5 py-1.5 text-left text-[11px] font-medium"
           >
             <span
               class={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                active ? 'bg-accent-cyan' : 'bg-studio-border'
+                active
+                  ? 'bg-accent-cyan'
+                  : exceedsBandLimit
+                    ? 'bg-accent-amber'
+                    : 'bg-studio-border'
               }`}
             ></span>
             <span class="truncate">{profile.name}</span>
@@ -108,11 +138,13 @@ let m = $derived(viewI18n.m);
           <button
             type="button"
             data-testid="console-quick-peq-edit-btn"
-            disabled={isOtaLocked}
+            disabled={effectiveOtaLocked}
             aria-label={`${m.console.quickPeq.editInWorkbenchTooltip} ${profile.name}`}
-            title={m.console.quickPeq.editInWorkbenchTooltip}
+            title={effectiveOtaLocked
+              ? m.console.quickPeq.otaLockedTooltip
+              : m.console.quickPeq.editInWorkbenchTooltip}
             onclick={() => {
-              if (!isOtaLocked) onEditInWorkbench(profile);
+              if (!effectiveOtaLocked) onEditInWorkbench(profile);
             }}
             class="studio-focus-ring studio-disabled-surface shrink-0 rounded-r-full px-2 py-1.5 text-studio-subtle transition-colors hover:text-accent-amber"
           >

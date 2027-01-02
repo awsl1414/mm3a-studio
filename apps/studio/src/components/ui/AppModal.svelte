@@ -7,7 +7,7 @@ import { nativeIosTabBarStore } from '../../lib/stores/native-ios-tabbar.svelte'
 import MobileBottomSheet from './MobileBottomSheet.svelte';
 
 type ModalTone = 'default' | 'danger';
-type ModalMaxWidth = 'sm' | 'md' | 'lg';
+type ModalMaxWidth = 'sm' | 'md' | 'lg' | 'xl' | '2xl';
 
 interface Props {
   open: boolean;
@@ -48,12 +48,17 @@ const MAX_WIDTH_CLASSES: Record<ModalMaxWidth, string> = {
   sm: 'max-w-sm',
   md: 'max-w-md',
   lg: 'max-w-lg',
+  xl: 'max-w-xl',
+  '2xl': 'max-w-2xl',
 };
 
 let resolvedCloseLabel = $derived(
   closeAriaLabel ?? i18nStore.m.common.actions.closeDialogAriaLabel,
 );
 let isMobileFormFactor = $derived(deviceStore.extendedPlatform.formFactor === 'mobile');
+let sheetMaxWidth = $derived<'sm' | 'md' | 'lg'>(
+  maxWidth === 'xl' || maxWidth === '2xl' ? 'lg' : maxWidth,
+);
 
 // 移动端分支已由 MobileBottomSheet 负责避让；此处仅覆盖非移动分支，确保每层弹窗精确对称入栈一次
 $effect(() => {
@@ -78,7 +83,7 @@ function handleOpenChange(nextOpen: boolean): void {
       {title}
       {subtitle}
       {tone}
-      {maxWidth}
+      maxWidth={sheetMaxWidth}
       {closeDisabled}
       closeAriaLabel={resolvedCloseLabel}
       {testId}

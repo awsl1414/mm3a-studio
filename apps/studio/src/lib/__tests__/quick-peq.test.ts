@@ -310,6 +310,72 @@ describe('QuickPeqStore 主控台可编辑快捷调音配置', () => {
     expect(onUnavailable).toHaveBeenCalledWith(addedB.profile);
   });
 
+  it('QuickPeqStore.applyProfile 拦截 OTA 锁定与超段数方案，并兼容 18 段槽内 <=8 有效段方案下发至 8 段固件', async () => {
+    const applyPeqBands = vi.fn().mockResolvedValue(true);
+    let otaLocked = false;
+    let hwBandLimit = 8;
+
+    const store = new QuickPeqStore({
+      getHardwareBandLimit: () => hwBandLimit,
+      canWritePeqHardware: () => true,
+      isOtaLocked: () => otaLocked,
+      getSampleRateHz: () => 48_000,
+      getPersistMode: () => 'persistent',
+      applyPeqBands,
+    });
+
+    // 在 18 段固件下保存 1 套仅含 6 段有效（含索引 10 高位有效段）与 1 套含 10 段有效的方案
+    hwBandLimit = 18;
+    const sparse18Bands: PeqBand[] = Array.from({ length: 18 }, (_, index) => ({
+      index,
+      freq_hz: 100 + index * 150,
+      q: 1.2,
+      gain_db: index < 5 || index === 10 ? -1.5 : 0,
+      filter_type: index < 5 || index === 10 ? 'Peaking' : 'Off',
+    }));
+    const dense18Bands: PeqBand[] = Array.from({ length: 18 }, (_, index) => ({
+      index,
+      freq_hz: 80 + index * 120,
+      q: 1.4,
+      gain_db: index < 10 ? -1.2 : 0,
+      filter_type: index < 10 ? 'Peaking' : 'Off',
+    }));
+
+    const sparseRes = store.add({ name: '稀疏 6 段', bands: sparse18Bands, preGainDb: -1.0 });
+    const denseRes = store.add({ name: '10 段扩展', bands: dense18Bands, preGainDb: -1.5 });
+    if (!sparseRes.ok || !denseRes.ok) throw new Error('expected profiles');
+    expect(sparseRes.profile.bands).toHaveLength(18);
+
+    // 切回 8 段固件（如原厂 1.2.5 / v2-lite）
+    hwBandLimit = 8;
+
+    // 1. 仅 6 段有效的 18 槽方案自动压缩为 8 段合法载荷写入，且硬件对账仍保持匹配
+    const okSparse = await store.applyProfile(sparseRes.profile);
+    expect(okSparse).toBe(true);
+    expect(applyPeqBands).toHaveBeenCalledTimes(1);
+    const [writtenSparseBands, writtenSparsePreGain] = applyPeqBands.mock.calls[0];
+    expect(writtenSparseBands).toHaveLength(8);
+    expect(
+      isQuickPeqMatchingHardware(sparseRes.profile, writtenSparseBands, writtenSparsePreGain),
+    ).toBe(true);
+
+    // 2. 10 段有效方案超出 8 段上限 -> 阻断下发，不向 8 段设备发送非法 18 段载荷
+    const onUnavailable = vi.fn();
+    const okDense = await store.applyProfile(denseRes.profile, onUnavailable);
+    expect(okDense).toBe(false);
+    expect(applyPeqBands).toHaveBeenCalledTimes(1);
+    expect(store.lastError?.message).toContain('exceeding current 8-band hardware limit');
+    expect(onUnavailable).toHaveBeenCalledWith(denseRes.profile);
+
+    // 3. OTA 锁定时直接阻断，既不写入硬件也不触发回退跳转
+    otaLocked = true;
+    onUnavailable.mockClear();
+    const okWhileOta = await store.applyProfile(sparseRes.profile, onUnavailable);
+    expect(okWhileOta).toBe(false);
+    expect(applyPeqBands).toHaveBeenCalledTimes(1);
+    expect(onUnavailable).not.toHaveBeenCalled();
+  });
+
   it('重启软件后仅凭硬件回读的 8/18 段曲线与预增益即可自动匹配并高亮已固定社区调音', () => {
     const store = new QuickPeqStore({ getHardwareBandLimit: () => 8 });
     const communityPreset = makeCommunityPreset({
@@ -374,6 +440,45 @@ describe('QuickPeqStore 主控台可编辑快捷调音配置', () => {
         hardwarePreGainDb: -1.3,
       }),
     ).toBe(false);
+
+    // 显式指定 activeProfileId 时，曲线相同的另一配置不得同时误亮
+    const twinA = store.add({
+      name: '曲线副本 A',
+      bands: communityPreset.bands,
+      preGainDb: -1.3,
+    });
+    const twinB = store.add({
+      name: '曲线副本 B',
+      bands: communityPreset.bands,
+      preGainDb: -1.3,
+    });
+    if (!twinA.ok || !twinB.ok) throw new Error('expected twin profiles');
+    expect(
+      isQuickPeqProfileActive(twinA.profile, {
+        isOnline: true,
+        eqPreset: 'CustomPeq',
+        activeProfileId: twinB.profile.id,
+        hardwareBands: communityPreset.bands,
+        hardwarePreGainDb: -1.3,
+      }),
+    ).toBe(false);
+    expect(
+      isQuickPeqProfileActive(twinB.profile, {
+        isOnline: true,
+        eqPreset: 'CustomPeq',
+        activeProfileId: twinB.profile.id,
+        hardwareBands: communityPreset.bands,
+        hardwarePreGainDb: -1.3,
+      }),
+    ).toBe(true);
+
+    // 固定 2 段精选预设（尾段为原厂 1000Hz/Q0.75/0dB 安全旁路占位）仍准确统计为 2 段而非 8 段
+    const curated2b = MM3A_CURATED_PRESETS[0];
+    const pinnedCurated = store.pinFromCuratedPreset(curated2b, '桌面极简 2 段');
+    expect(pinnedCurated.ok).toBe(true);
+    if (pinnedCurated.ok) {
+      expect(countActiveQuickPeqBands(pinnedCurated.profile)).toBe(curated2b.activeBandCount);
+    }
   });
 });
 

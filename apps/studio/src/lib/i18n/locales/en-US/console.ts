@@ -92,6 +92,7 @@ export const consoleMessages = {
     previewTooltip: (name: string) => `Load in workbench preview: ${name}`,
     modalTitle: 'Quick Tunings',
     modalSubtitle: 'Pin favorite tunings for one-tap switching',
+    addSectionTitle: 'Add Quick Tuning',
     tabWorkbench: 'Current',
     tabCurated: 'Curated',
     tabFavorites: 'Favorites',
@@ -101,9 +102,10 @@ export const consoleMessages = {
       `Workbench: ${activeBands} active · Pre-Gain ${preGainText} dB`,
     addToQuick: 'Add',
     addedToQuick: 'Added',
+    capacityFullBadge: (max: number) => `Limit ${max} reached`,
     favoritesEmptyHint: 'No community favorites yet. Favorite a tuning in the community first',
     goToCommunityFavorites: 'Open Favorites',
-    savedListTitle: (count: number, max: number) => `Saved (${count}/${max})`,
+    savedListTitle: (count: number, max: number) => `Pinned (${count}/${max})`,
     savedListEmpty: 'No quick tunings saved yet. Add one from above',
     sourceBadges: {
       custom: 'Custom',
@@ -112,6 +114,8 @@ export const consoleMessages = {
     },
     bandSummary: (activeBands: number, preGainText: string) =>
       `${activeBands} bands · ${preGainText} dB`,
+    appliedBadge: 'Active',
+    applyingButton: 'Applying…',
     moveUpAria: 'Move up',
     moveDownAria: 'Move down',
     renameAria: 'Rename profile',
@@ -119,7 +123,19 @@ export const consoleMessages = {
     renameCancelAria: 'Cancel rename',
     editWorkbenchAria: 'Edit in workbench',
     deleteAria: 'Delete profile',
+    confirmDeleteButton: 'Delete',
+    cancelDeleteButton: 'Cancel',
+    confirmDeleteAria: (name: string) => `Confirm delete ${name}`,
     applyNowButton: 'Apply',
+    otaLockedBanner:
+      'Firmware update in progress; applying to speaker and workbench jump are paused',
+    offlineBanner: 'Speaker disconnected; manage saved tunings or preview them in workbench',
+    otaLockedTooltip: 'Unavailable during firmware update',
+    offlineApplyTooltip: 'Speaker unavailable for write; open in workbench to preview',
+    bandLimitBadge: (limit: number) => `Over ${limit}-band limit`,
+    bandLimitExceededHint: (activeBands: number, limit: number) =>
+      `Uses ${activeBands} active bands, exceeding current ${limit}-band firmware limit. Trim in workbench or upgrade firmware`,
+    footerCount: (count: number, max: number) => `${count} / ${max} pinned`,
     closeButton: 'Done',
     errors: {
       emptyName: 'Enter a name for this quick tuning',

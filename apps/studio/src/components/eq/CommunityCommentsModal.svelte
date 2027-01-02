@@ -14,7 +14,7 @@ import {
   Sparkles,
 } from '@lucide/svelte';
 import { formatCommandError } from '../../lib/i18n';
-import { deviceStore, i18nStore } from '../../lib/stores';
+import { deviceStore, i18nStore, otaStore } from '../../lib/stores';
 import type { CommandError, CommunityCommentDto, CommunityPresetRemoteDto } from '../../lib/types';
 import { AppModal, StatusBanner } from '../ui';
 import DefaultAvatar from './DefaultAvatar.svelte';
@@ -92,6 +92,7 @@ let loadErrorMessage = $derived(
 let postErrorMessage = $derived(
   postError ? formatCommandError(postError, m, i18nStore.locale) : '',
 );
+let canWritePreset = $derived(deviceStore.canWritePeqHardware && !otaStore.isOtaLocked && !writing);
 
 function formatCommentTime(createdAtMs: number): string {
   if (!Number.isFinite(createdAtMs) || createdAtMs <= 0) {
@@ -174,7 +175,7 @@ function handleComposerKeydown(event: KeyboardEvent): void {
   {onOpenChange}
   title={m.eq.community.comments.modalTitle}
   subtitle={activePreset ? activePreset.title : undefined}
-  maxWidth="lg"
+  maxWidth="xl"
   closeDisabled={submitting}
 >
   {#snippet icon()}
@@ -238,13 +239,15 @@ function handleComposerKeydown(event: KeyboardEvent): void {
               <button
                 type="button"
                 data-testid="comments-modal-write-btn"
-                disabled={!deviceStore.canWritePeqHardware || writing}
-                title={deviceStore.canWritePeqHardware
+                disabled={!canWritePreset}
+                title={deviceStore.canWritePeqHardware && !otaStore.isOtaLocked
                   ? m.eq.community.comments.writeButton
                   : m.eq.community.writeUnavailableHint}
-                onclick={() => onWritePreset(activePreset)}
+                onclick={() => {
+                  if (canWritePreset) onWritePreset(activePreset);
+                }}
                 class={`studio-focus-ring studio-disabled-surface inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors ${
-                  deviceStore.canWritePeqHardware
+                  deviceStore.canWritePeqHardware && !otaStore.isOtaLocked
                     ? 'border-accent-amber/50 bg-accent-amber/14 text-accent-amber hover:bg-accent-amber/24'
                     : 'border-[var(--studio-card-border)] bg-studio-surface text-studio-muted'
                 }`}
@@ -273,7 +276,7 @@ function handleComposerKeydown(event: KeyboardEvent): void {
         </div>
 
         {#if activePreset.summary.trim().length > 0}
-          <div class="max-h-28 overflow-x-hidden overflow-y-auto rounded-[var(--studio-radius-control)] border border-[var(--studio-card-border-soft)] bg-studio-surface/70 px-2.5 py-2">
+          <div class="rounded-[var(--studio-radius-control)] border border-[var(--studio-card-border-soft)] bg-studio-surface/70 px-2.5 py-2">
             <p class="whitespace-pre-wrap break-words text-xs leading-relaxed text-studio-ink/90">
               {activePreset.summary}
             </p>
@@ -327,10 +330,7 @@ function handleComposerKeydown(event: KeyboardEvent): void {
           </StatusBanner>
         {/if}
 
-        <div
-          data-testid="community-comments-list"
-          class="max-h-[260px] space-y-2 overflow-x-hidden overflow-y-auto pr-1"
-        >
+        <div data-testid="community-comments-list" class="space-y-2">
           {#if loading && comments.length === 0}
             <div class="space-y-2" aria-busy="true">
               <div class="flex items-center gap-2 text-xs text-studio-muted">

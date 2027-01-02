@@ -118,7 +118,7 @@ let storeErrorText = $derived(
   {onOpenChange}
   title={mode === 'export' ? m.exportTitle : m.importTitle}
   subtitle={mode === 'export' ? m.exportSubtitle : m.importSubtitle}
-  maxWidth="md"
+  maxWidth="lg"
   closeDisabled={store.saving}
 >
   {#snippet icon()}

@@ -23,7 +23,7 @@ import {
 import { formatCommandError } from '../../lib/i18n';
 import { parseFrequencyResponseText, serializeBandsToApoText } from '../../lib/peq-math';
 import type { RoomSweepAnalysisResult } from '../../lib/room-sweep';
-import { deviceStore, eqWorkbenchStore, i18nStore } from '../../lib/stores';
+import { deviceStore, eqWorkbenchStore, i18nStore, otaStore } from '../../lib/stores';
 import type {
   ApoImportResult,
   AutoEqSolveRequest,
@@ -253,7 +253,8 @@ async function applyToHardwareAndClose(
 }
 
 async function handleApplyAutoEq(): Promise<void> {
-  if (applying || !autoEqSolution || !deviceStore.canWritePeqHardware) return;
+  if (applying || !autoEqSolution || !deviceStore.canWritePeqHardware || otaStore.isOtaLocked)
+    return;
   const sol = autoEqSolution;
   await applyToHardwareAndClose(
     () => deviceStore.applyAutoEqSolution(sol),
@@ -275,7 +276,7 @@ function loadApoIntoWorkbench(): void {
 }
 
 async function handleApplyApoPreview(): Promise<void> {
-  if (applying || !apoPreview || !deviceStore.canWritePeqHardware) return;
+  if (applying || !apoPreview || !deviceStore.canWritePeqHardware || otaStore.isOtaLocked) return;
   const preview = apoPreview;
   const persist = deviceStore.getSwitchPersistenceMode('peq_profile') === 'persistent';
   await applyToHardwareAndClose(
@@ -322,7 +323,7 @@ async function handleCopyApoText(): Promise<void> {
   {onOpenChange}
   title={activeTab === 'autoeq' ? m.eq.autoeq.title : m.eq.apo.title}
   subtitle={activeTab === 'autoeq' ? m.eq.autoeq.subtitle : m.eq.apo.subtitle}
-  maxWidth="lg"
+  maxWidth="xl"
   closeDisabled={applying || autoEqSolving}
 >
   {#snippet icon()}
@@ -658,7 +659,7 @@ async function handleCopyApoText(): Promise<void> {
             </button>
             <button
               type="button"
-              disabled={applying || !deviceStore.canWritePeqHardware}
+              disabled={applying || !deviceStore.canWritePeqHardware || otaStore.isOtaLocked}
               onclick={() => void handleApplyAutoEq()}
               class="studio-focus-ring studio-disabled-accent inline-flex items-center gap-1.5 rounded-full border border-transparent bg-accent-emerald px-3.5 py-1.5 text-xs font-semibold text-studio-on-accent transition-opacity hover:opacity-90"
             >
@@ -750,7 +751,7 @@ async function handleCopyApoText(): Promise<void> {
             </button>
             <button
               type="button"
-              disabled={applying || !deviceStore.canWritePeqHardware}
+              disabled={applying || !deviceStore.canWritePeqHardware || otaStore.isOtaLocked}
               onclick={() => void handleApplyApoPreview()}
               class="studio-focus-ring studio-disabled-accent inline-flex items-center gap-1.5 rounded-full border border-transparent bg-accent-cyan px-3.5 py-1.5 text-xs font-semibold text-studio-on-accent transition-opacity hover:opacity-90"
             >
