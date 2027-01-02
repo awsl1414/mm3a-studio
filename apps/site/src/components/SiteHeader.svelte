@@ -1,78 +1,24 @@
 <script lang="ts">
 import { ArrowDownToLine, Menu, Monitor, Moon, Sun, X } from '@lucide/svelte';
-import { untrack } from 'svelte';
+import { createScrollSpy } from '../lib/scroll-spy.svelte';
 import { NAV_LINKS, pickText, REPO_URL } from '../lib/site-data';
-import { scheduleFastDom } from '../lib/site-motion';
 import { type AppearanceMode, type SiteLocale, siteState } from '../lib/site-state.svelte';
 import BrandMark from './BrandMark.svelte';
 import SiteSpringSegment, { type SpringSegmentOption } from './ui/SiteSpringSegment.svelte';
 import SiteTactileButton from './ui/SiteTactileButton.svelte';
 
 let mobileMenuOpen = $state(false);
-let activeSection = $state<string>('');
 let headerEl = $state<HTMLElement | null>(null);
 let scrollProgressEl = $state<HTMLElement | null>(null);
 
-const SCROLL_KEYS = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' ']);
-
-// 点击顶栏锚点后锁定 Scroll-Spy 至 scrollend（含空闲防抖与硬上限），防止长距离平滑滚动途经段落来回折返
-let isSpyLocked = false;
-let spyIdleTimer = 0;
-let spyCapTimer = 0;
-let syncScrollNow: (() => void) | null = null;
-
-function clearSpyTimers() {
-  if (typeof window === 'undefined') {
-    spyIdleTimer = 0;
-    spyCapTimer = 0;
-    return;
-  }
-  if (spyIdleTimer !== 0) {
-    window.clearTimeout(spyIdleTimer);
-    spyIdleTimer = 0;
-  }
-  if (spyCapTimer !== 0) {
-    window.clearTimeout(spyCapTimer);
-    spyCapTimer = 0;
-  }
-}
-
-function unlockScrollSpy(resync = false) {
-  if (!isSpyLocked && spyIdleTimer === 0 && spyCapTimer === 0) {
-    return;
-  }
-  isSpyLocked = false;
-  clearSpyTimers();
-  if (resync && syncScrollNow) {
-    syncScrollNow();
-  }
-}
-
-function scheduleIdleUnlock() {
-  if (typeof window === 'undefined') {
-    return;
-  }
-  if (spyIdleTimer !== 0) {
-    window.clearTimeout(spyIdleTimer);
-  }
-  spyIdleTimer = window.setTimeout(() => {
-    spyIdleTimer = 0;
-    unlockScrollSpy(true);
-  }, 180);
-}
-
-function lockScrollSpy(nextSection: string) {
-  activeSection = nextSection;
-  isSpyLocked = true;
-  clearSpyTimers();
-  if (typeof window !== 'undefined') {
-    scheduleIdleUnlock();
-    spyCapTimer = window.setTimeout(() => {
-      spyCapTimer = 0;
-      unlockScrollSpy(true);
-    }, 2200);
-  }
-}
+const scrollSpy = createScrollSpy({
+  sectionIds: NAV_LINKS.map((item) => item.href.slice(1)),
+  initialActive: '',
+  fallbackFirst: false,
+  rescanWhenIncomplete: true,
+  probeRatio: 0.34,
+  probeMaxOffset: 260,
+});
 
 let isZh = $derived(siteState.locale === 'zh-CN');
 
@@ -110,161 +56,7 @@ let appearanceOptions = $derived<readonly SpringSegmentOption<AppearanceMode>[]>
   },
 ]);
 
-// 滚动进度条与 Scroll-Spy 节流同步（单一 rAF 合并，仅写 GPU scaleX）
-$effect(() => {
-  if (typeof window === 'undefined') {
-    return;
-  }
-
-  const sectionIds = NAV_LINKS.map((item) => item.href.slice(1));
-  let sectionTops: Array<{ href: string; top: number }> = [];
-  let maxScroll = 1;
-  let rafId = 0;
-
-  const measureGeometry = () => {
-    const scrollY = window.scrollY;
-    maxScroll = Math.max(1, document.documentElement.scrollHeight - window.innerHeight);
-    sectionTops = sectionIds
-      .map((id) => {
-        const el = document.getElementById(id);
-        if (!el) return null;
-        return { href: `#${id}`, top: el.getBoundingClientRect().top + scrollY };
-      })
-      .filter((item): item is { href: string; top: number } => item !== null);
-  };
-
-  const syncScrollState = () => {
-    rafId = 0;
-    // 异步分批挂载的折线以下区块尚未全量入表时自动重测，防止早期缓存缺失锚点
-    if (sectionTops.length < sectionIds.length) {
-      measureGeometry();
-    }
-    const y = window.scrollY;
-    const progress = Math.max(0, Math.min(1, y / maxScroll));
-    if (scrollProgressEl) {
-      scrollProgressEl.style.transform = `scaleX(${progress.toFixed(4)})`;
-    }
-
-    if (isSpyLocked || sectionTops.length === 0) {
-      return;
-    }
-
-    // 底部触底直接锁定最后一个段落，确保短页尾也能滑至问答
-    if (y + window.innerHeight >= document.documentElement.scrollHeight - 40) {
-      activeSection = sectionTops[sectionTops.length - 1].href;
-      return;
-    }
-
-    // 以顶栏下方约 34% 主视区位置为探针（兼顾各区块 py-28 留白与任意视口高度），让高亮始终对齐当前主视野区块
-    const headerH = headerEl?.offsetHeight ?? 64;
-    const probeOffset =
-      headerH + Math.min(260, Math.max(120, Math.round((window.innerHeight - headerH) * 0.34)));
-    const probeY = y + probeOffset;
-    let current = '';
-    for (const sec of sectionTops) {
-      if (probeY >= sec.top) {
-        current = sec.href;
-      }
-    }
-    if (current !== activeSection) {
-      activeSection = current;
-    }
-  };
-
-  const onScroll = () => {
-    if (isSpyLocked) {
-      scheduleIdleUnlock();
-    }
-    if (rafId === 0) {
-      rafId = window.requestAnimationFrame(syncScrollState);
-    }
-  };
-
-  const onScrollEnd = () => {
-    if (isSpyLocked) {
-      unlockScrollSpy(true);
-    }
-  };
-
-  const onUserScrollIntent = () => {
-    if (isSpyLocked) {
-      unlockScrollSpy(false);
-    }
-  };
-
-  const onPointerDown = (event: PointerEvent) => {
-    if (!isSpyLocked) {
-      return;
-    }
-    if (event.target instanceof Node && headerEl?.contains(event.target)) {
-      return;
-    }
-    unlockScrollSpy(false);
-  };
-
-  const onKeyDown = (event: KeyboardEvent) => {
-    if (!isSpyLocked || !SCROLL_KEYS.has(event.key)) {
-      return;
-    }
-    if (
-      event.key === ' ' &&
-      event.target instanceof HTMLElement &&
-      event.target.closest('a, button, input, textarea, select')
-    ) {
-      return;
-    }
-    unlockScrollSpy(false);
-  };
-
-  const onResize = () => {
-    measureGeometry();
-    onScroll();
-  };
-
-  syncScrollNow = syncScrollState;
-  // 初次同步经 FastDOM 与其他分段器共享单次布局读取，避免挂载期连续同步回流
-  const cancelInitialMeasure = scheduleFastDom(measureGeometry, () => untrack(syncScrollState));
-
-  const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(onResize) : null;
-  ro?.observe(document.body);
-  ro?.observe(document.documentElement);
-
-  let fontsCancelled = false;
-  if ('fonts' in document) {
-    void document.fonts.ready.then(() => {
-      if (!fontsCancelled) {
-        onResize();
-      }
-    });
-  }
-
-  window.addEventListener('scroll', onScroll, { passive: true });
-  window.addEventListener('scrollend', onScrollEnd, { passive: true });
-  window.addEventListener('resize', onResize, { passive: true });
-  window.addEventListener('wheel', onUserScrollIntent, { passive: true });
-  window.addEventListener('touchmove', onUserScrollIntent, { passive: true });
-  window.addEventListener('pointerdown', onPointerDown, { passive: true });
-  window.addEventListener('keydown', onKeyDown);
-
-  return () => {
-    fontsCancelled = true;
-    cancelInitialMeasure();
-    syncScrollNow = null;
-    if (rafId !== 0) {
-      window.cancelAnimationFrame(rafId);
-    }
-    isSpyLocked = false;
-    clearSpyTimers();
-    ro?.disconnect();
-    window.removeEventListener('scroll', onScroll);
-    window.removeEventListener('scrollend', onScrollEnd);
-    window.removeEventListener('resize', onResize);
-    window.removeEventListener('wheel', onUserScrollIntent);
-    window.removeEventListener('touchmove', onUserScrollIntent);
-    window.removeEventListener('pointerdown', onPointerDown);
-    window.removeEventListener('keydown', onKeyDown);
-  };
-});
+$effect(() => scrollSpy.attach(headerEl, scrollProgressEl));
 
 function closeMenu() {
   mobileMenuOpen = false;
@@ -285,7 +77,7 @@ function handleWindowKeydown(event: KeyboardEvent) {
       <a
         href="#top"
         onclick={() => {
-          lockScrollSpy('');
+          scrollSpy.lock('');
           closeMenu();
         }}
         class="pressable flex shrink-0 items-center gap-2.5 rounded-lg py-1 text-[var(--ink)] no-underline"
@@ -299,8 +91,8 @@ function handleWindowKeydown(event: KeyboardEvent) {
       <div class="hidden lg:block">
         <SiteSpringSegment
           options={navOptions}
-          value={activeSection}
-          onchange={(href) => lockScrollSpy(href)}
+          value={scrollSpy.active}
+          onchange={(href) => scrollSpy.lock(href)}
           role="navigation"
           variant="nav"
           ariaLabel={isZh ? '主导航' : 'Primary navigation'}
@@ -451,12 +243,12 @@ function handleWindowKeydown(event: KeyboardEvent) {
           <a
             href={item.href}
             onclick={() => {
-              lockScrollSpy(item.href);
+              scrollSpy.lock(item.href);
               closeMenu();
             }}
             class={[
               'rounded-xl px-3 py-2.5 text-sm font-medium no-underline',
-              activeSection === item.href
+              scrollSpy.active === item.href
                 ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
                 : 'text-[var(--ink)] hover:bg-[var(--bg-subtle)]',
             ]}

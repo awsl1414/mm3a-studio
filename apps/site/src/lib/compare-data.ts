@@ -244,7 +244,10 @@ export const FULL_COMPARE_CATEGORIES: readonly FullCompareCategory[] = [
           },
           'studio-stock': {
             tone: 'muted',
-            text: { zh: '实时显示当前输入与采样率', en: 'Live input & sample rate' },
+            text: {
+              zh: '仅显示连接方式（切源与采样率需 v2）',
+              en: 'Active link only (switch & rate need v2)',
+            },
           },
           'v2-lite': {
             tone: 'check',
@@ -252,11 +255,17 @@ export const FULL_COMPARE_CATEGORIES: readonly FullCompareCategory[] = [
           },
           'v2-full': {
             tone: 'accent',
-            text: { zh: '一键直切 + 设开机默认源', en: 'Direct + power-on default' },
+            text: {
+              zh: '一键直切 · 开机默认源 · 实时采样率',
+              en: 'Direct switch · Boot default · Live rate',
+            },
           },
           'v2-debug': {
             tone: 'check',
-            text: { zh: '一键直切 + 设开机默认源', en: 'Direct + power-on default' },
+            text: {
+              zh: '一键直切 · 开机默认源 · 实时采样率',
+              en: 'Direct switch · Boot default · Live rate',
+            },
           },
         },
       },
@@ -494,22 +503,22 @@ export const FULL_COMPARE_CATEGORIES: readonly FullCompareCategory[] = [
           'v2-lite': {
             tone: 'check',
             text: {
-              zh: '0–100（0.5 dB）+ 系统音量双向同步',
-              en: '0–100 (0.5 dB) + OS audio sync',
+              zh: 'USB 0–100（0.5 dB）+ 系统同步',
+              en: 'USB 0–100 (0.5 dB) + OS sync',
             },
           },
           'v2-full': {
             tone: 'accent',
             text: {
-              zh: '0.5 dB 精控 + 三端系统音量静音同步',
-              en: '0.5 dB + macOS/Win/Linux sync',
+              zh: '全 5 路 0.5 dB 滑块 + 系统同步',
+              en: 'All 5 inputs 0.5 dB + OS sync',
             },
           },
           'v2-debug': {
             tone: 'check',
             text: {
-              zh: '0.5 dB 精控 + 三端系统音量静音同步',
-              en: '0.5 dB + macOS/Win/Linux sync',
+              zh: '全 5 路 0.5 dB 滑块 + 系统同步',
+              en: 'All 5 inputs 0.5 dB + OS sync',
             },
           },
         },

@@ -5,12 +5,20 @@
  * - 默认提供零死链静态占位清单，浏览器按需水合 GitHub Releases API 时自动回填真实文件名、直链、体积与摘要。
  */
 import {
-  RELEASES_ALL_URL,
-  RELEASES_API_URL,
-  RELEASES_LIST_API_URL,
-  RELEASES_URL,
-} from './site-data.ts';
+  isAllowedGithubDownloadUrl,
+  isSafeAssetFileName,
+  sanitizeGithubReleaseUrl,
+  shellQuotePosix,
+} from './release-security.ts';
+import { RELEASES_ALL_URL, RELEASES_URL } from './site-data.ts';
 import type { VisitorArch, VisitorPlatform } from './site-state.svelte';
+
+export {
+  isAllowedGithubDownloadUrl,
+  isSafeAssetFileName,
+  sanitizeGithubReleaseUrl,
+  shellQuotePosix,
+};
 
 export const ALL_ASSET_SLOT_IDS = [
   'macos-arm64-dmg',
@@ -353,7 +361,10 @@ function matchAsset(
 ): GithubReleaseAsset | undefined {
   for (const matcher of matchers) {
     const found = assets.find((item) => {
-      if (!item.name || !item.browser_download_url) {
+      if (
+        !isSafeAssetFileName(item.name) ||
+        !isAllowedGithubDownloadUrl(item.browser_download_url)
+      ) {
         return false;
       }
       const lower = item.name.trim().toLowerCase();
@@ -392,10 +403,11 @@ export function hydrateReleaseManifestFromPayload(
   payload: GithubReleasePayload,
   channelOverride?: ReleaseChannel,
 ): ReleaseManifestState {
-  const tagName = payload.tag_name?.trim() || null;
+  const rawTagName = payload.tag_name?.trim() || null;
+  const tagName = rawTagName && isSafeAssetFileName(rawTagName) ? rawTagName : null;
   const channel: ReleaseChannel =
     channelOverride ?? (payload.prerelease || isPreviewReleaseTag(tagName) ? 'preview' : 'stable');
-  const releaseUrl = payload.html_url || RELEASES_URL;
+  const releaseUrl = sanitizeGithubReleaseUrl(payload.html_url, RELEASES_URL);
   const fallbackAssets = buildFallbackAssets(tagName ?? 'latest', releaseUrl);
   const list = Array.isArray(payload.assets) ? payload.assets : [];
 
@@ -404,13 +416,18 @@ export function hydrateReleaseManifestFromPayload(
     ...matchers: ((lowerName: string) => boolean)[]
   ): ReleaseAssetSlot => {
     const found = matchAsset(list, matchers);
-    if (!found?.name || !found.browser_download_url) {
+    if (
+      !found?.name ||
+      !found.browser_download_url ||
+      !isSafeAssetFileName(found.name) ||
+      !isAllowedGithubDownloadUrl(found.browser_download_url)
+    ) {
       return fallbackAssets[id];
     }
     return {
       id,
-      fileName: found.name,
-      downloadUrl: found.browser_download_url,
+      fileName: found.name.trim(),
+      downloadUrl: new URL(found.browser_download_url.trim()).href,
       sizeBytes: typeof found.size === 'number' ? found.size : null,
       sha256: extractSha256(found.digest),
       available: true,
@@ -531,7 +548,7 @@ export function hydrateReleaseManifestFromPayload(
   };
 }
 
-function pickHighestRelease(
+export function pickHighestRelease(
   releases: readonly GithubReleasePayload[],
   predicate: (item: GithubReleasePayload, tag: string) => boolean,
 ): GithubReleasePayload | null {
@@ -596,75 +613,4 @@ export function resolveDualChannelReleases(
     defaultChannel: 'stable',
     hasNewerPreview,
   };
-}
-
-export async function fetchDualChannelReleases(
-  signal?: AbortSignal,
-): Promise<DualChannelReleaseState | null> {
-  const headers = {
-    Accept: 'application/vnd.github+json',
-  };
-
-  try {
-    let previewCandidate: GithubReleasePayload | null = null;
-    let shouldFallbackLatest = false;
-
-    const listResponse = await fetch(RELEASES_LIST_API_URL, { headers, signal });
-    if (listResponse.ok) {
-      const list = (await listResponse.json()) as unknown;
-      if (Array.isArray(list)) {
-        const items = list as GithubReleasePayload[];
-        const resolved = resolveDualChannelReleases(items);
-        if (resolved.source === 'github-api' && (resolved.stable || items.length < 20)) {
-          return resolved;
-        }
-        // 前 20 条均为预览版或无稳定版时，额外请求 /releases/latest 补齐最新稳定版。
-        if (items.length >= 20 && !resolved.stable) {
-          previewCandidate = pickHighestRelease(
-            items,
-            (item, tag) => Boolean(item.prerelease) && isPreviewReleaseTag(tag),
-          );
-          shouldFallbackLatest = true;
-        } else {
-          return null;
-        }
-      } else {
-        shouldFallbackLatest = true;
-      }
-    } else {
-      shouldFallbackLatest = true;
-    }
-
-    if (shouldFallbackLatest) {
-      const latestResponse = await fetch(RELEASES_API_URL, { headers, signal });
-      if (latestResponse.ok) {
-        const payload = (await latestResponse.json()) as GithubReleasePayload;
-        const candidates = previewCandidate ? [payload, previewCandidate] : [payload];
-        const resolved = resolveDualChannelReleases(candidates);
-        if (resolved.source === 'github-api') {
-          return resolved;
-        }
-      }
-      if (previewCandidate) {
-        const resolved = resolveDualChannelReleases([previewCandidate]);
-        if (resolved.source === 'github-api') {
-          return resolved;
-        }
-      }
-    }
-
-    return null;
-  } catch {
-    return null;
-  }
-}
-
-export async function fetchLatestReleaseManifest(
-  signal?: AbortSignal,
-): Promise<ReleaseManifestState | null> {
-  const dual = await fetchDualChannelReleases(signal);
-  if (!dual) {
-    return null;
-  }
-  return getActiveReleaseManifest(dual, dual.defaultChannel);
 }

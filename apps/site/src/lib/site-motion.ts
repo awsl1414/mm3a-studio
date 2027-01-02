@@ -27,6 +27,58 @@ export const SPRING_CURVE: SpringConfig = { stiffness: 240, damping: 23 };
 const FIXED_SUBSTEP = 1 / 240;
 const MAX_FRAME_DT = 0.05;
 
+export interface OffsetRectBox {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+/**
+ * 相对容器的布局几何测量（offset 坐标系完全免疫祖先 transform: scale）。
+ */
+export function measureOffsetBox(el: HTMLElement, container: HTMLElement): OffsetRectBox | null {
+  const w = el.offsetWidth;
+  const h = el.offsetHeight;
+  if (w <= 0 || h <= 0) {
+    return null;
+  }
+  let x = 0;
+  let y = 0;
+  let cur: HTMLElement | null = el;
+  let reached = false;
+  while (cur) {
+    if (cur === container) {
+      reached = true;
+      break;
+    }
+    x += cur.offsetLeft;
+    y += cur.offsetTop;
+    const parent = cur.offsetParent as HTMLElement | null;
+    if (!parent) {
+      break;
+    }
+    if (parent !== container) {
+      x += parent.clientLeft;
+      y += parent.clientTop;
+    }
+    cur = parent;
+  }
+  if (reached) {
+    return { x, y, w, h };
+  }
+  const trackRect = container.getBoundingClientRect();
+  const scaleX = container.offsetWidth > 0 ? trackRect.width / container.offsetWidth : 1;
+  const scaleY = container.offsetHeight > 0 ? trackRect.height / container.offsetHeight : 1;
+  const r = el.getBoundingClientRect();
+  return {
+    x: (r.left - trackRect.left) / (scaleX || 1) - container.clientLeft,
+    y: (r.top - trackRect.top) / (scaleY || 1) - container.clientTop,
+    w: r.width / (scaleX || 1),
+    h: r.height / (scaleY || 1),
+  };
+}
+
 export function prefersReducedMotion(): boolean {
   if (typeof window === 'undefined' || !window.matchMedia) {
     return false;
@@ -213,6 +265,32 @@ export function magneticButton(options: MagneticButtonOptions = {}): Attachment<
       }
     };
 
+    let windowListening = false;
+
+    const invalidateRect = () => {
+      if (hovered) {
+        cachedRect = node.getBoundingClientRect();
+      }
+    };
+
+    const bindWindowListeners = () => {
+      if (windowListening) {
+        return;
+      }
+      windowListening = true;
+      window.addEventListener('scroll', invalidateRect, { passive: true });
+      window.addEventListener('resize', invalidateRect, { passive: true });
+    };
+
+    const unbindWindowListeners = () => {
+      if (!windowListening) {
+        return;
+      }
+      windowListening = false;
+      window.removeEventListener('scroll', invalidateRect);
+      window.removeEventListener('resize', invalidateRect);
+    };
+
     const handlePointerEnter = (event: PointerEvent) => {
       if (!supportsFinePointer() || event.pointerType !== 'mouse') {
         return;
@@ -220,6 +298,7 @@ export function magneticButton(options: MagneticButtonOptions = {}): Attachment<
       hovered = true;
       cachedRect = node.getBoundingClientRect();
       node.dataset.btnHover = 'true';
+      bindWindowListeners();
     };
 
     const handlePointerMove = (event: PointerEvent) => {
@@ -246,6 +325,7 @@ export function magneticButton(options: MagneticButtonOptions = {}): Attachment<
       hovered = false;
       pressed = false;
       cachedRect = null;
+      unbindWindowListeners();
       delete node.dataset.btnHover;
       delete node.dataset.btnPressed;
       targetX = 0;
@@ -297,12 +377,6 @@ export function magneticButton(options: MagneticButtonOptions = {}): Attachment<
       }
     };
 
-    const invalidateRect = () => {
-      if (hovered) {
-        cachedRect = node.getBoundingClientRect();
-      }
-    };
-
     node.addEventListener('pointerenter', handlePointerEnter);
     node.addEventListener('pointermove', handlePointerMove);
     node.addEventListener('pointerleave', handlePointerLeave);
@@ -310,13 +384,12 @@ export function magneticButton(options: MagneticButtonOptions = {}): Attachment<
     node.addEventListener('pointerdown', handlePointerDown);
     node.addEventListener('pointerup', handlePointerUp);
     node.addEventListener('keydown', handleKeyDown);
-    window.addEventListener('scroll', invalidateRect, { passive: true });
-    window.addEventListener('resize', invalidateRect, { passive: true });
 
     return () => {
       if (rafId !== 0) {
         window.cancelAnimationFrame(rafId);
       }
+      unbindWindowListeners();
       node.removeEventListener('pointerenter', handlePointerEnter);
       node.removeEventListener('pointermove', handlePointerMove);
       node.removeEventListener('pointerleave', handlePointerLeave);
@@ -324,8 +397,6 @@ export function magneticButton(options: MagneticButtonOptions = {}): Attachment<
       node.removeEventListener('pointerdown', handlePointerDown);
       node.removeEventListener('pointerup', handlePointerUp);
       node.removeEventListener('keydown', handleKeyDown);
-      window.removeEventListener('scroll', invalidateRect);
-      window.removeEventListener('resize', invalidateRect);
       node.style.transform = '';
     };
   };
@@ -335,8 +406,37 @@ export function magneticButton(options: MagneticButtonOptions = {}): Attachment<
  * 光学玻璃聚光卡片 Attachment：pointerenter 缓存 rect，更新 --card-mx / --card-my 供边界与内层微光消费。
  */
 export const spotlightCard: Attachment<HTMLElement> = (node) => {
+  if (!supportsFinePointer()) {
+    return;
+  }
+
   let cachedRect: DOMRect | null = null;
   let active = false;
+  let windowListening = false;
+
+  const invalidateRect = () => {
+    if (active) {
+      cachedRect = node.getBoundingClientRect();
+    }
+  };
+
+  const bindWindowListeners = () => {
+    if (windowListening) {
+      return;
+    }
+    windowListening = true;
+    window.addEventListener('scroll', invalidateRect, { passive: true });
+    window.addEventListener('resize', invalidateRect, { passive: true });
+  };
+
+  const unbindWindowListeners = () => {
+    if (!windowListening) {
+      return;
+    }
+    windowListening = false;
+    window.removeEventListener('scroll', invalidateRect);
+    window.removeEventListener('resize', invalidateRect);
+  };
 
   const handleEnter = (event: PointerEvent) => {
     if (!supportsFinePointer() || event.pointerType !== 'mouse') {
@@ -345,6 +445,7 @@ export const spotlightCard: Attachment<HTMLElement> = (node) => {
     active = true;
     cachedRect = node.getBoundingClientRect();
     node.dataset.spotlightActive = 'true';
+    bindWindowListeners();
   };
 
   const handleMove = (event: PointerEvent) => {
@@ -360,29 +461,21 @@ export const spotlightCard: Attachment<HTMLElement> = (node) => {
   const handleLeave = () => {
     active = false;
     cachedRect = null;
+    unbindWindowListeners();
     delete node.dataset.spotlightActive;
-  };
-
-  const invalidateRect = () => {
-    if (active) {
-      cachedRect = node.getBoundingClientRect();
-    }
   };
 
   node.addEventListener('pointerenter', handleEnter);
   node.addEventListener('pointermove', handleMove);
   node.addEventListener('pointerleave', handleLeave);
   node.addEventListener('pointercancel', handleLeave);
-  window.addEventListener('scroll', invalidateRect, { passive: true });
-  window.addEventListener('resize', invalidateRect, { passive: true });
 
   return () => {
+    unbindWindowListeners();
     node.removeEventListener('pointerenter', handleEnter);
     node.removeEventListener('pointermove', handleMove);
     node.removeEventListener('pointerleave', handleLeave);
     node.removeEventListener('pointercancel', handleLeave);
-    window.removeEventListener('scroll', invalidateRect);
-    window.removeEventListener('resize', invalidateRect);
   };
 };
 

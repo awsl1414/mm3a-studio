@@ -6,16 +6,65 @@ import { siteState } from '../lib/site-state.svelte';
 import SiteTactileButton from './ui/SiteTactileButton.svelte';
 
 let qrModalOpen = $state(false);
+let dialogCardEl = $state<HTMLElement | null>(null);
+let closeBtnEl = $state<HTMLButtonElement | null>(null);
 let isZh = $derived(siteState.locale === 'zh-CN');
 
-function handleKeydown(event: KeyboardEvent) {
-  if (event.key === 'Escape' && qrModalOpen) {
-    qrModalOpen = false;
-  }
-}
-</script>
+const FOCUSABLE_SELECTOR =
+  'a[href], button:not([disabled]):not([tabindex="-1"]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
-<svelte:window onkeydown={handleKeydown} />
+$effect(() => {
+  if (!qrModalOpen) {
+    return;
+  }
+
+  const prevFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  const prevOverflow = document.body.style.overflow;
+  document.body.style.overflow = 'hidden';
+
+  window.requestAnimationFrame(() => {
+    closeBtnEl?.focus();
+  });
+
+  const handleTrapKeydown = (event: KeyboardEvent) => {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      qrModalOpen = false;
+      return;
+    }
+    if (event.key !== 'Tab' || !dialogCardEl) {
+      return;
+    }
+    const focusables = Array.from(dialogCardEl.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR));
+    if (focusables.length === 0) {
+      event.preventDefault();
+      return;
+    }
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    const active = document.activeElement;
+    if (event.shiftKey) {
+      if (active === first || !dialogCardEl.contains(active)) {
+        event.preventDefault();
+        last.focus();
+      }
+    } else if (active === last || !dialogCardEl.contains(active)) {
+      event.preventDefault();
+      first.focus();
+    }
+  };
+
+  window.addEventListener('keydown', handleTrapKeydown);
+
+  return () => {
+    window.removeEventListener('keydown', handleTrapKeydown);
+    document.body.style.overflow = prevOverflow;
+    if (prevFocused?.isConnected) {
+      prevFocused.focus();
+    }
+  };
+});
+</script>
 
 <section id="sponsor" class="border-t border-[var(--border)] bg-[var(--bg-subtle)] py-16 sm:py-24">
   <div class="mx-auto max-w-[1040px] px-4 sm:px-6 lg:px-8">
@@ -111,6 +160,7 @@ function handleKeydown(event: KeyboardEvent) {
     ></button>
 
     <div
+      bind:this={dialogCardEl}
       class="sponsor-modal-card relative z-10 w-full max-w-[360px] rounded-[var(--r-shell)] border border-[var(--border-strong)] bg-[var(--surface)] p-6 text-center shadow-2xl"
     >
       <div class="flex items-center justify-between gap-2">
@@ -118,6 +168,7 @@ function handleKeydown(event: KeyboardEvent) {
           {isZh ? '微信扫一扫赞赏支持' : 'WeChat Reward QR Code'}
         </h3>
         <button
+          bind:this={closeBtnEl}
           type="button"
           onclick={() => (qrModalOpen = false)}
           aria-label={isZh ? '关闭' : 'Close'}

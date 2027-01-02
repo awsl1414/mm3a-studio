@@ -1,17 +1,23 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
+  clearReleaseManifestCache,
+  fetchDualChannelReleases,
+  fetchDualChannelReleasesWithStatus,
+} from '../release-fetch.ts';
+import {
   ALL_ASSET_SLOT_IDS,
   compareSemver,
   createFallbackDualChannelState,
   createFallbackReleaseManifest,
-  fetchDualChannelReleases,
   formatBytes,
   type GithubReleaseAsset,
   type GithubReleasePayload,
   getActiveReleaseManifest,
   hydrateReleaseManifestFromPayload,
+  isAllowedGithubDownloadUrl,
   isPreviewReleaseTag,
+  isSafeAssetFileName,
   isStableReleaseTag,
   parseSemver,
   type ReleaseAssetSlotId,
@@ -21,7 +27,10 @@ import {
   resolveLinuxSlotId,
   resolveRecommendedSlotId,
   resolveWindowsSlotId,
+  sanitizeGithubReleaseUrl,
+  shellQuotePosix,
 } from '../release-manifest.ts';
+import { RELEASES_URL } from '../site-data.ts';
 
 function makeAsset(
   name: string,
@@ -402,6 +411,7 @@ describe('dual-channel SemVer & release state resolver', () => {
     const requestedUrls: string[] = [];
 
     try {
+      clearReleaseManifestCache();
       globalThis.fetch = (async (input: string | URL | Request) => {
         requestedUrls.push(String(input));
         return new Response(
@@ -417,15 +427,18 @@ describe('dual-channel SemVer & release state resolver', () => {
       assert.equal(result?.preview?.tagName, 'v1.0.0-rc.1');
 
       // 模拟离线 / 限流：静默返回 null，零异常抛出
+      clearReleaseManifestCache();
       globalThis.fetch = (async () => {
         throw new TypeError('network down');
       }) as typeof fetch;
       assert.equal(await fetchDualChannelReleases(), null);
 
+      clearReleaseManifestCache();
       globalThis.fetch = (async () => new Response('rate limit', { status: 403 })) as typeof fetch;
       assert.equal(await fetchDualChannelReleases(), null);
 
       // 模拟前 20 条均为预览版时回退 /releases/latest 合并稳定版
+      clearReleaseManifestCache();
       requestedUrls.length = 0;
       const twentyPreviews = Array.from({ length: 20 }, (_, i) =>
         makeReleasePayload(`v1.1.0-rc.${i + 1}`, { prerelease: true }),
@@ -447,6 +460,212 @@ describe('dual-channel SemVer & release state resolver', () => {
       assert.equal(merged?.preview?.tagName, 'v1.1.0-rc.20');
     } finally {
       globalThis.fetch = originalFetch;
+    }
+  });
+
+  it('validates GitHub release URLs, asset filenames, and POSIX shell quoting strictly', () => {
+    assert.equal(
+      isAllowedGithubDownloadUrl(
+        'https://github.com/awsl1414/mm3a-studio/releases/download/v1.0.0/MM3A-Studio-v1.0.0-aarch64.dmg',
+      ),
+      true,
+    );
+    assert.equal(isAllowedGithubDownloadUrl('javascript:alert(1)'), false);
+    assert.equal(
+      isAllowedGithubDownloadUrl(
+        'http://github.com/awsl1414/mm3a-studio/releases/download/v1.0.0/app.dmg',
+      ),
+      false,
+    );
+    assert.equal(
+      isAllowedGithubDownloadUrl(
+        'https://github.com/evil/mm3a-studio/releases/download/v1.0.0/app.dmg',
+      ),
+      false,
+    );
+    assert.equal(
+      isAllowedGithubDownloadUrl(
+        'https://github.com@evil.example/awsl1414/mm3a-studio/releases/download/v1.0.0/app.dmg',
+      ),
+      false,
+    );
+    assert.equal(
+      isAllowedGithubDownloadUrl(
+        'https://github.com/awsl1414/mm3a-studio/releases/download/v1.0.0/../../evil/repo',
+      ),
+      false,
+    );
+    assert.equal(
+      isAllowedGithubDownloadUrl(
+        'https://github.com/awsl1414/mm3a-studio/releases/download/v1.0.0/%2e%2e/evil.dmg',
+      ),
+      false,
+    );
+
+    assert.equal(
+      sanitizeGithubReleaseUrl('https://github.com/awsl1414/mm3a-studio/releases/tag/v1.0.0'),
+      'https://github.com/awsl1414/mm3a-studio/releases/tag/v1.0.0',
+    );
+    assert.equal(sanitizeGithubReleaseUrl('javascript:alert(1)'), RELEASES_URL);
+    assert.equal(
+      sanitizeGithubReleaseUrl('https://evil.example/releases/tag/v1.0.0'),
+      RELEASES_URL,
+    );
+
+    assert.equal(isSafeAssetFileName('MM3A-Studio-v1.0.0-rc.4-amd64.deb'), true);
+    assert.equal(isSafeAssetFileName('SHA256SUMS.txt'), true);
+    assert.equal(isSafeAssetFileName('MM3A-Studio-v1.0.0;id;-amd64.deb'), false);
+    assert.equal(isSafeAssetFileName('$(whoami)-amd64.deb'), false);
+    assert.equal(isSafeAssetFileName('`id`-amd64.deb'), false);
+    assert.equal(isSafeAssetFileName('app name.deb'), false);
+    assert.equal(isSafeAssetFileName('../evil-amd64.deb'), false);
+    assert.equal(isSafeAssetFileName('MM3A..Studio-amd64.deb'), false);
+    assert.equal(isSafeAssetFileName(''), false);
+
+    assert.equal(
+      shellQuotePosix('./MM3A-Studio-v1.0.0-amd64.deb'),
+      "'./MM3A-Studio-v1.0.0-amd64.deb'",
+    );
+    assert.equal(shellQuotePosix("a'b"), "'a'\\''b'");
+
+    // 恶意 URL 与注入文件名在 hydration 阶段被严格拒绝并回退至安全占位
+    const tampered = hydrateReleaseManifestFromPayload({
+      tag_name: 'v1.0.0',
+      html_url: 'javascript:alert(1)',
+      assets: [
+        {
+          name: 'MM3A-Studio-v1.0.0-aarch64.dmg',
+          browser_download_url: 'javascript:alert(1)',
+          size: 1024,
+        },
+        {
+          name: 'MM3A-Studio-v1.0.0;id;-amd64.deb',
+          browser_download_url:
+            'https://github.com/awsl1414/mm3a-studio/releases/download/v1.0.0/MM3A-Studio-v1.0.0-amd64.deb',
+          size: 1024,
+        },
+        {
+          name: 'MM3A-Studio-v1.0.0-x64-setup.exe',
+          browser_download_url: 'https://evil.example/MM3A-Studio-v1.0.0-x64-setup.exe',
+          size: 1024,
+        },
+      ],
+    });
+
+    assert.equal(tampered.releaseUrl, RELEASES_URL);
+    assert.equal(tampered.assets['macos-arm64-dmg'].available, false);
+    assert.equal(tampered.assets['macos-arm64-dmg'].downloadUrl, RELEASES_URL);
+    assert.equal(tampered.assets['linux-x64-deb'].available, false);
+    assert.equal(tampered.assets['linux-x64-deb'].fileName, 'MM3A-Studio-v1.0.0-amd64.deb');
+    assert.equal(tampered.assets['windows-x64-exe'].available, false);
+    assert.equal(tampered.assets['windows-x64-exe'].downloadUrl, RELEASES_URL);
+  });
+
+  it('short-circuits on 403/429 without a second call, enforces AbortController timeout, and caches in sessionStorage', async () => {
+    const originalFetch = globalThis.fetch;
+    const originalSessionStorage = globalThis.sessionStorage;
+    const requestedUrls: string[] = [];
+
+    const memoryStore = new Map<string, string>();
+    Object.defineProperty(globalThis, 'sessionStorage', {
+      configurable: true,
+      writable: true,
+      value: {
+        getItem: (key: string) => memoryStore.get(key) ?? null,
+        setItem: (key: string, val: string) => {
+          memoryStore.set(key, val);
+        },
+        removeItem: (key: string) => {
+          memoryStore.delete(key);
+        },
+      },
+    });
+
+    try {
+      clearReleaseManifestCache();
+
+      // 403 限流立即短路，绝不发第二次 /releases/latest 请求
+      globalThis.fetch = (async (input: string | URL | Request) => {
+        requestedUrls.push(String(input));
+        return new Response('API rate limit exceeded', { status: 403 });
+      }) as typeof fetch;
+
+      const rateLimited403 = await fetchDualChannelReleasesWithStatus({ bypassCache: true });
+      assert.equal(rateLimited403.state, null);
+      assert.equal(rateLimited403.status, 'rate-limited');
+      assert.equal(requestedUrls.length, 1);
+
+      // 429 同样立即短路
+      requestedUrls.length = 0;
+      globalThis.fetch = (async (input: string | URL | Request) => {
+        requestedUrls.push(String(input));
+        return new Response('Too Many Requests', { status: 429 });
+      }) as typeof fetch;
+
+      const rateLimited429 = await fetchDualChannelReleasesWithStatus({ bypassCache: true });
+      assert.equal(rateLimited429.state, null);
+      assert.equal(rateLimited429.status, 'rate-limited');
+      assert.equal(requestedUrls.length, 1);
+
+      // AbortController 超时门控：挂起请求在 timeoutMs 后立即中止
+      globalThis.fetch = ((_input: string | URL | Request, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener(
+            'abort',
+            () => reject(new DOMException('Aborted', 'AbortError')),
+            { once: true },
+          );
+        })) as typeof fetch;
+
+      const timedOut = await fetchDualChannelReleasesWithStatus({
+        timeoutMs: 25,
+        bypassCache: true,
+      });
+      assert.equal(timedOut.state, null);
+      assert.equal(timedOut.status, 'timeout');
+
+      // 外部 AbortController 取消时返回 aborted
+      const caller = new AbortController();
+      const abortPromise = fetchDualChannelReleasesWithStatus({
+        signal: caller.signal,
+        timeoutMs: 5_000,
+        bypassCache: true,
+      });
+      caller.abort();
+      const aborted = await abortPromise;
+      assert.equal(aborted.state, null);
+      assert.equal(aborted.status, 'aborted');
+
+      // 成功水合后写入 sessionStorage 短 TTL 缓存，再次读取零网络请求
+      requestedUrls.length = 0;
+      globalThis.fetch = (async (input: string | URL | Request) => {
+        requestedUrls.push(String(input));
+        return new Response(
+          JSON.stringify([makeReleasePayload('v1.0.0-rc.4', { prerelease: true })]),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }) as typeof fetch;
+
+      const first = await fetchDualChannelReleasesWithStatus();
+      assert.equal(first.status, 'hydrated');
+      assert.equal(requestedUrls.length, 1);
+
+      const second = await fetchDualChannelReleasesWithStatus();
+      assert.equal(second.status, 'cache');
+      assert.equal(second.state?.preview?.tagName, 'v1.0.0-rc.4');
+      assert.equal(requestedUrls.length, 1);
+
+      const forced = await fetchDualChannelReleasesWithStatus({ bypassCache: true });
+      assert.equal(forced.status, 'hydrated');
+      assert.equal(requestedUrls.length, 2);
+    } finally {
+      clearReleaseManifestCache();
+      globalThis.fetch = originalFetch;
+      Object.defineProperty(globalThis, 'sessionStorage', {
+        configurable: true,
+        writable: true,
+        value: originalSessionStorage,
+      });
     }
   });
 });

@@ -65,12 +65,29 @@ const preGainSpring: SpringState1D = { value: PEQ_PREVIEW_PRESETS[1].preGainDb, 
 let morphRafId = 0;
 let morphLastTime = 0;
 let currentBandsRef: readonly PeqBandSpec[] = initialBands;
+let reducedMotion = $state<boolean>(prefersReducedMotion());
+let repositionBead: (() => void) | null = null;
+
+$effect(() => {
+  if (typeof window === 'undefined' || !window.matchMedia) {
+    return;
+  }
+  const mql = window.matchMedia('(prefers-reduced-motion: reduce)');
+  reducedMotion = mql.matches;
+  const onChange = (event: MediaQueryListEvent) => {
+    reducedMotion = event.matches;
+  };
+  mql.addEventListener('change', onChange);
+  return () => {
+    mql.removeEventListener('change', onChange);
+  };
+});
 
 $effect(() => {
   const targetPreset = activePreset;
   const targetBands = targetPreset.bands;
 
-  if (prefersReducedMotion()) {
+  if (reducedMotion) {
     for (let i = 0; i < bandSprings.length; i++) {
       const tb = targetBands[i] ?? targetBands[targetBands.length - 1];
       bandSprings[i].logFreq = { value: Math.log10(tb.freqHz), velocity: 0 };
@@ -82,6 +99,7 @@ $effect(() => {
     renderedBands = targetBands;
     currentBandsRef = targetBands;
     renderedPreGain = targetPreset.preGainDb;
+    repositionBead?.();
     return;
   }
 
@@ -89,15 +107,22 @@ $effect(() => {
     const dt = morphLastTime === 0 ? 1 / 60 : (now - morphLastTime) / 1000;
     morphLastTime = now;
 
-    let allSettled = stepSpring1D(preGainSpring, targetPreset.preGainDb, dt, SPRING_CURVE);
+    stepSpring1D(preGainSpring, targetPreset.preGainDb, dt, SPRING_CURVE);
+    let allSettled =
+      Math.abs(preGainSpring.value - targetPreset.preGainDb) < 0.02 &&
+      Math.abs(preGainSpring.velocity) < 0.1;
     const nextBands: PeqBandSpec[] = [];
 
     for (let i = 0; i < bandSprings.length; i++) {
       const tb = targetBands[i] ?? targetBands[targetBands.length - 1];
       const sp = bandSprings[i];
-      const sFreq = stepSpring1D(sp.logFreq, Math.log10(tb.freqHz), dt, SPRING_CURVE);
+      const targetLogFreq = Math.log10(tb.freqHz);
+      stepSpring1D(sp.logFreq, targetLogFreq, dt, SPRING_CURVE);
       const sGain = stepSpring1D(sp.gainDb, tb.gainDb, dt, SPRING_CURVE);
-      const sQ = stepSpring1D(sp.q, tb.q, dt, SPRING_CURVE);
+      stepSpring1D(sp.q, tb.q, dt, SPRING_CURVE);
+      const sFreq =
+        Math.abs(sp.logFreq.value - targetLogFreq) < 0.002 && Math.abs(sp.logFreq.velocity) < 0.02;
+      const sQ = Math.abs(sp.q.value - tb.q) < 0.005 && Math.abs(sp.q.velocity) < 0.05;
       if (!sFreq || !sGain || !sQ) {
         allSettled = false;
       }
@@ -114,6 +139,7 @@ $effect(() => {
       renderedBands = targetBands;
       currentBandsRef = targetBands;
       renderedPreGain = targetPreset.preGainDb;
+      repositionBead?.();
       morphRafId = 0;
       morphLastTime = 0;
       return;
@@ -143,6 +169,7 @@ $effect(() => {
 $effect(() => {
   const stage = peqStageEl;
   const bead = resonanceBeadEl;
+  const isReduced = reducedMotion;
   if (!stage || !bead) {
     return;
   }
@@ -161,6 +188,8 @@ $effect(() => {
     bead.style.transform = `translate3d(${pt.x.toFixed(2)}px, ${pt.y.toFixed(2)}px, 0)`;
   };
 
+  repositionBead = updateBead;
+
   const stop = () => {
     if (rafId !== 0) {
       window.cancelAnimationFrame(rafId);
@@ -170,7 +199,7 @@ $effect(() => {
   };
 
   const frame = (now: number) => {
-    if (!isVisible || !isTabVisible) {
+    if (!isVisible || !isTabVisible || isReduced) {
       stop();
       return;
     }
@@ -182,7 +211,8 @@ $effect(() => {
   };
 
   const start = () => {
-    if (prefersReducedMotion()) {
+    if (isReduced) {
+      stop();
       updateBead();
       return;
     }
@@ -238,6 +268,9 @@ $effect(() => {
   document.addEventListener('visibilitychange', onVis);
 
   return () => {
+    if (repositionBead === updateBead) {
+      repositionBead = null;
+    }
     stop();
     ro?.disconnect();
     io?.disconnect();

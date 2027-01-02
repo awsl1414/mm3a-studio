@@ -1,6 +1,12 @@
-import type { ReleaseAssetSlotId } from './release-manifest';
-import type { BiText } from './site-data';
-import { REPO_URL } from './site-data';
+import {
+  type CliArchId,
+  isSafeAssetFileName,
+  type LinuxFormatId,
+  type ReleaseAssetSlotId,
+  shellQuotePosix,
+} from './release-manifest.ts';
+import type { BiText } from './site-data.ts';
+import { REPO_URL } from './site-data.ts';
 import type { SiteLocale, VisitorArch, VisitorPlatform } from './site-state.svelte';
 
 export const HOMEBREW_TAP_URL = 'https://github.com/awsl1414/homebrew-tap';
@@ -13,6 +19,41 @@ export const CLI_SOURCE_SNIPPET =
   'cargo install --git https://github.com/awsl1414/mm3a-studio mm3a-cli mm3a-daemon';
 export const SHA256_VERIFY_SNIPPET = 'shasum -a 256 MM3A-Studio-*';
 export const SHA256_VERIFY_WIN_SNIPPET = 'Get-FileHash MM3A-Studio-* -Algorithm SHA256';
+
+export function isIntelMacVisitor(platform: VisitorPlatform, arch: VisitorArch): boolean {
+  return platform === 'macos' && arch === 'x64';
+}
+
+export function isHomebrewCliSupported(cliArch: CliArchId): boolean {
+  return cliArch === 'macos-arm64' || cliArch === 'linux-x64';
+}
+
+const SAFE_LINUX_FALLBACK_NAMES: Record<LinuxFormatId, string> = {
+  appimage: 'MM3A-Studio-latest-amd64.AppImage',
+  deb: 'MM3A-Studio-latest-amd64.deb',
+  pacman: 'MM3A-Studio-latest-x86_64.pkg.tar.zst',
+  rpm: 'MM3A-Studio-latest-x86_64.rpm',
+};
+
+/**
+ * 生成安全的 POSIX Shell 安装命令：先校验文件名仅含白名单字符，再用单引号转义，杜绝命令注入。
+ */
+export function buildLinuxInstallCommand(format: LinuxFormatId, fileName: string): string {
+  const safeFile = isSafeAssetFileName(fileName)
+    ? fileName.trim()
+    : SAFE_LINUX_FALLBACK_NAMES[format];
+  const quotedPath = shellQuotePosix(`./${safeFile}`);
+  switch (format) {
+    case 'pacman':
+      return `sudo pacman -U ${quotedPath}`;
+    case 'deb':
+      return `sudo apt install ${quotedPath}`;
+    case 'rpm':
+      return `sudo dnf install ${quotedPath}`;
+    case 'appimage':
+      return `chmod +x ${quotedPath} && ${quotedPath}`;
+  }
+}
 
 export function getHeroDownloadCta(
   platform: VisitorPlatform,

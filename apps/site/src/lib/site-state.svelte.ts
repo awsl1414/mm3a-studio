@@ -191,10 +191,6 @@ class SiteState {
     }
   }
 
-  toggleLocale() {
-    this.setLocale(this.locale === 'zh-CN' ? 'en-US' : 'zh-CN');
-  }
-
   private syncDocumentAppearance() {
     if (typeof document === 'undefined') {
       return;
@@ -228,8 +224,8 @@ class SiteState {
         descEl.setAttribute(
           'content',
           this.locale === 'zh-CN'
-            ? '水月雨 MOONDROP MM3A (MD-SP-007) 完整功能对照表：一眼看懂原厂 App、免刷机直接用、轻量防爆音版（v2-lite）、全能旗舰版（v2-full）与进阶调试版（v2-debug）在全 5 端支持、18 段 PEQ、防爆音切源、0.05 dB 声道平衡、社区无损试听、只读 AI 与纯蓝牙无线安全升级上的全部区别。'
-            : 'Complete feature and firmware comparison for MOONDROP MM3A (MD-SP-007): compare the Official App, Zero-Flash Studio, v2-lite, v2-full, and Advanced Debug across all 5 platforms, 18-band PEQ, pop-free switching, 0.05 dB balance, lossless community auditioning, read-only AI, and safe wireless Bluetooth updates.',
+            ? '水月雨 MOONDROP MM3A (MD-SP-007) 完整功能对照表：一眼看懂原厂 App / 网页版、免刷机直接用、轻量防爆音版（v2-lite）、全能旗舰版（v2-full）与进阶调试版（v2-debug）在全 5 端支持、18 段 PEQ、防爆音切源、0.05 dB 声道平衡、社区无损试听、只读 AI 与纯蓝牙无线安全升级上的全部区别。'
+            : 'Complete feature and firmware comparison for MOONDROP MM3A (MD-SP-007): compare the Official App / Web, Zero-Flash Studio, v2-lite, v2-full, and Advanced Debug across all 5 platforms, 18-band PEQ, pop-free switching, 0.05 dB balance, lossless community auditioning, read-only AI, and safe wireless Bluetooth updates.',
         );
       } else {
         descEl.setAttribute(

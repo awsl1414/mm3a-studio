@@ -11,6 +11,21 @@ let slideDir = $state<'next' | 'prev'>('next');
 let iosScreen = $state<'console' | 'eq' | 'device' | 'settings'>('console');
 let copiedCli = $state(false);
 let copiedUdev = $state(false);
+let cliCopyTimer = 0;
+let udevCopyTimer = 0;
+
+$effect(() => {
+  return () => {
+    if (cliCopyTimer !== 0) {
+      window.clearTimeout(cliCopyTimer);
+      cliCopyTimer = 0;
+    }
+    if (udevCopyTimer !== 0) {
+      window.clearTimeout(udevCopyTimer);
+      udevCopyTimer = 0;
+    }
+  };
+});
 
 let isZh = $derived(siteState.locale === 'zh-CN');
 let isDark = $derived(siteState.resolvedScheme === 'dark');
@@ -88,10 +103,22 @@ async function copyText(text: string, target: 'cli' | 'udev') {
     await navigator.clipboard.writeText(text);
     if (target === 'cli') {
       copiedCli = true;
-      window.setTimeout(() => (copiedCli = false), 1800);
+      if (cliCopyTimer !== 0) {
+        window.clearTimeout(cliCopyTimer);
+      }
+      cliCopyTimer = window.setTimeout(() => {
+        cliCopyTimer = 0;
+        copiedCli = false;
+      }, 1800);
     } else {
       copiedUdev = true;
-      window.setTimeout(() => (copiedUdev = false), 1800);
+      if (udevCopyTimer !== 0) {
+        window.clearTimeout(udevCopyTimer);
+      }
+      udevCopyTimer = window.setTimeout(() => {
+        udevCopyTimer = 0;
+        copiedUdev = false;
+      }, 1800);
     }
   } catch {
     // 忽略受限剪贴板
@@ -125,6 +152,8 @@ async function copyText(text: string, target: 'cli' | 'udev') {
           variant="accent"
           layout="grid"
           radius="12px"
+          idPrefix="platform-showcase"
+          controlsId="platform-showcase-panel"
           ariaLabel={isZh ? '平台展示切换' : 'Platform showcase tabs'}
           containerClass="w-full grid-cols-3 gap-1 rounded-[18px] border border-[var(--border)] bg-[var(--surface)] p-1.5 sm:inline-flex sm:w-auto sm:flex-nowrap"
           itemClass="whitespace-nowrap rounded-[12px] px-3 py-2 text-center text-xs font-medium sm:px-3.5 sm:text-sm"
@@ -145,7 +174,9 @@ async function copyText(text: string, target: 'cli' | 'udev') {
 
     <!-- 放大界面视觉占比（4:8），文字仅保留标题 + 1 句说明 + 3 短标签 -->
     <div
+      id="platform-showcase-panel"
       role="tabpanel"
+      aria-labelledby={`platform-showcase-tab-${activeTab}`}
       {@attach spotlightCard}
       {@attach scrollReveal({ delayMs: 70 })}
       class="site-card site-card-spotlight mt-9 p-6 sm:p-8 lg:p-10"

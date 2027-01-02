@@ -1,10 +1,22 @@
 <script lang="ts">
-import { ArrowDownToLine, ArrowUpRight, Check, Copy, Cpu, RefreshCw } from '@lucide/svelte';
-import { HOMEBREW_CASK_SNIPPET } from '../lib/download-catalog';
+import {
+  AlertTriangle,
+  ArrowDownToLine,
+  ArrowUpRight,
+  Check,
+  Copy,
+  Cpu,
+  RefreshCw,
+} from '@lucide/svelte';
+import {
+  HOMEBREW_CASK_SNIPPET,
+  isIntelMacVisitor,
+  PACKAGING_GUIDE_URL,
+} from '../lib/download-catalog';
+import { fetchDualChannelReleasesWithStatus } from '../lib/release-fetch';
 import {
   createFallbackDualChannelState,
   type DualChannelReleaseState,
-  fetchDualChannelReleases,
   formatBytes,
   getActiveReleaseManifest,
   type ReleaseChannel,
@@ -21,10 +33,14 @@ import SiteTactileButton from './ui/SiteTactileButton.svelte';
 let dualState = $state<DualChannelReleaseState>(createFallbackDualChannelState());
 let activeChannel = $state<ReleaseChannel>('stable');
 let checkingRelease = $state(false);
-let checkFeedback = $state<'idle' | 'hydrated' | 'fallback'>('idle');
+let checkFeedback = $state<'idle' | 'hydrated' | 'fallback' | 'rate-limited'>('idle');
 let copiedHeroBrew = $state(false);
 
+let manualRefreshController: AbortController | null = null;
+let copyBrewTimer = 0;
+
 let isZh = $derived(siteState.locale === 'zh-CN');
+let isIntelMac = $derived(isIntelMacVisitor(siteState.visitorPlatform, siteState.visitorArch));
 let manifest = $derived(getActiveReleaseManifest(dualState, activeChannel));
 let isPreviewChannel = $derived(manifest.source === 'github-api' && manifest.channel === 'preview');
 
@@ -46,16 +62,26 @@ let previewBadgeText = $derived(
 $effect(() => {
   const controller = new AbortController();
   void (async () => {
-    const hydrated = await fetchDualChannelReleases(controller.signal);
-    if (controller.signal.aborted || !hydrated) {
+    const result = await fetchDualChannelReleasesWithStatus({ signal: controller.signal });
+    if (controller.signal.aborted || result.status === 'aborted') {
       return;
     }
-    dualState = hydrated;
-    activeChannel = hydrated.defaultChannel;
-    checkFeedback = 'hydrated';
+    if (result.state) {
+      dualState = result.state;
+      activeChannel = result.state.defaultChannel;
+      checkFeedback = 'hydrated';
+    } else {
+      checkFeedback = result.status === 'rate-limited' ? 'rate-limited' : 'fallback';
+    }
   })();
   return () => {
     controller.abort();
+    manualRefreshController?.abort();
+    manualRefreshController = null;
+    if (copyBrewTimer !== 0) {
+      window.clearTimeout(copyBrewTimer);
+      copyBrewTimer = 0;
+    }
   };
 });
 
@@ -124,19 +150,34 @@ async function refreshFromGithubReleases() {
   if (checkingRelease) {
     return;
   }
+  manualRefreshController?.abort();
+  const controller = new AbortController();
+  manualRefreshController = controller;
   checkingRelease = true;
-  const hydrated = await fetchDualChannelReleases();
-  checkingRelease = false;
-  if (hydrated) {
-    const keepPreview =
-      activeChannel === 'preview' &&
-      Boolean(hydrated.preview) &&
-      (hydrated.hasNewerPreview || !hydrated.stable);
-    dualState = hydrated;
-    activeChannel = keepPreview ? 'preview' : hydrated.defaultChannel;
-    checkFeedback = 'hydrated';
-  } else {
-    checkFeedback = 'fallback';
+  try {
+    const result = await fetchDualChannelReleasesWithStatus({
+      signal: controller.signal,
+      bypassCache: true,
+    });
+    if (controller.signal.aborted || result.status === 'aborted') {
+      return;
+    }
+    if (result.state) {
+      const keepPreview =
+        activeChannel === 'preview' &&
+        Boolean(result.state.preview) &&
+        (result.state.hasNewerPreview || !result.state.stable);
+      dualState = result.state;
+      activeChannel = keepPreview ? 'preview' : result.state.defaultChannel;
+      checkFeedback = 'hydrated';
+    } else {
+      checkFeedback = result.status === 'rate-limited' ? 'rate-limited' : 'fallback';
+    }
+  } finally {
+    if (manualRefreshController === controller) {
+      manualRefreshController = null;
+      checkingRelease = false;
+    }
   }
 }
 
@@ -144,7 +185,11 @@ async function copyHeroBrew() {
   try {
     await navigator.clipboard.writeText(HOMEBREW_CASK_SNIPPET);
     copiedHeroBrew = true;
-    window.setTimeout(() => {
+    if (copyBrewTimer !== 0) {
+      window.clearTimeout(copyBrewTimer);
+    }
+    copyBrewTimer = window.setTimeout(() => {
+      copyBrewTimer = 0;
       copiedHeroBrew = false;
     }, 1800);
   } catch {
@@ -182,6 +227,10 @@ async function copyHeroBrew() {
             {isZh
               ? `当前版本 ${manifest.tagName}${manifest.publishedAt ? ` · ${manifest.publishedAt}` : ''}，经 GitHub Releases 透明分发。`
               : `Version ${manifest.tagName}${manifest.publishedAt ? ` · ${manifest.publishedAt}` : ''} via GitHub Releases.`}
+          {:else if checkFeedback === 'rate-limited'}
+            {isZh
+              ? 'GitHub 接口请求频率受限，稍后再试；点击下方按钮仍可直接前往 GitHub Releases 下载。'
+              : 'GitHub API rate limit reached — download buttons still link straight to GitHub Releases.'}
           {:else if checkFeedback === 'fallback'}
             {isZh
               ? '暂未连上版本接口，点击下方按钮仍可直接前往 GitHub Releases 下载。'
@@ -220,6 +269,8 @@ async function copyHeroBrew() {
           variant="secondary"
           size="sm"
           disabled={checkingRelease}
+          ariaLabel={isZh ? '重新同步最新版本信息' : 'Refresh latest release metadata'}
+          title={isZh ? '重新同步 GitHub Releases 最新版本信息' : 'Refresh latest GitHub Releases metadata'}
           onclick={refreshFromGithubReleases}
         >
           <RefreshCw size={14} aria-hidden="true" class={checkingRelease ? 'animate-spin' : ''} />
@@ -295,6 +346,29 @@ async function copyHeroBrew() {
           <div class="font-metrology mt-3 truncate text-xs text-[var(--ink-muted)]" title={recommendedAsset.fileName}>
             {recommendedAsset.fileName}
           </div>
+
+          {#if isIntelMac}
+            <div
+              role="note"
+              class="mt-3.5 flex items-start gap-2 rounded-[var(--r-control)] border border-[color-mix(in_srgb,var(--caution)_38%,var(--border))] bg-[var(--caution-soft)] px-3.5 py-2.5 text-xs leading-relaxed text-[var(--ink)]"
+            >
+              <AlertTriangle size={14} aria-hidden="true" class="mt-0.5 shrink-0 text-[var(--caution)]" />
+              <span>
+                {isZh
+                  ? '检测到 Intel Mac（x86_64）：预编译 DMG 与 Homebrew Cask 仅支持 Apple Silicon（M1 及以上），Intel 机型请参考'
+                  : 'Intel Mac (x86_64) detected: prebuilt DMG and Homebrew Cask require Apple Silicon (M1+). Intel Macs should follow the '}
+                <a
+                  href={PACKAGING_GUIDE_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="font-medium text-[var(--accent)] underline"
+                >
+                  {isZh ? '源码构建指南' : 'source build guide'}
+                </a>
+                {isZh ? '自行编译。' : '.'}
+              </span>
+            </div>
+          {/if}
         </div>
 
         <div class="flex shrink-0 flex-wrap items-center gap-2.5">
@@ -307,10 +381,18 @@ async function copyHeroBrew() {
             iconMotion="download"
           >
             <ArrowDownToLine size={17} aria-hidden="true" />
-            <span>{isZh ? `立即下载 ${recommendedMeta.osLabel} 版` : `Download for ${recommendedMeta.osLabel}`}</span>
+            <span>
+              {isIntelMac
+                ? isZh
+                  ? '下载 macOS (ARM64)'
+                  : 'Download macOS (ARM64)'
+                : isZh
+                  ? `立即下载 ${recommendedMeta.osLabel} 版`
+                  : `Download for ${recommendedMeta.osLabel}`}
+            </span>
           </SiteTactileButton>
 
-          {#if siteState.visitorPlatform === 'macos' && !isPreviewChannel}
+          {#if siteState.visitorPlatform === 'macos' && !isIntelMac && !isPreviewChannel}
             <SiteTactileButton
               variant="secondary"
               size="lg"

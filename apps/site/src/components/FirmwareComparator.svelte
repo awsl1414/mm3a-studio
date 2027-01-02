@@ -7,6 +7,8 @@ import {
   ExternalLink,
   ShieldCheck,
 } from '@lucide/svelte';
+import type { Attachment } from 'svelte/attachments';
+import { resolveRovingKeyIndex } from '../lib/roving-focus';
 import {
   DOCS_SPEC_URL,
   FIRMWARE_TRACKS,
@@ -20,6 +22,32 @@ import { siteState } from '../lib/site-state.svelte';
 
 let selectedTrack = $state<FirmwareTrackId>('v2-full');
 let isZh = $derived(siteState.locale === 'zh-CN');
+
+const tabElements = new Map<number, HTMLButtonElement>();
+
+function registerTab(index: number): Attachment<HTMLButtonElement> {
+  return (node) => {
+    tabElements.set(index, node);
+    return () => {
+      if (tabElements.get(index) === node) {
+        tabElements.delete(index);
+      }
+    };
+  };
+}
+
+function handleTabKeydown(index: number, event: KeyboardEvent) {
+  const nextIndex = resolveRovingKeyIndex(index, event.key, FIRMWARE_TRACKS.length);
+  if (nextIndex === null) {
+    return;
+  }
+  event.preventDefault();
+  const nextTrack = FIRMWARE_TRACKS[nextIndex];
+  if (nextTrack) {
+    selectedTrack = nextTrack.id;
+    tabElements.get(nextIndex)?.focus();
+  }
+}
 
 let currentTrack = $derived(
   FIRMWARE_TRACKS.find((t) => t.id === selectedTrack) ?? FIRMWARE_TRACKS[2],
@@ -59,11 +87,16 @@ let currentTrack = $derived(
       aria-label={isZh ? '固件轨道选择' : 'Firmware tracks'}
       {@attach scrollReveal({ delayMs: 50 })}
     >
-      {#each FIRMWARE_TRACKS as track (track.id)}
+      {#each FIRMWARE_TRACKS as track, index (track.id)}
         <button
+          {@attach registerTab(index)}
           type="button"
+          id={`firmware-tab-${track.id}`}
           role="tab"
+          tabindex={track.id === selectedTrack ? 0 : -1}
+          aria-controls="firmware-track-policy"
           aria-selected={track.id === selectedTrack}
+          onkeydown={(e) => handleTabKeydown(index, e)}
           onclick={() => (selectedTrack = track.id)}
           {@attach spotlightCard}
           class={[
@@ -111,13 +144,17 @@ let currentTrack = $derived(
 
     <!-- 当前所选固件的一行存储保护说明 -->
     <div
+      id="firmware-track-policy"
+      role="tabpanel"
+      aria-labelledby={`firmware-tab-${selectedTrack}`}
+      aria-live="polite"
       class="mt-5 flex items-center gap-2.5 px-1 text-xs text-[var(--ink-secondary)]"
       {@attach scrollReveal({ delayMs: 80 })}
     >
       <ShieldCheck size={15} aria-hidden="true" class="shrink-0 text-[var(--safe)]" />
       <span>
         <strong class="font-semibold text-[var(--ink)]">
-          {pickText(currentTrack.name, siteState.locale)}：
+          {pickText(currentTrack.name, siteState.locale)}{isZh ? '：' : ': '}
         </strong>
         {pickText(currentTrack.flashPolicy, siteState.locale)}
       </span>
@@ -207,12 +244,12 @@ let currentTrack = $derived(
   }
 
   .ota-risk-callout {
-    border: 1px solid color-mix(in srgb, #d97706 42%, var(--border));
-    background: color-mix(in srgb, #f59e0b 9%, var(--surface));
+    border: 1px solid color-mix(in srgb, var(--caution) 38%, var(--border));
+    background: var(--caution-soft);
   }
 
   .ota-risk-callout :global(.ota-risk-icon) {
-    color: #d97706;
+    color: var(--caution);
   }
 
   .tech-details summary::-webkit-details-marker {

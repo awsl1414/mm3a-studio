@@ -1,8 +1,11 @@
 <script lang="ts" generics="T extends string = string">
 import type { Snippet } from 'svelte';
 import type { Attachment } from 'svelte/attachments';
+import { resolveRovingKeyIndex } from '../../lib/roving-focus';
 import {
+  measureOffsetBox,
   prefersReducedMotion,
+  type OffsetRectBox as RectBox,
   SPRING_PILL,
   SPRING_PRESS,
   SPRING_SIZE,
@@ -35,6 +38,8 @@ interface Props<V extends string> {
   pillClass?: string;
   radius?: string;
   accentColor?: string;
+  idPrefix?: string;
+  controlsId?: string;
   item?: Snippet<[option: SpringSegmentOption<V>, active: boolean, index: number]>;
 }
 
@@ -51,6 +56,8 @@ let {
   pillClass = '',
   radius = '',
   accentColor = '',
+  idPrefix = undefined,
+  controlsId = undefined,
   item,
 }: Props<T> = $props();
 
@@ -63,13 +70,6 @@ let pillEl = $state<HTMLElement | null>(null);
 let ghostEl = $state<HTMLElement | null>(null);
 
 const itemMap = new Map<number, HTMLElement>();
-
-interface RectBox {
-  x: number;
-  y: number;
-  w: number;
-  h: number;
-}
 
 // 弹簧物理内部状态放在非响应式变量中；rAF 期间零 width/height/layout 写入，仅更新 GPU transform
 let initializedSnap = false;
@@ -92,48 +92,6 @@ let targetPress = 1;
 let cachedBoxes: Array<RectBox | null> = [];
 let lastMeasuredTrackW = 0;
 let lastMeasuredTrackH = 0;
-
-function measureOffsetBox(el: HTMLElement, container: HTMLElement): RectBox | null {
-  const w = el.offsetWidth;
-  const h = el.offsetHeight;
-  if (w <= 0 || h <= 0) {
-    return null;
-  }
-  let x = 0;
-  let y = 0;
-  let cur: HTMLElement | null = el;
-  let reached = false;
-  while (cur) {
-    if (cur === container) {
-      reached = true;
-      break;
-    }
-    x += cur.offsetLeft;
-    y += cur.offsetTop;
-    const parent = cur.offsetParent as HTMLElement | null;
-    if (!parent) {
-      break;
-    }
-    if (parent !== container) {
-      x += parent.clientLeft;
-      y += parent.clientTop;
-    }
-    cur = parent;
-  }
-  if (reached) {
-    return { x, y, w, h };
-  }
-  const trackRect = container.getBoundingClientRect();
-  const scaleX = container.offsetWidth > 0 ? trackRect.width / container.offsetWidth : 1;
-  const scaleY = container.offsetHeight > 0 ? trackRect.height / container.offsetHeight : 1;
-  const r = el.getBoundingClientRect();
-  return {
-    x: (r.left - trackRect.left) / (scaleX || 1) - container.clientLeft,
-    y: (r.top - trackRect.top) / (scaleY || 1) - container.clientTop,
-    w: r.width / (scaleX || 1),
-    h: r.height / (scaleY || 1),
-  };
-}
 
 function measureAllBoxes() {
   if (!trackEl) {
@@ -453,6 +411,34 @@ function handleSelect(opt: SpringSegmentOption<T>) {
   onchange?.(opt.value);
 }
 
+let isRovingRole = $derived(role === 'tablist' || role === 'radiogroup');
+let rovingActiveIndex = $derived.by(() => {
+  const idx = options.findIndex((opt) => opt.value === value && !opt.disabled);
+  if (idx >= 0) {
+    return idx;
+  }
+  const firstEnabled = options.findIndex((opt) => !opt.disabled);
+  return Math.max(firstEnabled, 0);
+});
+
+function handleItemKeydown(index: number, event: KeyboardEvent) {
+  if (!isRovingRole) {
+    return;
+  }
+  const nextIndex = resolveRovingKeyIndex(index, event.key, options.length, (idx) =>
+    Boolean(options[idx]?.disabled),
+  );
+  if (nextIndex === null) {
+    return;
+  }
+  event.preventDefault();
+  const nextOpt = options[nextIndex];
+  if (nextOpt) {
+    handleSelect(nextOpt);
+    itemMap.get(nextIndex)?.focus();
+  }
+}
+
 let labelSignature = $derived(options.map((opt) => `${opt.value}:${opt.label}`).join('|'));
 let prevLabelSignature = '';
 
@@ -543,6 +529,7 @@ let isNavRole = $derived(role === 'navigation');
     aria-label={ariaLabel}
     onpointerenter={handleTrackEnter}
     onpointerleave={handleTrackLeave}
+    onpointercancel={handleTrackLeave}
     style:--segment-accent={accentColor || 'var(--accent)'}
     style:--segment-radius={resolvedRadius}
     class={[
@@ -572,6 +559,7 @@ let isNavRole = $derived(role === 'navigation');
           onpointerenter={(e) => handleHoverEnter(index, e)}
           onpointerdown={(e) => handleItemPointerDown(opt, e)}
           onpointerup={handleItemPointerUp}
+          onpointercancel={handleItemPointerUp}
           onclick={() => handleSelect(opt)}
           class={[
             'spring-segment-item',
@@ -596,6 +584,7 @@ let isNavRole = $derived(role === 'navigation');
           onpointerenter={(e) => handleHoverEnter(index, e)}
           onpointerdown={(e) => handleItemPointerDown(opt, e)}
           onpointerup={handleItemPointerUp}
+          onpointercancel={handleItemPointerUp}
           onclick={() => handleSelect(opt)}
           class={[
             'spring-segment-item',
@@ -619,6 +608,7 @@ let isNavRole = $derived(role === 'navigation');
     aria-label={ariaLabel}
     onpointerenter={handleTrackEnter}
     onpointerleave={handleTrackLeave}
+    onpointercancel={handleTrackLeave}
     style:--segment-accent={accentColor || 'var(--accent)'}
     style:--segment-radius={resolvedRadius}
     class={[
@@ -641,8 +631,11 @@ let isNavRole = $derived(role === 'navigation');
       <button
         {@attach registerItem(index)}
         type="button"
+        id={idPrefix ? `${idPrefix}-tab-${opt.value}` : undefined}
         role={role === 'tablist' ? 'tab' : role === 'radiogroup' ? 'radio' : undefined}
         disabled={opt.disabled}
+        tabindex={isRovingRole ? (index === rovingActiveIndex ? 0 : -1) : undefined}
+        aria-controls={role === 'tablist' && controlsId ? controlsId : undefined}
         aria-selected={role === 'tablist' ? opt.value === value : undefined}
         aria-checked={role === 'radiogroup' ? opt.value === value : undefined}
         aria-pressed={role === 'group' ? opt.value === value : undefined}
@@ -651,6 +644,8 @@ let isNavRole = $derived(role === 'navigation');
         onpointerenter={(e) => handleHoverEnter(index, e)}
         onpointerdown={(e) => handleItemPointerDown(opt, e)}
         onpointerup={handleItemPointerUp}
+        onpointercancel={handleItemPointerUp}
+        onkeydown={(e) => handleItemKeydown(index, e)}
         onclick={() => handleSelect(opt)}
         class={[
           'spring-segment-item',

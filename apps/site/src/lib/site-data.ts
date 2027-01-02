@@ -197,12 +197,6 @@ export const COMPARE_SUMMARY_ROWS: readonly CompareSummaryRow[] = [
 
 export const SPONSOR_QR_SRC = './sponsor/wechat-reward.jpg';
 
-export const SPONSOR_TRUST_PILLS: readonly BiText[] = [
-  { zh: '开源免费 · MIT', en: 'Open Source · MIT' },
-  { zh: '零广告 · 零追踪', en: 'Zero Ads · Zero Tracking' },
-  { zh: '补丁透明可查', en: 'Transparent Patches' },
-];
-
 export interface HardwareInputPreview {
   id: 'bt' | 'usb' | 'aux' | 'opt' | 'coax';
   name: BiText;

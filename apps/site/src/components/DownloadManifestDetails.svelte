@@ -16,7 +16,17 @@ interface Props {
 
 let { manifest }: Props = $props();
 let copiedKey = $state<'sha-unix' | 'sha-win' | null>(null);
+let copyTimer = 0;
 let isZh = $derived(siteState.locale === 'zh-CN');
+
+$effect(() => {
+  return () => {
+    if (copyTimer !== 0) {
+      window.clearTimeout(copyTimer);
+      copyTimer = 0;
+    }
+  };
+});
 let isPreview = $derived(manifest.source === 'github-api' && manifest.channel === 'preview');
 let summarySuffix = $derived.by(() => {
   if (!manifest.tagName) {
@@ -39,7 +49,11 @@ async function copyCmd(content: string, key: 'sha-unix' | 'sha-win') {
   try {
     await navigator.clipboard.writeText(content);
     copiedKey = key;
-    window.setTimeout(() => {
+    if (copyTimer !== 0) {
+      window.clearTimeout(copyTimer);
+    }
+    copyTimer = window.setTimeout(() => {
+      copyTimer = 0;
       if (copiedKey === key) {
         copiedKey = null;
       }
@@ -103,6 +117,10 @@ async function copyCmd(content: string, key: 'sha-unix' | 'sha-win') {
           <button
             type="button"
             onclick={() => copyCmd(SHA256_VERIFY_SNIPPET, 'sha-unix')}
+            aria-label={isZh
+              ? '复制 macOS / Linux SHA-256 校验命令'
+              : 'Copy macOS / Linux SHA-256 verification command'}
+            title={isZh ? '点击复制命令' : 'Click to copy command'}
             class="pressable font-metrology inline-flex max-w-full items-center gap-1.5 rounded-[var(--r-control)] border border-[var(--border)] bg-[var(--bg-subtle)] px-2.5 py-1 text-left text-[11px] text-[var(--ink)]"
           >
             <span class="min-w-0 break-all">{SHA256_VERIFY_SNIPPET}</span>
@@ -115,6 +133,10 @@ async function copyCmd(content: string, key: 'sha-unix' | 'sha-win') {
           <button
             type="button"
             onclick={() => copyCmd(SHA256_VERIFY_WIN_SNIPPET, 'sha-win')}
+            aria-label={isZh
+              ? '复制 Windows PowerShell SHA-256 校验命令'
+              : 'Copy Windows PowerShell SHA-256 verification command'}
+            title={isZh ? '点击复制命令' : 'Click to copy command'}
             class="pressable font-metrology inline-flex max-w-full items-center gap-1.5 rounded-[var(--r-control)] border border-[var(--border)] bg-[var(--bg-subtle)] px-2.5 py-1 text-left text-[11px] text-[var(--ink)]"
           >
             <span class="min-w-0 break-all">{SHA256_VERIFY_WIN_SNIPPET}</span>
@@ -124,6 +146,9 @@ async function copyCmd(content: string, key: 'sha-unix' | 'sha-win') {
               <Copy size={12} aria-hidden="true" class="shrink-0 text-[var(--ink-muted)]" />
             {/if}
           </button>
+          <span class="sr-only" aria-live="polite">
+            {copiedKey ? (isZh ? '已复制 SHA-256 校验命令' : 'SHA-256 command copied') : ''}
+          </span>
         </div>
       </div>
 
@@ -142,11 +167,11 @@ async function copyCmd(content: string, key: 'sha-unix' | 'sha-win') {
       <table class="w-full min-w-[640px] border-collapse text-left text-xs">
         <thead>
           <tr class="border-b border-[var(--border)] text-[var(--ink-muted)]">
-            <th class="py-2 pr-3 font-medium">{isZh ? '平台' : 'Platform'}</th>
-            <th class="px-3 py-2 font-medium">{isZh ? '架构' : 'Arch'}</th>
-            <th class="px-3 py-2 font-medium">{isZh ? '格式' : 'Format'}</th>
-            <th class="px-3 py-2 font-medium">{isZh ? '文件名' : 'File'}</th>
-            <th class="py-2 pl-3 text-right font-medium">{isZh ? '下载' : 'Link'}</th>
+            <th scope="col" class="py-2 pr-3 font-medium">{isZh ? '平台' : 'Platform'}</th>
+            <th scope="col" class="px-3 py-2 font-medium">{isZh ? '架构' : 'Arch'}</th>
+            <th scope="col" class="px-3 py-2 font-medium">{isZh ? '格式' : 'Format'}</th>
+            <th scope="col" class="px-3 py-2 font-medium">{isZh ? '文件名' : 'File'}</th>
+            <th scope="col" class="py-2 pl-3 text-right font-medium">{isZh ? '下载' : 'Link'}</th>
           </tr>
         </thead>
         <tbody>
@@ -172,9 +197,20 @@ async function copyCmd(content: string, key: 'sha-unix' | 'sha-win') {
                   href={slot.downloadUrl}
                   target="_blank"
                   rel="noopener noreferrer"
-                  class="inline-flex items-center gap-1 font-medium text-[var(--accent)] no-underline hover:underline"
+                  class={[
+                    'inline-flex items-center gap-1 font-medium no-underline hover:underline',
+                    slot.available ? 'text-[var(--accent)]' : 'text-[var(--ink-secondary)]',
+                  ]}
                 >
-                  <span>{isZh ? '下载' : 'Get'}</span>
+                  <span>
+                    {slot.available
+                      ? isZh
+                        ? '下载'
+                        : 'Get'
+                      : isZh
+                        ? '查看发行页'
+                        : 'View Release'}
+                  </span>
                   <ArrowUpRight size={12} aria-hidden="true" />
                 </a>
               </td>

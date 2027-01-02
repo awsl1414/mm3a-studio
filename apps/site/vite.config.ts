@@ -148,11 +148,6 @@ const SHARED_STUDIO_ASSETS: ReadonlyArray<{ dest: string; src: string; contentTy
     contentType: 'image/webp',
   },
   {
-    dest: 'media/macos-mascot-idle.webp',
-    src: resolve(STUDIO_ROOT, 'src/assets/mascot/mia/pet-listen.webp'),
-    contentType: 'image/webp',
-  },
-  {
     dest: 'media/mia-portrait-happy.webp',
     src: resolve(STUDIO_ROOT, 'src/assets/mascot/mia/portrait-happy.webp'),
     contentType: 'image/webp',
@@ -216,9 +211,30 @@ function createSharedStudioAssetsPlugin(): Plugin {
   };
 }
 
+/**
+ * 构建与开发期同步 package.json 版本号到 index.html 的 JSON-LD softwareVersion，防止发版后静态版本漂移。
+ */
+function createSiteVersionInjectPlugin(): Plugin {
+  const pkgPath = resolve(import.meta.dirname, 'package.json');
+  const pkg = JSON.parse(readFileSync(pkgPath, 'utf8')) as { version?: string };
+  const siteVersion =
+    typeof pkg.version === 'string' && pkg.version.trim() ? pkg.version.trim() : null;
+
+  return {
+    name: 'mm3a-site-version-inject',
+    transformIndexHtml(html) {
+      if (!siteVersion) {
+        return html;
+      }
+      return html.replace(/("softwareVersion"\s*:\s*")[^"]+(")/, `$1${siteVersion}$2`);
+    },
+  };
+}
+
 export default defineConfig(({ command }) => ({
   base: process.env.VITE_BASE_PATH ?? './',
   plugins: [
+    createSiteVersionInjectPlugin(),
     createSharedStudioAssetsPlugin(),
     createLucideDirectImportsPlugin(),
     tailwindcss(),
