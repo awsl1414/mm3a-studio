@@ -4,8 +4,8 @@ const DEFAULT_MASTER_VOL_MAX = 16;
 
 /** 与 `firmware/baselines/manifest.json::v2FirmwareRelease` 对齐的本机内置自定义固件修订元数据。 */
 export const BUNDLED_V2_FIRMWARE_META = {
-  BUILD_REV: 2,
-  RELEASE_TAG: 'v2-r2',
+  BUILD_REV: 3,
+  RELEASE_TAG: 'v2-r3',
   RELEASED_AT: '2027-01-02',
 } as const;
 

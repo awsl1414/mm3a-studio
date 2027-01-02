@@ -201,7 +201,7 @@ describe('同轨道重刷与旧版 v2（16 档音量）升级提示回归', () =
         ...createDisconnectedSnapshot().firmwareUpdate,
         state: 'up_to_date',
         updateAvailable: false,
-        installedBuildRev: 2,
+        installedBuildRev: 3,
       },
     });
     otaStore.selectTarget('v2-full');

@@ -124,10 +124,10 @@ export const firmware = {
     sameTrackStockInlineNote:
       'Speaker already runs Stock 1.2.5; reflashing is normally unnecessary.',
     highlights: [
-      'High-sample-rate audio switching and 18-band parametric EQ fidelity fixes',
-      'Prompt tone mute state and rotary knob auto-unmute behavior fixes',
-      'Bluetooth multipoint switching and sleep-wake reconnection stability',
-      'Session-only temporary volume and fine 0-100 step response refinements',
+      'Fixed Bluetooth Multipoint second-device pairing (especially on Android) and made Pair Mode open discovery without dropping the first device',
+      'Improved temporary L/R swap, high-sample-rate switching, and 18-band parametric EQ stability',
+      'More accurate Bluetooth connection and battery reporting, with refined prompt mute and knob auto-unmute behavior',
+      'Zero-flash-wear 0-100 fine volume control with amp anti-mute and soft-mute pop protection',
     ] as const,
   },
   builder: {

@@ -10,7 +10,7 @@ import { capabilitiesForTrack, V2_FLAG_USB_KEEPALIVE } from '../../lib/constants
 import type { TracingStudioTransport } from '../../lib/dev/tracing-transport';
 import { enUS, zhCN } from '../../lib/i18n';
 import type { MockStudioTransport } from '../../lib/mock-transport';
-import { deviceStore, i18nStore, unmountStudioStores } from '../../lib/stores';
+import { deviceStore, i18nStore, toastStore, unmountStudioStores } from '../../lib/stores';
 import type { FirmwareTrack, StudioSnapshotDto } from '../../lib/types';
 import LightSleepConfirmModals from '../LightSleepConfirmModals.svelte';
 import LightSleepView from '../LightSleepView.svelte';
@@ -567,5 +567,115 @@ describe('LightSleepView & LightSleepConfirmModals 蓝牙交互护栏回归', ()
       '[data-testid="bt-game-multipoint-warning"] span.break-words',
     );
     expect(warningSpan).not.toBeNull();
+  });
+
+  it('一拖二开启弹窗与生效横幅展示双机配对指引，且「进入配对」按一拖二状态切换提示与 Toast（无重复弹条）', async () => {
+    const tracing = (await deviceStore.init()) as TracingStudioTransport;
+    const mock = tracing.getInnerTransport() as MockStudioTransport;
+    mock.state.inputSource = 'Bluetooth';
+    mock.state.transportMode = 'usb_hid+ble_gaia';
+    mock.state.btGameMode = false;
+    mock.state.multipointEnabled = false;
+    mock.state.ldacEnabled = false;
+    mock.state.bootConfig = {
+      ...mock.state.bootConfig,
+      v2_flags: mock.state.bootConfig.v2_flags & ~V2_FLAG_USB_KEEPALIVE,
+    };
+    mock.state.revision += 1;
+    mock.emitExternalSnapshot(mock.state);
+    toastStore.clear();
+    flushSync();
+
+    const flushAll = async () => {
+      await Promise.resolve();
+      await new Promise((r) => setTimeout(r, 0));
+      flushSync();
+    };
+
+    try {
+      instance = mount(LightSleepView, { target: host });
+      flushSync();
+
+      const pairingBtn = host.querySelector<HTMLButtonElement>(
+        '[data-testid="device-bt-pairing-btn"]',
+      );
+      const pairingDesc = () => {
+        const descId = pairingBtn?.getAttribute('aria-describedby');
+        return descId ? host.querySelector(`#${descId}`)?.textContent?.trim() : null;
+      };
+      expect(pairingBtn?.getAttribute('title')).toBe(
+        zhCN.lightSleep.sleepAndLabs.btEnterPairingTooltipSingle,
+      );
+      expect(pairingDesc()).toBe(zhCN.lightSleep.sleepAndLabs.btEnterPairingTooltipSingle);
+
+      // 单机模式点击「进入配对」：就地替换为单机配对 Toast，仅 1 条且无重复弹条
+      pairingBtn?.click();
+      await flushAll();
+      expect(toastStore.items).toHaveLength(1);
+      expect(toastStore.items[0]?.content).toEqual({
+        kind: 'raw',
+        text: zhCN.lightSleep.sleepAndLabs.btEnterPairingToastSingle,
+      });
+
+      // 打开一拖二确认弹窗：文案清晰告知自动关闭 LDAC、短暂重连并自动开放第二台设备配对窗口
+      host
+        .querySelector<HTMLButtonElement>(
+          `button[role="switch"][aria-label="${zhCN.lightSleep.sleepAndLabs.multipointAriaLabel}"]`,
+        )
+        ?.click();
+      await flushAll();
+      const dialogText = document.querySelector('[role="dialog"]')?.textContent ?? '';
+      expect(dialogText).toContain(zhCN.lightSleep.sleepAndLabs.multipointModalBody);
+
+      for (const box of document.querySelectorAll<HTMLInputElement>(
+        '[role="dialog"] input[type="checkbox"]',
+      )) {
+        box.click();
+      }
+      flushSync();
+      document
+        .querySelector<HTMLButtonElement>('[data-testid="multipoint-confirm-enable-btn"]')
+        ?.click();
+      await flushAll();
+
+      // 一拖二生效横幅展示双机配对步骤指引
+      const activeNotice = host.querySelector('[data-testid="bt-multipoint-active-notice"]');
+      expect(activeNotice?.textContent).toContain(
+        zhCN.lightSleep.sleepAndLabs.advisories.multipointActiveBody,
+      );
+
+      // 一拖二模式下「进入配对」提示与 Toast 动态切换为双机语义
+      expect(pairingBtn?.getAttribute('title')).toBe(
+        zhCN.lightSleep.sleepAndLabs.btEnterPairingTooltipMultipoint,
+      );
+      expect(pairingDesc()).toBe(zhCN.lightSleep.sleepAndLabs.btEnterPairingTooltipMultipoint);
+
+      toastStore.clear();
+      pairingBtn?.click();
+      await flushAll();
+      expect(toastStore.items).toHaveLength(1);
+      expect(toastStore.items[0]?.content).toEqual({
+        kind: 'raw',
+        text: zhCN.lightSleep.sleepAndLabs.btEnterPairingToastMultipoint,
+      });
+
+      // 切换英文无中文残留且指引引用真实按钮名称 Pair Mode
+      i18nStore.setLocale('en-US');
+      flushSync();
+      expect(pairingBtn?.getAttribute('title')).toBe(
+        enUS.lightSleep.sleepAndLabs.btEnterPairingTooltipMultipoint,
+      );
+      expect(
+        host.querySelector('[data-testid="bt-multipoint-active-notice"]')?.textContent,
+      ).toContain('Pair Mode');
+    } finally {
+      toastStore.clear();
+      if (instance) {
+        await unmount(instance);
+        instance = null;
+      }
+      unmountStudioStores();
+      tracing.dispose();
+    }
   });
 });

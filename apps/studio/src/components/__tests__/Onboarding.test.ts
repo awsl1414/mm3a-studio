@@ -43,7 +43,7 @@ describe('渐进式新手引导组件挂载黑盒交互验证', () => {
       firmwareUpdate: {
         ...baseSnap.firmwareUpdate,
         updateAvailable: false,
-        bundledReleaseTag: 'v2-r2',
+        bundledReleaseTag: 'v2-r3',
       },
     };
   });
@@ -151,7 +151,7 @@ describe('渐进式新手引导组件挂载黑盒交互验证', () => {
       firmwareUpdate: {
         ...deviceStore.snapshot.firmwareUpdate,
         updateAvailable: true,
-        bundledReleaseTag: 'v2-r2',
+        bundledReleaseTag: 'v2-r3',
       },
     };
     flushSync();

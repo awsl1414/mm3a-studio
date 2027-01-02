@@ -78,7 +78,7 @@ export const lightSleep = {
     multipointAriaLabel: 'Bluetooth multipoint toggle',
     multipointModalTitle: 'Enable Bluetooth Multipoint',
     multipointModalBody:
-      'Multipoint conflicts with Sony LDAC 990 kbps. Enabling it automatically disables LDAC and uses AAC / SBC for stable dual connections.',
+      'Enabling Multipoint disables Sony LDAC (falling back to AAC / SBC), briefly reconnects current Bluetooth audio, and opens a pairing window for a second device.',
     multipointModalGameModeWarningTitle: 'Low-Latency Mode is currently on',
     multipointModalGameModeWarningBody:
       'Running Low-Latency Mode and Multipoint together magnifies wireless stutter risk. v2-full firmware automatically adds a +40ms safety buffer floor (~100ms / 120ms), yet turning off Low-Latency for music or Multipoint on a single device is still recommended.',
@@ -107,13 +107,21 @@ export const lightSleep = {
         'Ideal for gaming and video lip-sync. If music stutters near USB 3.0 hubs or 2.4 GHz wireless receivers, turn it off to restore full anti-stutter buffering.',
       multipointActiveTitle: 'Multipoint dual-device standby is on',
       multipointActiveBody:
-        'A second Bluetooth device remains on standby. If you only listen from one device and notice occasional hiccups, disabling Multipoint maximizes Bluetooth stability.',
+        'To pair a second device, search for "MOONDROP MM3A" in its Bluetooth settings. If one device is already connected and the new device cannot see the speaker, click "Pair Mode" below to open discovery without disconnecting the first device. Turn Multipoint off if you only use one device and experience dropouts.',
       btStandbyInUsbTitle: 'Bluetooth is on standby during USB playback',
       btStandbyInUsbBody:
         'Because "Keep Bluetooth Ready on USB" is off, live Bluetooth controls and pairing actions are paused. Turn it on or switch back to Bluetooth input to manage them.',
     },
     btMaintenanceLabel: 'Pairing & Reset',
     btEnterPairingButton: 'Pair Mode',
+    btEnterPairingTooltipMultipoint:
+      'Multipoint is on: keeps the first connected device online while opening discovery for a second device. If both slots are full, current Bluetooth audio disconnects to pair a new device.',
+    btEnterPairingTooltipSingle:
+      'Disconnects the current Bluetooth audio link and opens pairing so a new device can connect.',
+    btEnterPairingToastMultipoint:
+      'Pairing window opened: keeps the first device online when a slot is free, or disconnects current audio if both slots are full.',
+    btEnterPairingToastSingle:
+      'Disconnected current Bluetooth audio and opened pairing. Search for "MOONDROP MM3A" on your new device.',
     btClearPdlButton: 'Clear List',
     btClearPdlModalTitle: 'Clear Bluetooth Pairing List',
     btClearPdlModalBody:

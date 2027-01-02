@@ -81,7 +81,7 @@ describe('同轨道自定义固件更新感知 UI 端到端行为回归', () => 
     vi.restoreAllMocks();
   });
 
-  it('未连接时 FirmwareView 仍清晰展示本机内置固件 v2-r2，不误报可升级角标且可展开更新要点', () => {
+  it('未连接时 FirmwareView 仍清晰展示本机内置固件 v2-r3，不误报可升级角标且可展开更新要点', () => {
     deviceStore.snapshot = {
       ...createDisconnectedSnapshot(),
       platform: { ...PLATFORM_CAPABILITY_MATRIX.macos },
@@ -91,7 +91,7 @@ describe('同轨道自定义固件更新感知 UI 端到端行为回归', () => 
     flushSync();
 
     const bundledBadge = host.querySelector('[data-testid="firmware-bundled-version-badge"]');
-    expect(bundledBadge?.textContent).toContain('本机内置固件：v2-r2');
+    expect(bundledBadge?.textContent).toContain('本机内置固件：v2-r3');
     expect(host.querySelector('[data-testid="firmware-current-update-badge"]')).toBeNull();
     expect(host.querySelector('[data-testid="firmware-current-uptodate-badge"]')).toBeNull();
     expect(host.querySelector('[data-testid="firmware-one-click-same-track-btn"]')).toBeNull();
@@ -123,15 +123,15 @@ describe('同轨道自定义固件更新感知 UI 端到端行为回归', () => 
     ).toContain('可升级');
     expect(
       host.querySelector('[data-testid="firmware-version-comparison"]')?.textContent,
-    ).toContain('当前音箱：v2-full（早期版本） → 最新内置：v2-full（v2-r2）');
+    ).toContain('当前音箱：v2-full（早期版本） → 最新内置：v2-full（v2-r3）');
     expect(
       host.querySelector('[data-testid="firmware-bundled-version-badge"]')?.textContent,
-    ).toContain('本机内置固件：v2-r2');
+    ).toContain('本机内置固件：v2-r3');
 
     const oneClickBtn = host.querySelector<HTMLButtonElement>(
       '[data-testid="firmware-one-click-same-track-btn"]',
     );
-    expect(oneClickBtn?.textContent).toContain('一键生成最新 v2-full（v2-r2）');
+    expect(oneClickBtn?.textContent).toContain('一键生成最新 v2-full（v2-r3）');
     otaStore.selectTarget('v2-lite');
     flushSync();
     oneClickBtn?.click();
@@ -139,12 +139,12 @@ describe('同轨道自定义固件更新感知 UI 端到端行为回归', () => 
     expect(otaStore.selectedTarget).toBe('v2-full');
     expect(prepareSpy).toHaveBeenCalledTimes(1);
 
-    // 切至 installedBuildRev = 1 -> 显示 r1
-    deviceStore.snapshot = makeConnectedSnapshot('V2Full', 1);
+    // 切至 installedBuildRev = 2 -> 显示 r2
+    deviceStore.snapshot = makeConnectedSnapshot('V2Full', 2);
     flushSync();
     expect(
       host.querySelector('[data-testid="firmware-version-comparison"]')?.textContent,
-    ).toContain('当前音箱：v2-full（r1） → 最新内置：v2-full（v2-r2）');
+    ).toContain('当前音箱：v2-full（r2） → 最新内置：v2-full（v2-r3）');
 
     void unmount(instance);
     instance = null;
@@ -161,7 +161,7 @@ describe('同轨道自定义固件更新感知 UI 端到端行为回归', () => 
     const updateAction = document.body.querySelector<HTMLButtonElement>(
       '[data-testid="connection-popover-firmware-update-action"]',
     );
-    expect(updateAction?.textContent).toContain('发现同轨道新版固件 (v2-r2)');
+    expect(updateAction?.textContent).toContain('发现同轨道新版固件 (v2-r3)');
     updateAction?.click();
     flushSync();
     expect(deviceStore.activeSection).toBe('firmware');
@@ -176,7 +176,7 @@ describe('同轨道自定义固件更新感知 UI 端到端行为回归', () => 
 
     const strip = host.querySelector('[data-testid="console-firmware-update-strip"]');
     expect(strip?.textContent).toContain(
-      '检测到音箱正在运行旧版 v2-full，本机已内置 v2-r2 稳定性更新',
+      '检测到音箱正在运行旧版 v2-full，本机已内置 v2-r3 稳定性更新',
     );
     host.querySelector<HTMLButtonElement>('[data-testid="console-firmware-update-cta"]')?.click();
     flushSync();
@@ -217,8 +217,8 @@ describe('同轨道自定义固件更新感知 UI 端到端行为回归', () => 
     expect(host.querySelector('[data-testid="mobile-dock-firmware-update-dot"]')).not.toBeNull();
   });
 
-  it('已升级至最新 v2-full（installedBuildRev=2）展示「已是最新」并隐藏全部更新红点与横幅', () => {
-    deviceStore.snapshot = makeConnectedSnapshot('V2Full', 2);
+  it('已升级至最新 v2-full（installedBuildRev=3）展示「已是最新」并隐藏全部更新红点与横幅', () => {
+    deviceStore.snapshot = makeConnectedSnapshot('V2Full', 3);
 
     instance = mount(FirmwareView, { target: host });
     flushSync();
@@ -227,7 +227,7 @@ describe('同轨道自定义固件更新感知 UI 端到端行为回归', () => 
     ).toContain('已是最新');
     expect(
       host.querySelector('[data-testid="firmware-version-uptodate-line"]')?.textContent,
-    ).toContain('当前音箱：v2-full（v2-r2）');
+    ).toContain('当前音箱：v2-full（v2-r3）');
     expect(host.querySelector('[data-testid="firmware-current-update-badge"]')).toBeNull();
     expect(host.querySelector('[data-testid="firmware-one-click-same-track-btn"]')).toBeNull();
 
@@ -289,7 +289,7 @@ describe('同轨道自定义固件更新感知 UI 端到端行为回归', () => 
     expect(host.querySelector('[data-testid="firmware-one-click-same-track-btn"]')).toBeNull();
     expect(
       host.querySelector('[data-testid="firmware-bundled-version-badge"]')?.textContent,
-    ).toContain('本机内置固件：v2-r2');
+    ).toContain('本机内置固件：v2-r3');
   });
 
   it('纯 BLE 非蓝牙背景态未核验构建号（installedBuildRev=null）诚实展示 UnverifiedInBackground 卡片与展开的更新要点，且绝不重复渲染或误报红点', () => {
@@ -329,7 +329,7 @@ describe('同轨道自定义固件更新感知 UI 端到端行为回归', () => 
     expect(highlightsList?.querySelectorAll('li').length).toBe(4);
     expect(
       host.querySelector('[data-testid="firmware-bundled-version-badge"]')?.textContent,
-    ).toContain('本机内置固件：v2-r2');
+    ).toContain('本机内置固件：v2-r3');
 
     // 支持直接一键生成最新 v2-full 覆盖升级
     host.querySelector<HTMLButtonElement>('[data-testid="firmware-unverified-build-btn"]')?.click();
@@ -360,7 +360,7 @@ describe('同轨道自定义固件更新感知 UI 端到端行为回归', () => 
       1,
     );
     expect(host.querySelector('[data-testid="firmware-update-diff-pill"]')?.textContent).toContain(
-      '早期版本 → v2-r2',
+      '早期版本 → v2-r3',
     );
 
     // 2. Step 2：蓝牙已连接但处于 USB 输入源（not_in_bluetooth_mode）-> 准确提示「未处于蓝牙模式」且隐藏无关蓝灯长按提示

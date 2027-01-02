@@ -26,7 +26,7 @@ import {
   rgbToHex,
   SLEEP_UI_LIMITS,
 } from '../lib/constants';
-import { deviceStore, themeStore } from '../lib/stores';
+import { deviceStore, themeStore, toastStore } from '../lib/stores';
 import type { InputSource, LedMode } from '../lib/types';
 import { createActiveGate, useViewActive, useViewI18n } from '../lib/view-active-context';
 import BluetoothAdvisoryBanners from './BluetoothAdvisoryBanners.svelte';
@@ -93,6 +93,23 @@ function handleMultipointToggle(nextEnabled: boolean): void {
   }
   if (lightState.multipointEnabled) return;
   showMultipointModal = true;
+}
+
+async function handleEnterPairing(): Promise<void> {
+  if (!lightState.canUseBtLiveActions) return;
+  const multipointOn = lightState.multipointEnabled;
+  const ok = await deviceStore.btEnterPairing();
+  if (!ok) return;
+  toastStore.push({
+    tone: 'success',
+    content: {
+      kind: 'raw',
+      text: multipointOn
+        ? m.lightSleep.sleepAndLabs.btEnterPairingToastMultipoint
+        : m.lightSleep.sleepAndLabs.btEnterPairingToastSingle,
+    },
+    dedupeKey: 'notice:bt_pair',
+  });
 }
 const isViewActive = useViewActive();
 const gate = createActiveGate(isViewActive);
@@ -797,8 +814,12 @@ async function handleOffTimerToggle(checked: boolean): Promise<void> {
             <button
               type="button"
               data-testid="device-bt-pairing-btn"
+              title={lightState.multipointEnabled
+                ? m.lightSleep.sleepAndLabs.btEnterPairingTooltipMultipoint
+                : m.lightSleep.sleepAndLabs.btEnterPairingTooltipSingle}
+              aria-describedby="device-bt-pairing-desc"
               disabled={!lightState.canUseBtLiveActions}
-              onclick={() => void deviceStore.btEnterPairing()}
+              onclick={() => void handleEnterPairing()}
               class={`studio-btn-secondary studio-focus-ring studio-disabled-surface inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--studio-card-border)] bg-studio-surface px-3 text-xs font-medium text-studio-ink hover:bg-studio-elevated sm:flex-1 ${
                 lightState.isMobileFormFactor ? 'min-h-[44px] py-2' : 'py-1.5'
               }`}
@@ -806,6 +827,11 @@ async function handleOffTimerToggle(checked: boolean): Promise<void> {
               <Bluetooth class="h-3.5 w-3.5 shrink-0 text-led-bt" />
               <span>{m.lightSleep.sleepAndLabs.btEnterPairingButton}</span>
             </button>
+            <span id="device-bt-pairing-desc" class="sr-only">
+              {lightState.multipointEnabled
+                ? m.lightSleep.sleepAndLabs.btEnterPairingTooltipMultipoint
+                : m.lightSleep.sleepAndLabs.btEnterPairingTooltipSingle}
+            </span>
 
             <button
               type="button"

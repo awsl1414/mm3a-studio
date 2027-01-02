@@ -71,7 +71,7 @@ export const lightSleep = {
     multipointAriaLabel: '蓝牙一拖二开关',
     multipointModalTitle: '启用蓝牙一拖二',
     multipointModalBody:
-      '一拖二与 Sony LDAC 990 kbps 互斥，开启后将自动关闭 LDAC 并回退至 AAC / SBC 以保证双连接稳定。',
+      '开启后将自动关闭 Sony LDAC 并回退至 AAC / SBC；当前蓝牙音频会短暂重连，同时自动开放第二台设备配对窗口。',
     multipointModalGameModeWarningTitle: '当前已开启游戏低延迟模式',
     multipointModalGameModeWarningBody:
       '同时开启「游戏低延迟」与「蓝牙一拖二」会显著增加无线卡顿风险。v2-full 固件会自动追加 +40ms 安全缓冲（约 100ms / 120ms），仍建议日常听歌关闭低延迟，或单设备使用时关闭一拖二。',
@@ -98,13 +98,20 @@ export const lightSleep = {
         '适合游戏与影音口型同步。若听歌时在 USB 3.0 集线器或 2.4 GHz 无线接收器附近出现卡顿，可关闭低延迟恢复完整抗卡顿缓冲。',
       multipointActiveTitle: '一拖二双设备待机已开启',
       multipointActiveBody:
-        '当前持续监听第二台设备连接。若平时只连接一台设备聆听且偶发断续，关闭蓝牙一拖二可提升无线稳定性。',
+        '如需连接新的第二台设备，请直接打开另一台设备的蓝牙搜索「MOONDROP MM3A」；若当前已连接一台设备且新设备未搜到，点击下方「进入配对」即可在不中断第一台设备的情况下开放搜索。若仅单机聆听且偶发断续，关闭一拖二可提升无线稳定性。',
       btStandbyInUsbTitle: '当前为 USB 有线模式，蓝牙已休眠待机',
       btStandbyInUsbBody:
         '因「USB 模式保持蓝牙连接」未开启，实时蓝牙控制与配对操作已暂停。如需在 USB 播放时配对或调节蓝牙选项，请先开启该选项或切换至蓝牙输入。',
     },
     btMaintenanceLabel: '配对与重置',
     btEnterPairingButton: '进入配对',
+    btEnterPairingTooltipMultipoint:
+      '一拖二已开启：保持第一台已连接设备在线并开放第二台设备配对；若双连接槽位已满，将断开当前蓝牙音频以配对新设备。',
+    btEnterPairingTooltipSingle: '断开当前蓝牙音频连接并开放配对窗口，供新设备搜索连接。',
+    btEnterPairingToastMultipoint:
+      '已开放配对窗口：有空位时保持第一台设备在线，双槽位已满时会断开当前音频。',
+    btEnterPairingToastSingle:
+      '已断开当前蓝牙音频并开放配对窗口，请在另一台设备搜索「MOONDROP MM3A」。',
     btClearPdlButton: '清空列表',
     btClearPdlModalTitle: '确认清空蓝牙配对列表',
     btClearPdlModalBody: '将立即断开当前蓝牙连接并清除音箱保存的全部已配对设备记录。',
