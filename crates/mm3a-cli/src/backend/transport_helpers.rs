@@ -54,12 +54,23 @@ pub async fn discover_first_native_hid() -> Option<Arc<dyn HidTransport>> {
     None
 }
 
+/// 单次 BLE 外设建连与 GATT 服务发现的硬超时上限（取消时由 `NativeBleTransport::connect` RAII 守卫清理）。
 #[cfg(feature = "native-ble")]
-pub async fn discover_first_native_ble() -> Option<Arc<dyn BleTransport>> {
-    let scan_total = DIRECT_BLE_SCAN_TIMEOUT.saturating_add(Duration::from_secs(8));
+const DIRECT_BLE_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
+#[cfg(feature = "native-ble")]
+async fn discover_first_native_ble_with_mode(
+    mode: mm3a_transport::BleScanMode,
+    scan_timeout: Duration,
+) -> Option<Arc<dyn BleTransport>> {
+    let effective_duration = match mode {
+        mm3a_transport::BleScanMode::PassiveCachedOnly => Duration::ZERO,
+        mm3a_transport::BleScanMode::Active => scan_timeout,
+    };
+    let scan_total = effective_duration.saturating_add(Duration::from_secs(8));
     let Ok(Ok(peripherals)) = tokio::time::timeout(
         scan_total,
-        mm3a_transport::native_ble::scan_mm3a_ble_peripherals(DIRECT_BLE_SCAN_TIMEOUT),
+        mm3a_transport::native_ble::scan_mm3a_ble_peripherals_with_mode(mode, effective_duration),
     )
     .await
     else {
@@ -73,7 +84,7 @@ pub async fn discover_first_native_ble() -> Option<Arc<dyn BleTransport>> {
             continue;
         }
         if let Ok(Ok(transport)) = tokio::time::timeout(
-            Duration::from_secs(5),
+            DIRECT_BLE_CONNECT_TIMEOUT,
             mm3a_transport::native_ble::NativeBleTransport::connect(
                 item.peripheral.clone(),
                 item.identity.advertised_name.clone(),
@@ -89,8 +100,33 @@ pub async fn discover_first_native_ble() -> Option<Arc<dyn BleTransport>> {
     selected
 }
 
+/// 零射频被动检索：优先直接复用 OS 蓝牙栈已连接/缓存的 MM3A BLE 外设（`retrieve_peripherals`），不触发主动扫描。
+#[cfg(feature = "native-ble")]
+pub async fn discover_first_cached_native_ble() -> Option<Arc<dyn BleTransport>> {
+    discover_first_native_ble_with_mode(
+        mm3a_transport::BleScanMode::PassiveCachedOnly,
+        Duration::ZERO,
+    )
+    .await
+}
+
 #[cfg(not(feature = "native-ble"))]
-pub async fn discover_first_native_ble() -> Option<Arc<dyn BleTransport>> {
+pub async fn discover_first_cached_native_ble() -> Option<Arc<dyn BleTransport>> {
+    None
+}
+
+/// 仅在 USB HID 与零射频缓存均未命中时回退至有限时长主动 BLE 扫描（内部仍先检索缓存并用 RAII 守卫停扫）。
+#[cfg(feature = "native-ble")]
+pub async fn discover_first_active_native_ble() -> Option<Arc<dyn BleTransport>> {
+    discover_first_native_ble_with_mode(
+        mm3a_transport::BleScanMode::Active,
+        DIRECT_BLE_SCAN_TIMEOUT,
+    )
+    .await
+}
+
+#[cfg(not(feature = "native-ble"))]
+pub async fn discover_first_active_native_ble() -> Option<Arc<dyn BleTransport>> {
     None
 }
 

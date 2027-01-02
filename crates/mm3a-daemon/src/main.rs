@@ -6,12 +6,13 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use clap::{Parser, ValueEnum};
 use mm3a_core::{Mm3aController, ReconnectCoordinator, ReconnectOutcome, ReconnectPolicy};
 use mm3a_daemon::discovery::{
-    compute_next_discovery_poll_interval, refresh_native_transports_with_settle,
+    DisconnectedBleBackoff, compute_next_discovery_poll_interval,
+    refresh_native_transports_with_settle,
 };
 use mm3a_daemon::{
     DAEMON_NAME, DAEMON_VERSION, DaemonConfig, DaemonRuntime, DaemonServer, EventTopic,
@@ -102,12 +103,30 @@ async fn main() -> ExitCode {
         let _ = shutdown_tx.send(true);
     });
 
-    if args.mock_track.is_none() {
-        spawn_native_hotplug_watcher(Arc::clone(&runtime), shutdown_rx.clone());
-    }
+    let watcher_handle = if args.mock_track.is_none() {
+        Some(spawn_native_hotplug_watcher(
+            Arc::clone(&runtime),
+            shutdown_rx.clone(),
+        ))
+    } else {
+        None
+    };
 
-    let server = DaemonServer::new(runtime);
-    match server.serve_until(shutdown_rx).await {
+    let server = DaemonServer::new(Arc::clone(&runtime));
+    let serve_result = server.serve_until(shutdown_rx).await;
+
+    if let Some(handle) = watcher_handle {
+        handle.abort();
+        let _ = tokio::time::timeout(Duration::from_millis(500), handle).await;
+    }
+    // 优雅退出前显式断开并释放底层 BLE GATT 连接，防止进程退出遗留悬空外设连接。
+    let _ = tokio::time::timeout(
+        Duration::from_millis(1_500),
+        runtime.controller().disconnect_ble(),
+    )
+    .await;
+
+    match serve_result {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
             eprintln!("守护进程运行失败：{err}");
@@ -202,17 +221,18 @@ fn resolve_hotplug_connection_event(
     false
 }
 
-/// 在真实硬件模式下周期性刷新 USB HID / BLE 连接态，接入 `UsbAttachSettleGate` 短唤醒与切源静默窗离线延后。
+/// 在真实硬件模式下周期性刷新 USB HID / BLE 连接态，接入 `UsbAttachSettleGate` 短唤醒、
+/// 全断开 BLE 指数退避（`9 s -> 18 s -> 36 s -> 60 s`）与切源静默窗离线延后。
 fn spawn_native_hotplug_watcher(
     runtime: Arc<DaemonRuntime>,
     mut shutdown_rx: watch::Receiver<bool>,
-) {
+) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         const POLL_INTERVAL: Duration = Duration::from_secs(3);
-        const BLE_SCAN_EVERY_TICKS: u64 = 3;
 
         let source = NativeDiscoverySource::default();
-        let mut tick_count: u64 = 0;
+        let (init_hid, init_ble) = runtime.controller().transport_status().await;
+        let mut ble_backoff = DisconnectedBleBackoff::new(Instant::now(), init_hid, init_ble);
         let mut deferred_disconnect_pending = false;
         // 启动前 build_controller 已完成首轮探测，首轮先等待一个默认周期。
         let mut next_sleep = POLL_INTERVAL;
@@ -239,9 +259,13 @@ fn spawn_native_hotplug_watcher(
                         next_sleep = POLL_INTERVAL;
                         continue;
                     }
-                    tick_count = tick_count.wrapping_add(1);
-                    let allow_ble_scan = tick_count.is_multiple_of(BLE_SCAN_EVERY_TICKS)
-                        || deferred_disconnect_pending;
+                    let now = Instant::now();
+                    let allow_ble_scan = ble_backoff.evaluate_tick(
+                        now,
+                        has_hid,
+                        has_ble,
+                        deferred_disconnect_pending,
+                    );
                     let (changed, next_settle_remaining) = refresh_native_transports_with_settle(
                         runtime.controller(),
                         &source,
@@ -251,6 +275,12 @@ fn spawn_native_hotplug_watcher(
                     .await;
                     let (hid_connected, ble_connected) =
                         runtime.controller().transport_status().await;
+                    ble_backoff.observe_after_refresh(
+                        Instant::now(),
+                        hid_connected,
+                        ble_connected,
+                        next_settle_remaining.is_some(),
+                    );
                     let connected = hid_connected || ble_connected;
                     let in_quiet_window = runtime.controller().is_in_input_switch_quiet_window();
                     if resolve_hotplug_connection_event(
@@ -282,7 +312,7 @@ fn spawn_native_hotplug_watcher(
                 }
             }
         }
-    });
+    })
 }
 
 async fn wait_for_shutdown_signal() {

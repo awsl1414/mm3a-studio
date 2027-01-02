@@ -210,3 +210,81 @@ async fn direct_backend_async_settle_backoff_and_disconnect_retry_never_panic() 
 
     backend.shutdown().await;
 }
+
+#[tokio::test]
+async fn cli_direct_discovery_skips_active_ble_scan_when_usb_or_cached_ble_present_and_disconnects_cleanly()
+ {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use mm3a_transport::{BleTransport, HidTransport};
+
+    use super::direct::resolve_native_transports_with_hooks;
+
+    // 1. USB HID 在位：必须跳过主动 BLE 扫描（active_calls == 0）。
+    let active_calls = Arc::new(AtomicUsize::new(0));
+    let active_1 = Arc::clone(&active_calls);
+    let hid_mock = Arc::new(InMemoryMockTransport::new(FirmwareTrack::V2Full));
+    let (hid, ble) = resolve_native_transports_with_hooks(
+        || async { Some(hid_mock as Arc<dyn HidTransport>) },
+        || async { None },
+        move || {
+            let c = Arc::clone(&active_1);
+            async move {
+                c.fetch_add(1, Ordering::AcqRel);
+                None
+            }
+        },
+    )
+    .await;
+    assert!(hid.is_some());
+    assert!(ble.is_none());
+    assert_eq!(active_calls.load(Ordering::Acquire), 0);
+
+    // 2. 无 USB HID 但 OS 缓存检索命中 BLE：同样跳过主动 BLE 扫描（active_calls == 0）。
+    let active_2 = Arc::clone(&active_calls);
+    let cached_ble_mock = Arc::new(InMemoryMockTransport::new(FirmwareTrack::V2Full));
+    let (hid, ble) = resolve_native_transports_with_hooks(
+        || async { None },
+        || async { Some(cached_ble_mock.clone() as Arc<dyn BleTransport>) },
+        move || {
+            let c = Arc::clone(&active_2);
+            async move {
+                c.fetch_add(1, Ordering::AcqRel);
+                None
+            }
+        },
+    )
+    .await;
+    assert!(hid.is_none());
+    assert!(ble.is_some());
+    assert_eq!(active_calls.load(Ordering::Acquire), 0);
+
+    // 3. 挂载后调用 DirectBackend::shutdown() 必须干净断开 BLE 连接（不遗留悬空 GATT）。
+    let mut backend = DirectBackend::with_controller(Mm3aController::with_timing(
+        None,
+        ble,
+        ControllerTiming::fast_for_tests(),
+    ));
+    assert!(BleTransport::is_connected(&*cached_ble_mock));
+    backend.shutdown().await;
+    assert!(!BleTransport::is_connected(&*cached_ble_mock));
+
+    // 4. USB HID 与 OS 缓存均未命中时，才回退到主动 BLE 扫描（active_calls == 1）。
+    let active_3 = Arc::clone(&active_calls);
+    let active_ble_mock = Arc::new(InMemoryMockTransport::new(FirmwareTrack::V2Full));
+    let (hid, ble) = resolve_native_transports_with_hooks(
+        || async { None },
+        || async { None },
+        move || {
+            let c = Arc::clone(&active_3);
+            async move {
+                c.fetch_add(1, Ordering::AcqRel);
+                Some(active_ble_mock as Arc<dyn BleTransport>)
+            }
+        },
+    )
+    .await;
+    assert!(hid.is_none());
+    assert!(ble.is_some());
+    assert_eq!(active_calls.load(Ordering::Acquire), 1);
+}

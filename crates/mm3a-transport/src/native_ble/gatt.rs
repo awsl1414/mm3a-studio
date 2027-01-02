@@ -67,8 +67,25 @@ pub fn has_cached_mm3a_gatt_table(service_uuids: &[&str], characteristic_count: 
     has_gaia || has_ota
 }
 
+/// 本地 OS 蓝牙连接态探测结果（零射频，仅读本机蓝牙栈内存状态）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PeripheralLiveness {
+    Connected,
+    Disconnected,
+    TransientError,
+}
+
 pub(super) async fn check_peripheral_is_connected(peripheral: &Peripheral) -> bool {
     await_ble_is_connected_with_timeout(peripheral.is_connected(), BLE_IS_CONNECTED_TIMEOUT).await
+}
+
+pub(super) async fn probe_peripheral_liveness(peripheral: &Peripheral) -> PeripheralLiveness {
+    match timeout(BLE_IS_CONNECTED_TIMEOUT, peripheral.is_connected()).await {
+        Ok(Ok(true)) => PeripheralLiveness::Connected,
+        Ok(Ok(false)) => PeripheralLiveness::Disconnected,
+        Ok(Err(err)) if is_ble_disconnect_error(&err) => PeripheralLiveness::Disconnected,
+        Ok(Err(_)) | Err(_) => PeripheralLiveness::TransientError,
+    }
 }
 
 pub(super) async fn disconnect_peripheral_best_effort(peripheral: &Peripheral, limit: Duration) {
@@ -169,15 +186,18 @@ pub(super) async fn ensure_ota_tx_subscribed_with<F, E>(
 where
     F: Future<Output = Result<(), E>>,
 {
+    if !connected.load(Ordering::Acquire) {
+        return Err(TransportError::Disconnected);
+    }
     if ota_tx_subscribed.load(Ordering::Acquire) {
         return Ok(());
     }
     let _guard = subscribe_lock.lock().await;
-    if ota_tx_subscribed.load(Ordering::Acquire) {
-        return Ok(());
-    }
     if !connected.load(Ordering::Acquire) {
         return Err(TransportError::Disconnected);
+    }
+    if ota_tx_subscribed.load(Ordering::Acquire) {
+        return Ok(());
     }
     if !has_ota_tx {
         return Err(TransportError::Io {
@@ -261,8 +281,22 @@ pub(super) fn is_ble_disconnect_error(err: &btleplug::Error) -> bool {
         || lower.contains("no longer available")
         || lower.contains("connection closed")
         || lower.contains("connection has timed out")
+        || lower.contains("connection was reset")
+        || lower.contains("connection aborted")
+        || lower.contains("connection abort")
         || lower.contains("peer removed pairing")
         || lower.contains("channel closed")
+        || lower.contains("powered off")
+        || lower.contains("not powered")
+        || lower.contains("radio is off")
+        || lower.contains("bluetooth is turned off")
+        || lower.contains("bluetooth is off")
+        || lower.contains("adapter not available")
+        || lower.contains("resetting")
+        || lower.contains("unreachable")
+        || lower.contains("peripheral is unknown")
+        || lower.contains("invalid handle")
+        || lower.contains("broken pipe")
 }
 
 pub(super) fn map_ota_subscribe_error(err: &btleplug::Error) -> TransportError {

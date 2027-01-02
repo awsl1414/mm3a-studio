@@ -5,6 +5,7 @@
 
 mod gatt;
 mod io;
+mod negative_cache;
 mod scan;
 #[cfg(test)]
 mod tests;
@@ -28,8 +29,8 @@ pub use self::gatt::{
 use self::gatt::{
     BLE_GATT_PROBE_DISCONNECT_TIMEOUT, check_peripheral_is_connected,
     connect_peripheral_with_timeout, disconnect_peripheral_best_effort,
-    ensure_gatt_services_discovered, ensure_ota_tx_subscribed_with, map_gaia_write_error,
-    map_ota_subscribe_error, map_ota_write_error, select_gaia_write_type,
+    ensure_gatt_services_discovered, ensure_ota_tx_subscribed_with, is_ble_disconnect_error,
+    map_gaia_write_error, map_ota_subscribe_error, map_ota_write_error, select_gaia_write_type,
     subscribe_connect_characteristics,
 };
 #[cfg(any(target_os = "macos", test))]
@@ -39,9 +40,14 @@ use self::io::{
     await_ble_write_with_timeout, duration_to_timeout_ms, read_from_queue, spawn_notification_pump,
 };
 pub use self::io::{BLE_WRITE_GAIA_TIMEOUT, BLE_WRITE_OTA_TIMEOUT};
+pub use self::negative_cache::{
+    DEFAULT_NEGATIVE_PROBE_MAX_ENTRIES, DEFAULT_NEGATIVE_PROBE_TTL, NegativeProbeCache,
+    clear_stage2_probe_negative_cache, is_stage2_probe_negatively_cached,
+};
 pub use self::scan::{
-    DiscoveredBlePeripheral, disconnect_discovered_peripheral, is_mm3a_ble_probe_candidate,
-    list_ble_adapters, scan_mm3a_ble_peripherals, should_keep_probe_connection,
+    BleScanMode, DiscoveredBlePeripheral, disconnect_discovered_peripheral,
+    discover_cached_mm3a_ble_peripherals, is_mm3a_ble_probe_candidate, list_ble_adapters,
+    scan_mm3a_ble_peripherals, scan_mm3a_ble_peripherals_with_mode, should_keep_probe_connection,
 };
 use crate::identity::BleDeviceIdentity;
 use crate::traits::{BleTransport, BoxFuture, GaiaTransport, TransportError};
@@ -59,11 +65,43 @@ pub struct NativeBleTransport {
     ota_rx_queue: AsyncMutex<mpsc::Receiver<Vec<u8>>>,
     /// `OTA TX (FF14)` CCCD 是否已订阅：连接期始终置 `false`（绝不写 CCCD），
     /// 仅在 OTA 入口（设备已确保处于蓝牙模式）按需懒订阅。
-    ota_tx_subscribed: AtomicBool,
+    ota_tx_subscribed: Arc<AtomicBool>,
     ota_subscribe_lock: AsyncMutex<()>,
+    /// 串行化 `GAIA RX (1101)` 与 `OTA RX (FF15)` 底层 ATT 写入，防止单 ATT 通道并发交叉写入。
+    write_lock: AsyncMutex<()>,
     connected: Arc<AtomicBool>,
     disconnect_requested: AtomicBool,
     pump_handle: Mutex<Option<JoinHandle<()>>>,
+}
+
+/// 建连握手中途被外层超时或取消 Drop 时的兜底断连守卫。
+struct ConnectCleanupGuard {
+    peripheral: Option<Peripheral>,
+}
+
+impl ConnectCleanupGuard {
+    const fn new(peripheral: Peripheral) -> Self {
+        Self {
+            peripheral: Some(peripheral),
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.peripheral = None;
+    }
+}
+
+impl Drop for ConnectCleanupGuard {
+    fn drop(&mut self) {
+        if let Some(peripheral) = self.peripheral.take()
+            && let Ok(handle) = tokio::runtime::Handle::try_current()
+        {
+            handle.spawn(async move {
+                disconnect_peripheral_best_effort(&peripheral, BLE_GATT_PROBE_DISCONNECT_TIMEOUT)
+                    .await;
+            });
+        }
+    }
 }
 
 impl NativeBleTransport {
@@ -73,6 +111,7 @@ impl NativeBleTransport {
         peripheral: Peripheral,
         advertised_name: Option<String>,
     ) -> Result<Self, TransportError> {
+        let mut connect_guard = ConnectCleanupGuard::new(peripheral.clone());
         let already_connected = check_peripheral_is_connected(&peripheral).await;
         if !already_connected {
             connect_peripheral_with_timeout(&peripheral).await?;
@@ -91,6 +130,7 @@ impl NativeBleTransport {
             reported_serial: None,
         };
         if let Err(rej) = identity.verify_ble_fail_closed() {
+            connect_guard.disarm();
             disconnect_peripheral_best_effort(&peripheral, BLE_GATT_PROBE_DISCONNECT_TIMEOUT).await;
             return Err(TransportError::IdentityRejected(rej));
         }
@@ -116,6 +156,7 @@ impl NativeBleTransport {
         let notif_stream = match timeout(BLE_CONNECT_OP_TIMEOUT, peripheral.notifications()).await {
             Ok(Ok(stream)) => stream,
             Ok(Err(err)) => {
+                connect_guard.disarm();
                 disconnect_peripheral_best_effort(&peripheral, BLE_GATT_PROBE_DISCONNECT_TIMEOUT)
                     .await;
                 return Err(TransportError::Io {
@@ -123,6 +164,7 @@ impl NativeBleTransport {
                 });
             }
             Err(_) => {
+                connect_guard.disarm();
                 disconnect_peripheral_best_effort(&peripheral, BLE_GATT_PROBE_DISCONNECT_TIMEOUT)
                     .await;
                 return Err(TransportError::Timeout {
@@ -134,22 +176,30 @@ impl NativeBleTransport {
         // 连接期仅订阅 GAIA TX (1102)，严禁触碰 OTA TX (FF14)：
         // macOS CoreBluetooth 实测在 USB/非蓝牙背景下对 FF14 调用 setNotifyValue(true)
         // 会静默挂死超过 10 s，触发 5 s 连接超时后会把健康的 GAIA 会话误踢断。
-        subscribe_connect_characteristics(
+        if let Err(err) = subscribe_connect_characteristics(
             gaia_tx.as_ref().map(|ch| peripheral.subscribe(ch)),
             BLE_CONNECT_OP_TIMEOUT,
             disconnect_peripheral_best_effort(&peripheral, BLE_GATT_PROBE_DISCONNECT_TIMEOUT),
         )
-        .await?;
+        .await
+        {
+            connect_guard.disarm();
+            return Err(err);
+        }
 
         let (gaia_tx_sender, gaia_rx_receiver) = mpsc::channel(BLE_NOTIFICATION_QUEUE_CAPACITY);
         let (ota_tx_sender, ota_rx_receiver) = mpsc::channel(BLE_NOTIFICATION_QUEUE_CAPACITY);
         let connected = Arc::new(AtomicBool::new(true));
+        let ota_tx_subscribed = Arc::new(AtomicBool::new(false));
         let handle = spawn_notification_pump(
+            peripheral.clone(),
             notif_stream,
             gaia_tx_sender,
             ota_tx_sender,
             Arc::clone(&connected),
+            Arc::clone(&ota_tx_subscribed),
         );
+        connect_guard.disarm();
 
         Ok(Self {
             peripheral,
@@ -160,8 +210,9 @@ impl NativeBleTransport {
             ota_tx,
             gaia_rx_queue: AsyncMutex::new(gaia_rx_receiver),
             ota_rx_queue: AsyncMutex::new(ota_rx_receiver),
-            ota_tx_subscribed: AtomicBool::new(false),
+            ota_tx_subscribed,
             ota_subscribe_lock: AsyncMutex::new(()),
+            write_lock: AsyncMutex::new(()),
             connected,
             disconnect_requested: AtomicBool::new(false),
             pump_handle: Mutex::new(Some(handle)),
@@ -205,12 +256,22 @@ impl NativeBleTransport {
         .await;
         if matches!(res, Err(TransportError::Disconnected)) {
             self.teardown_after_disconnect_or_timeout().await;
+            return Err(TransportError::Disconnected);
+        }
+        if matches!(
+            res,
+            Err(TransportError::Io { .. } | TransportError::Timeout { .. })
+        ) && !self.is_still_connected().await
+        {
+            self.teardown_after_disconnect_or_timeout().await;
+            return Err(TransportError::Disconnected);
         }
         res
     }
 
     fn mark_disconnected(&self) {
         self.connected.store(false, Ordering::Release);
+        self.ota_tx_subscribed.store(false, Ordering::Release);
         self.abort_pump_task();
     }
 
@@ -242,8 +303,7 @@ impl NativeBleTransport {
 
 impl Drop for NativeBleTransport {
     fn drop(&mut self) {
-        self.connected.store(false, Ordering::Release);
-        self.abort_pump_task();
+        self.mark_disconnected();
         // btleplug 的 CoreBluetoothInternal::drop 仅 stopScan 不会自动取消外设连接；
         // 若句柄未先显式 disconnect() 即被丢弃，则在当前 Tokio 运行时内尽力限时断开。
         if !self.disconnect_requested.swap(true, Ordering::AcqRel)
@@ -261,6 +321,7 @@ impl Drop for NativeBleTransport {
 impl GaiaTransport for NativeBleTransport {
     fn write_gaia<'a>(&'a self, pdu: &'a [u8]) -> BoxFuture<'a, Result<(), TransportError>> {
         Box::pin(async move {
+            let _write_guard = self.write_lock.lock().await;
             if !self.connected.load(Ordering::Acquire) {
                 return Err(TransportError::Disconnected);
             }
@@ -344,6 +405,10 @@ impl BleTransport for NativeBleTransport {
                 return Err(TransportError::Disconnected);
             }
             self.ensure_ota_tx_subscribed().await?;
+            let _write_guard = self.write_lock.lock().await;
+            if !self.connected.load(Ordering::Acquire) {
+                return Err(TransportError::Disconnected);
+            }
             let Some(ref ch) = self.ota_rx else {
                 return Err(TransportError::Io {
                     message: "当前 BLE 外设未暴露 OTA RX (FF15) 特征".to_owned(),
@@ -417,10 +482,15 @@ impl BleTransport for NativeBleTransport {
 
     fn disconnect(&self) -> BoxFuture<'_, Result<(), TransportError>> {
         Box::pin(async move {
+            let was_connected = self.connected.swap(false, Ordering::AcqRel);
+            let already_requested = self.disconnect_requested.swap(true, Ordering::AcqRel);
             self.mark_disconnected();
-            self.disconnect_requested.store(true, Ordering::Release);
+            if already_requested && !was_connected {
+                return Ok(());
+            }
             match timeout(BLE_DISCONNECT_TIMEOUT, self.peripheral.disconnect()).await {
                 Ok(Ok(())) => Ok(()),
+                Ok(Err(err)) if is_ble_disconnect_error(&err) => Ok(()),
                 Ok(Err(err)) => Err(TransportError::Io {
                     message: format!("断开 BLE 连接失败：{err}"),
                 }),

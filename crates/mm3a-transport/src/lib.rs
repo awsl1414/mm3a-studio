@@ -18,9 +18,12 @@ pub use identity::{
 pub use mock::InMemoryMockTransport;
 #[cfg(feature = "native-ble")]
 pub use native_ble::{
-    BLE_MIN_ATT_MTU, DiscoveredBlePeripheral, NativeBleTransport, disconnect_discovered_peripheral,
-    effective_ble_mtu, filter_mm3a_ble_services, has_cached_mm3a_gatt_table,
-    is_mm3a_ble_probe_candidate, list_ble_adapters, scan_mm3a_ble_peripherals,
+    BLE_MIN_ATT_MTU, BleScanMode, DEFAULT_NEGATIVE_PROBE_MAX_ENTRIES, DEFAULT_NEGATIVE_PROBE_TTL,
+    DiscoveredBlePeripheral, NativeBleTransport, NegativeProbeCache,
+    clear_stage2_probe_negative_cache, disconnect_discovered_peripheral,
+    discover_cached_mm3a_ble_peripherals, effective_ble_mtu, filter_mm3a_ble_services,
+    has_cached_mm3a_gatt_table, is_mm3a_ble_probe_candidate, is_stage2_probe_negatively_cached,
+    list_ble_adapters, scan_mm3a_ble_peripherals, scan_mm3a_ble_peripherals_with_mode,
     should_keep_probe_connection,
 };
 #[cfg(feature = "native-hid")]

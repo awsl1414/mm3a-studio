@@ -3,6 +3,8 @@
 //! 主动通过原生 USB HID / BLE GATT 发现器并经 ADR-007 两级 Fail-Closed 身份门控挂载真实设备；
 //! 未发现合法设备时严格返回 `DEVICE_NOT_FOUND`（退出码 `3`），绝不静默回落 Mock。
 
+use std::future::Future;
+use std::sync::Arc;
 use std::time::Duration;
 
 use mm3a_core::{
@@ -14,18 +16,41 @@ use mm3a_protocol::{
     PersistenceMode, StereoVuTelemetry, SwitchFeature, VolumeCommand, gaia, hid,
     switch_persistence_policy_for_track,
 };
+use mm3a_transport::{BleTransport, HidTransport};
 use serde_json::{Value, json};
 
 use super::transport_helpers::{
     bytes_to_hex, clear_bt_pair_unconfirmed_error, conservative_stock_snapshot,
-    discover_first_native_ble, discover_first_native_hid, firmware_label, format_debug_ring_log,
-    native_discovery_disabled,
+    discover_first_active_native_ble, discover_first_cached_native_ble, discover_first_native_hid,
+    firmware_label, format_debug_ring_log, native_discovery_disabled,
 };
 use super::{BoxFuture, DeviceBackend, DeviceMutationResult, DeviceProbeResult, PreGainPurposeArg};
 use crate::error::CliError;
 
 /// 收尾优雅断开 BLE GATT 连接的超时上限。
-const BLE_SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(500);
+const BLE_SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(1_500);
+
+/// 优先并发尝试 USB HID 与零射频缓存 BLE 检索；仅当两者均未命中时才回退至主动 BLE 扫描。
+pub(super) async fn resolve_native_transports_with_hooks<H, HF, C, CF, A, AF>(
+    discover_hid: H,
+    discover_cached_ble: C,
+    discover_active_ble: A,
+) -> (Option<Arc<dyn HidTransport>>, Option<Arc<dyn BleTransport>>)
+where
+    H: FnOnce() -> HF,
+    HF: Future<Output = Option<Arc<dyn HidTransport>>>,
+    C: FnOnce() -> CF,
+    CF: Future<Output = Option<Arc<dyn BleTransport>>>,
+    A: FnOnce() -> AF,
+    AF: Future<Output = Option<Arc<dyn BleTransport>>>,
+{
+    let (hid, cached_ble) = tokio::join!(discover_hid(), discover_cached_ble());
+    if hid.is_some() || cached_ble.is_some() {
+        return (hid, cached_ble);
+    }
+    let active_ble = discover_active_ble().await;
+    (None, active_ble)
+}
 
 /// 直接调用 `mm3a-core::Mm3aController` 的异步本地后端。
 pub struct DirectBackend {
@@ -40,6 +65,9 @@ impl DirectBackend {
     }
 
     /// 主动发现并连接真实 MM3A USB HID / BLE 设备；无合法设备时 Fail-Closed 返回 `DEVICE_NOT_FOUND`。
+    ///
+    /// 始终先并发执行 USB HID 枚举与零射频 OS 缓存 BLE 检索（`retrieve_peripherals`）；
+    /// 任一命中即直接跳过主动 1M PHY BLE 扫描，仅当两者均未命中时才回退至限时主动扫描。
     pub async fn connect_native() -> Result<Self, CliError> {
         // 离线契约测试与无硬件仿真场景显式跳过原生 USB/BLE 扫描，避免真机在位时误连。
         if native_discovery_disabled() {
@@ -48,7 +76,12 @@ impl DirectBackend {
                 None,
             ));
         }
-        let (hid, ble) = tokio::join!(discover_first_native_hid(), discover_first_native_ble());
+        let (hid, ble) = resolve_native_transports_with_hooks(
+            discover_first_native_hid,
+            discover_first_cached_native_ble,
+            discover_first_active_native_ble,
+        )
+        .await;
         if hid.is_none() && ble.is_none() {
             return Err(CliError::device_not_found(
                 "未发现通过 Fail-Closed 身份校验的 MM3A USB HID / BLE 设备",

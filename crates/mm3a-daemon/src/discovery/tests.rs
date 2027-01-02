@@ -355,3 +355,243 @@ fn compute_next_discovery_poll_interval_shortens_during_settle() {
         default
     );
 }
+
+#[test]
+fn ble_discovery_action_blocks_active_scan_when_usb_hid_is_connected_on_routine_ticks() {
+    // 1. BLE 已连接：无论 USB 与参数如何，一律 Skip。
+    for cur_hid in [false, true] {
+        for allow_ble_scan in [false, true] {
+            for bypass_usb_settle in [false, true] {
+                assert_eq!(
+                    decide_ble_discovery_action(BleDiscoveryInput {
+                        cur_hid,
+                        cur_ble: true,
+                        allow_ble_scan,
+                        bypass_usb_settle,
+                    }),
+                    BleDiscoveryAction::Skip
+                );
+            }
+        }
+    }
+
+    // 2. allow_ble_scan == false：一律 Skip。
+    for cur_hid in [false, true] {
+        for bypass_usb_settle in [false, true] {
+            assert_eq!(
+                decide_ble_discovery_action(BleDiscoveryInput {
+                    cur_hid,
+                    cur_ble: false,
+                    allow_ble_scan: false,
+                    bypass_usb_settle,
+                }),
+                BleDiscoveryAction::Skip
+            );
+        }
+    }
+
+    // 3. [BUG-H1 核心红线] USB HID 已连接且处于常规后台轮询（!bypass_usb_settle）：
+    //    仅允许零射频 PassiveCachedOnly，严禁 ActiveScan。
+    assert_eq!(
+        decide_ble_discovery_action(BleDiscoveryInput {
+            cur_hid: true,
+            cur_ble: false,
+            allow_ble_scan: true,
+            bypass_usb_settle: false,
+        }),
+        BleDiscoveryAction::PassiveCachedOnly
+    );
+
+    // 4. 仅全断开（!cur_hid && !cur_ble && allow_ble_scan）或显式手动刷新/交接（bypass_usb_settle && allow_ble_scan）允许 ActiveScan。
+    assert_eq!(
+        decide_ble_discovery_action(BleDiscoveryInput {
+            cur_hid: false,
+            cur_ble: false,
+            allow_ble_scan: true,
+            bypass_usb_settle: false,
+        }),
+        BleDiscoveryAction::ActiveScan
+    );
+    assert_eq!(
+        decide_ble_discovery_action(BleDiscoveryInput {
+            cur_hid: false,
+            cur_ble: false,
+            allow_ble_scan: true,
+            bypass_usb_settle: true,
+        }),
+        BleDiscoveryAction::ActiveScan
+    );
+    assert_eq!(
+        decide_ble_discovery_action(BleDiscoveryInput {
+            cur_hid: true,
+            cur_ble: false,
+            allow_ble_scan: true,
+            bypass_usb_settle: true,
+        }),
+        BleDiscoveryAction::ActiveScan
+    );
+}
+
+#[tokio::test]
+async fn refresh_native_transports_never_triggers_active_ble_scan_while_usb_connected_in_background()
+ {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use mm3a_core::ControllerTiming;
+
+    let hid_mock = Arc::new(InMemoryMockTransport::new(FirmwareTrack::V2Full));
+    let ctrl = Arc::new(Mm3aController::with_timing(
+        Some(hid_mock),
+        None,
+        ControllerTiming::fast_for_tests(),
+    ));
+    let _ = ctrl.probe_capabilities().await.unwrap();
+
+    // 场景 A：cur_hid == true && !cur_ble && allow_ble_scan == true && bypass_usb_settle == false（常规后台轮询）
+    // 必须仅执行 PassiveCachedOnly，主动扫描计数严格为 0！
+    let active_scans = Arc::new(AtomicUsize::new(0));
+    let passive_checks = Arc::new(AtomicUsize::new(0));
+    let a1 = Arc::clone(&active_scans);
+    let p1 = Arc::clone(&passive_checks);
+    let (changed, settle_rem) = refresh_native_transports_with_hooks(
+        &ctrl,
+        true,
+        false,
+        || async { Some(true) },
+        || async { None },
+        |_, _, _| UsbAttachSettleDecision::Ready,
+        || {},
+        || async { None },
+        move |action| {
+            let a = Arc::clone(&a1);
+            let p = Arc::clone(&p1);
+            async move {
+                match action {
+                    BleDiscoveryAction::ActiveScan => {
+                        a.fetch_add(1, Ordering::AcqRel);
+                    }
+                    BleDiscoveryAction::PassiveCachedOnly => {
+                        p.fetch_add(1, Ordering::AcqRel);
+                    }
+                    BleDiscoveryAction::Skip => {}
+                }
+            }
+        },
+        || async {
+            panic!("USB 已在线时不得走全断开 ReconnectCoordinator 分支");
+        },
+    )
+    .await;
+    assert!(!changed);
+    assert_eq!(settle_rem, None);
+    assert_eq!(
+        active_scans.load(Ordering::Acquire),
+        0,
+        "USB HID 在线常规后台轮询严禁触发主动 BLE 扫描"
+    );
+    assert_eq!(passive_checks.load(Ordering::Acquire), 1);
+
+    // 场景 B：同一 USB 在线状态，用户显式手动刷新（bypass_usb_settle == true && allow_ble_scan == true）允许主动扫描。
+    let a2 = Arc::clone(&active_scans);
+    let p2 = Arc::clone(&passive_checks);
+    let _ = refresh_native_transports_with_hooks(
+        &ctrl,
+        true,
+        true,
+        || async { Some(true) },
+        || async { None },
+        |_, _, _| UsbAttachSettleDecision::Ready,
+        || {},
+        || async { None },
+        move |action| {
+            let a = Arc::clone(&a2);
+            let p = Arc::clone(&p2);
+            async move {
+                match action {
+                    BleDiscoveryAction::ActiveScan => {
+                        a.fetch_add(1, Ordering::AcqRel);
+                    }
+                    BleDiscoveryAction::PassiveCachedOnly => {
+                        p.fetch_add(1, Ordering::AcqRel);
+                    }
+                    BleDiscoveryAction::Skip => {}
+                }
+            }
+        },
+        || async {
+            panic!("USB 已在线时不得走全断开 ReconnectCoordinator 分支");
+        },
+    )
+    .await;
+    assert_eq!(active_scans.load(Ordering::Acquire), 1);
+    assert_eq!(passive_checks.load(Ordering::Acquire), 1);
+}
+
+#[test]
+fn disconnected_ble_backoff_progresses_9s_18s_36s_60s_and_resets_on_state_transitions() {
+    let t0 = Instant::now();
+    let mut backoff = DisconnectedBleBackoff::new(t0, false, false);
+    assert_eq!(
+        backoff.current_disconnected_interval(),
+        Duration::from_secs(9)
+    );
+
+    // 模拟每 3 s 一次热插拔轮询，验证全断开态严格在 +9s, +27s (+18s), +63s (+36s), +123s (+60s), +183s (+60s) 触发。
+    let mut fired_at_secs = Vec::new();
+    for sec in (3..=190).step_by(3) {
+        let now = t0 + Duration::from_secs(sec);
+        if backoff.evaluate_tick(now, false, false, false) {
+            fired_at_secs.push(sec);
+        }
+    }
+    assert_eq!(fired_at_secs, vec![9, 27, 63, 123, 183]);
+    assert_eq!(
+        backoff.current_disconnected_interval(),
+        Duration::from_secs(60)
+    );
+
+    // 1. 设备连接后（USB HID 上线）：立即重置全断开退避为 9 s。
+    let t_conn = t0 + Duration::from_secs(190);
+    backoff.observe_after_refresh(t_conn, true, false, false);
+    assert_eq!(
+        backoff.current_disconnected_interval(),
+        Duration::from_secs(9)
+    );
+
+    // 2. USB 在线但无 BLE 时：固定每 9 s 允许零射频被动检查，不放大退避间隔。
+    assert!(!backoff.evaluate_tick(t_conn + Duration::from_secs(6), true, false, false));
+    assert!(backoff.evaluate_tick(t_conn + Duration::from_secs(9), true, false, false));
+    assert_eq!(
+        backoff.current_disconnected_interval(),
+        Duration::from_secs(9)
+    );
+
+    // 3. 设备拔线断开后：立即重置退避为 9 s，且下次全断开扫描在 9 s 后触发。
+    let t_disc = t_conn + Duration::from_secs(12);
+    backoff.observe_after_refresh(t_disc, false, false, false);
+    assert_eq!(
+        backoff.current_disconnected_interval(),
+        Duration::from_secs(9)
+    );
+    assert!(!backoff.evaluate_tick(t_disc + Duration::from_secs(6), false, false, false));
+    assert!(backoff.evaluate_tick(t_disc + Duration::from_secs(9), false, false, false));
+    assert_eq!(
+        backoff.current_disconnected_interval(),
+        Duration::from_secs(18)
+    );
+
+    // 4. 检测到 USB 插入避让状态变化（usb_settling: false -> true）：立即重置退避为 9 s。
+    let t_usb_plug = t_disc + Duration::from_secs(12);
+    backoff.observe_after_refresh(t_usb_plug, false, false, true);
+    assert_eq!(
+        backoff.current_disconnected_interval(),
+        Duration::from_secs(9)
+    );
+
+    // 5. 切源静默窗内 deferred_disconnect_pending == true：立即放行扫描并保持 9 s 基线。
+    assert!(backoff.evaluate_tick(t_usb_plug + Duration::from_secs(1), false, false, true));
+    assert_eq!(
+        backoff.current_disconnected_interval(),
+        Duration::from_secs(9)
+    );
+}

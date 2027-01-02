@@ -4,13 +4,20 @@
 //! 严格执行 ADR-007 两级 Fail-Closed 身份校验：无设备、权限受限或适配器不可用时安全降级为空列表，
 //! 绝不伪造假连接或静默回退 Mock。
 
+use std::future::Future;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+mod ble_policy;
 mod settle;
 #[cfg(test)]
 mod tests;
 
+pub use ble_policy::{
+    BleDiscoveryAction, BleDiscoveryInput, DISCONNECTED_BLE_BACKOFF_INITIAL,
+    DISCONNECTED_BLE_BACKOFF_MAX, DisconnectedBleBackoff, USB_CONNECTED_PASSIVE_BLE_INTERVAL,
+    decide_ble_discovery_action,
+};
 pub use settle::{
     DEFAULT_USB_ATTACH_SETTLE_MS, UsbAttachSettleDecision, UsbAttachSettleGate,
     compute_next_discovery_poll_interval, pending_usb_attach_settle_wait,
@@ -21,14 +28,16 @@ use mm3a_core::{
     CoreError, DeviceDiscoverySource, DiscoveredDeviceInfo, DiscoveredTransports,
     DiscoveryTransportKind, Mm3aController, ReconnectCoordinator, ReconnectPolicy,
 };
+#[cfg(feature = "native-ble")]
+use mm3a_transport::BleScanMode;
 use mm3a_transport::{BleTransport, BoxFuture, HidTransport};
 
 /// 原生 BLE GATT 扫描默认持续时长（平衡发现率与启动延迟）。
 pub const DEFAULT_NATIVE_BLE_SCAN_TIMEOUT: Duration = Duration::from_millis(1_500);
 
-/// 单次 BLE 外设连接与 GATT 服务发现的硬超时保护。
+/// 单次 BLE 外设连接与 GATT 服务发现的硬超时保护（留足建连+服务发现+通知订阅余量，取消时由 RAII 守卫清理）。
 #[cfg(feature = "native-ble")]
-const NATIVE_BLE_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+const NATIVE_BLE_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// BLE 扫描总超时附加余量（含两阶段 GATT 探针，防止系统蓝牙栈阻塞导致守护进程挂起）。
 #[cfg(feature = "native-ble")]
@@ -50,6 +59,8 @@ struct OpenedNativeBle {
 #[derive(Debug, Clone, Copy)]
 pub struct NativeDiscoverySource {
     ble_scan_timeout: Duration,
+    /// 已发现 USB HID 时是否仍允许发起主动 BLE 扫描（默认 `false`：仅做零射频被动检索）。
+    active_ble_even_with_hid: bool,
 }
 
 impl Default for NativeDiscoverySource {
@@ -62,24 +73,39 @@ impl NativeDiscoverySource {
     pub const fn new() -> Self {
         Self {
             ble_scan_timeout: DEFAULT_NATIVE_BLE_SCAN_TIMEOUT,
+            active_ble_even_with_hid: false,
         }
     }
 
     pub const fn with_ble_scan_timeout(ble_scan_timeout: Duration) -> Self {
-        Self { ble_scan_timeout }
+        Self {
+            ble_scan_timeout,
+            active_ble_even_with_hid: false,
+        }
     }
 
     pub const fn ble_scan_timeout(&self) -> Duration {
         self.ble_scan_timeout
+    }
+
+    pub(crate) const fn with_active_ble_even_with_hid(mut self, enabled: bool) -> Self {
+        self.active_ble_even_with_hid = enabled;
+        self
     }
 }
 
 impl DeviceDiscoverySource for NativeDiscoverySource {
     fn scan_devices(&self) -> BoxFuture<'_, Result<Vec<DiscoveredTransports>, CoreError>> {
         let ble_timeout = self.ble_scan_timeout;
+        let active_ble_even_with_hid = self.active_ble_even_with_hid;
         Box::pin(async move {
             let hid_list = discover_and_open_native_hid().await;
-            let ble_list = discover_and_open_native_ble(ble_timeout).await;
+            let ble_action = if hid_list.is_empty() || active_ble_even_with_hid {
+                BleDiscoveryAction::ActiveScan
+            } else {
+                BleDiscoveryAction::PassiveCachedOnly
+            };
+            let ble_list = discover_and_open_native_ble_for_action(ble_action, ble_timeout).await;
             Ok(combine_discovered_transports(hid_list, ble_list))
         })
     }
@@ -184,11 +210,23 @@ async fn discover_and_open_native_hid() -> Vec<OpenedNativeHid> {
 }
 
 #[cfg(feature = "native-ble")]
-async fn discover_and_open_native_ble(scan_timeout: Duration) -> Vec<OpenedNativeBle> {
-    let total_timeout = scan_timeout.saturating_add(NATIVE_BLE_SCAN_OVERHEAD);
+async fn discover_and_open_native_ble_for_action(
+    action: BleDiscoveryAction,
+    scan_timeout: Duration,
+) -> Vec<OpenedNativeBle> {
+    let mode = match action {
+        BleDiscoveryAction::Skip => return Vec::new(),
+        BleDiscoveryAction::PassiveCachedOnly => BleScanMode::PassiveCachedOnly,
+        BleDiscoveryAction::ActiveScan => BleScanMode::Active,
+    };
+    let effective_duration = match mode {
+        BleScanMode::PassiveCachedOnly => Duration::ZERO,
+        BleScanMode::Active => scan_timeout,
+    };
+    let total_timeout = effective_duration.saturating_add(NATIVE_BLE_SCAN_OVERHEAD);
     let Ok(Ok(peripherals)) = tokio::time::timeout(
         total_timeout,
-        mm3a_transport::native_ble::scan_mm3a_ble_peripherals(scan_timeout),
+        mm3a_transport::native_ble::scan_mm3a_ble_peripherals_with_mode(mode, effective_duration),
     )
     .await
     else {
@@ -229,7 +267,10 @@ async fn discover_and_open_native_ble(scan_timeout: Duration) -> Vec<OpenedNativ
 }
 
 #[cfg(not(feature = "native-ble"))]
-async fn discover_and_open_native_ble(_scan_timeout: Duration) -> Vec<OpenedNativeBle> {
+async fn discover_and_open_native_ble_for_action(
+    _action: BleDiscoveryAction,
+    _scan_timeout: Duration,
+) -> Vec<OpenedNativeBle> {
     Vec::new()
 }
 
@@ -279,8 +320,15 @@ async fn is_any_mm3a_hid_present() -> Option<bool> {
     None
 }
 
-async fn attach_first_native_ble(controller: &Arc<Mm3aController>, scan_timeout: Duration) {
-    let mut ble_list = discover_and_open_native_ble(scan_timeout).await;
+async fn attach_first_native_ble_for_action(
+    controller: &Arc<Mm3aController>,
+    action: BleDiscoveryAction,
+    scan_timeout: Duration,
+) {
+    if action == BleDiscoveryAction::Skip {
+        return;
+    }
+    let mut ble_list = discover_and_open_native_ble_for_action(action, scan_timeout).await;
     if !ble_list.is_empty() {
         let first = ble_list.remove(0);
         controller.attach_ble(first.transport).await;
@@ -343,92 +391,165 @@ pub async fn refresh_native_transports(
 
 /// 与 [`refresh_native_transports`] 相同，但支持显式 `bypass_usb_settle`（供用户手动重连/刷新立即跳过等待），
 /// 并返回 `(changed, next_usb_settle_remaining)` 以便调用方缩短下次唤醒间隔。
+///
+/// BLE 扫描卫生策略（BUG-H1）：
+/// - 当 USB HID 已连接且处于常规后台轮询（`cur_hid && !cur_ble && !bypass_usb_settle`）时，
+///   仅尝试零射频 OS 缓存检索（`retrieve_peripherals`），绝不触发主动 `start_scan`；
+/// - 仅在全断开态（`!cur_hid && !cur_ble && allow_ble_scan`）或显式用户刷新/主动交接
+///   （`bypass_usb_settle && allow_ble_scan`）时允许主动扫描。
 pub async fn refresh_native_transports_with_settle(
     controller: &Arc<Mm3aController>,
     source: &NativeDiscoverySource,
     allow_ble_scan: bool,
     bypass_usb_settle: bool,
 ) -> (bool, Option<Duration>) {
+    let scan_timeout = source.ble_scan_timeout();
+    let reconnect_source = source.with_active_ble_even_with_hid(bypass_usb_settle);
+    refresh_native_transports_with_hooks(
+        controller,
+        allow_ble_scan,
+        bypass_usb_settle,
+        is_any_mm3a_hid_present,
+        first_mm3a_hid_candidate_key,
+        |candidate, cur_hid, bypass| {
+            evaluate_global_usb_settle(Instant::now(), candidate, cur_hid, bypass)
+        },
+        reset_global_usb_settle,
+        || async {
+            discover_and_open_native_hid()
+                .await
+                .into_iter()
+                .next()
+                .map(|h| h.transport)
+        },
+        |action| attach_first_native_ble_for_action(controller, action, scan_timeout),
+        || async {
+            let coordinator = ReconnectCoordinator::new(
+                Arc::clone(controller),
+                Arc::new(reconnect_source),
+                ReconnectPolicy {
+                    wake_settle_ms: 0,
+                    max_attempts: 1,
+                    ..ReconnectPolicy::default()
+                },
+            );
+            let _ = coordinator.scan_and_attach_once().await;
+        },
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn refresh_native_transports_with_hooks<
+    Hp,
+    HpF,
+    Hc,
+    HcF,
+    Ev,
+    Rs,
+    Dh,
+    DhF,
+    Ab,
+    AbF,
+    Rc,
+    RcF,
+>(
+    controller: &Arc<Mm3aController>,
+    allow_ble_scan: bool,
+    bypass_usb_settle: bool,
+    check_hid_present: Hp,
+    find_hid_candidate: Hc,
+    mut eval_usb_settle: Ev,
+    mut reset_usb_settle: Rs,
+    discover_first_hid: Dh,
+    mut attach_ble_with_action: Ab,
+    reconnect_once: Rc,
+) -> (bool, Option<Duration>)
+where
+    Hp: FnOnce() -> HpF,
+    HpF: Future<Output = Option<bool>>,
+    Hc: FnOnce() -> HcF,
+    HcF: Future<Output = Option<String>>,
+    Ev: FnMut(Option<&str>, bool, bool) -> UsbAttachSettleDecision,
+    Rs: FnMut(),
+    Dh: FnOnce() -> DhF,
+    DhF: Future<Output = Option<Arc<dyn HidTransport>>>,
+    Ab: FnMut(BleDiscoveryAction) -> AbF,
+    AbF: Future<Output = ()>,
+    Rc: FnOnce() -> RcF,
+    RcF: Future<Output = ()>,
+{
     let (had_hid, had_ble) = controller.transport_status().await;
     let prev_track = controller.track();
 
     // 1. 清理已断开的 BLE 句柄，并用非侵入式枚举检测已挂载 USB HID 是否被物理拔出。
     let _ = controller.prune_disconnected_ble().await;
-    if had_hid && is_any_mm3a_hid_present().await == Some(false) {
+    if had_hid && check_hid_present().await == Some(false) {
         controller.detach_hid().await;
-        reset_global_usb_settle();
+        reset_usb_settle();
     }
 
     let (cur_hid, cur_ble) = controller.transport_status().await;
+    let ble_action = decide_ble_discovery_action(BleDiscoveryInput {
+        cur_hid,
+        cur_ble,
+        allow_ble_scan,
+        bypass_usb_settle,
+    });
     let mut attempted_probe = false;
     let hid_candidate = if cur_hid {
         None
     } else {
-        first_mm3a_hid_candidate_key().await
+        find_hid_candidate().await
     };
-    let settle_decision = evaluate_global_usb_settle(
-        Instant::now(),
-        hid_candidate.as_deref(),
-        cur_hid,
-        bypass_usb_settle,
-    );
+    let settle_decision = eval_usb_settle(hid_candidate.as_deref(), cur_hid, bypass_usb_settle);
     let mut next_settle_remaining = None;
 
-    // 2. 全断开态：按避让闸门决定立即挂载 USB HID 或仅延迟 USB 探测（BLE 可照常扫描）。
+    // 2. 全断开态：按避让闸门决定立即挂载 USB HID 或仅延迟 USB 探测（BLE 按策略执行）。
     if !cur_hid && !cur_ble {
         match settle_decision {
             UsbAttachSettleDecision::Settling { remaining } => {
                 next_settle_remaining = Some(remaining);
-                if allow_ble_scan {
-                    attach_first_native_ble(controller, source.ble_scan_timeout()).await;
+                if ble_action != BleDiscoveryAction::Skip {
+                    attach_ble_with_action(ble_action).await;
                 }
             }
             UsbAttachSettleDecision::Ready => {
-                if allow_ble_scan {
-                    let coordinator = ReconnectCoordinator::new(
-                        Arc::clone(controller),
-                        Arc::new(*source),
-                        ReconnectPolicy {
-                            wake_settle_ms: 0,
-                            max_attempts: 1,
-                            ..ReconnectPolicy::default()
-                        },
-                    );
-                    let _ = coordinator.scan_and_attach_once().await;
+                if ble_action != BleDiscoveryAction::Skip {
+                    reconnect_once().await;
                     attempted_probe = true;
-                } else if let Some(first) = discover_and_open_native_hid().await.into_iter().next()
-                {
-                    controller.attach_hid(first.transport).await;
+                } else if let Some(hid) = discover_first_hid().await {
+                    controller.attach_hid(hid).await;
                     let _ = controller.reactivate();
                 }
                 if controller.transport_status().await.0 {
-                    reset_global_usb_settle();
+                    reset_usb_settle();
                 }
             }
             UsbAttachSettleDecision::Absent => {
-                if allow_ble_scan {
-                    attach_first_native_ble(controller, source.ble_scan_timeout()).await;
+                if ble_action != BleDiscoveryAction::Skip {
+                    attach_ble_with_action(ble_action).await;
                 }
             }
         }
     } else {
-        // 3. 半连接态补齐缺失通道（如先插 USB 后开蓝牙，或纯 BLE 后补插 USB）。
+        // 3. 半连接态补齐缺失通道：USB 在线常规轮询仅允许 PassiveCachedOnly，严禁主动射频扫描。
         if !cur_hid {
             match settle_decision {
                 UsbAttachSettleDecision::Settling { remaining } => {
                     next_settle_remaining = Some(remaining);
                 }
                 UsbAttachSettleDecision::Ready => {
-                    if let Some(first) = discover_and_open_native_hid().await.into_iter().next() {
-                        controller.attach_hid(first.transport).await;
-                        reset_global_usb_settle();
+                    if let Some(hid) = discover_first_hid().await {
+                        controller.attach_hid(hid).await;
+                        reset_usb_settle();
                     }
                 }
                 UsbAttachSettleDecision::Absent => {}
             }
         }
-        if !cur_ble && allow_ble_scan {
-            attach_first_native_ble(controller, source.ble_scan_timeout()).await;
+        if !cur_ble && ble_action != BleDiscoveryAction::Skip {
+            attach_ble_with_action(ble_action).await;
         }
     }
 
