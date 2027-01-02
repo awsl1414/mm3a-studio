@@ -445,7 +445,7 @@ impl MockState {
         out[4..6].copy_from_slice(&8_704_u16.to_le_bytes());
         out[6] = SYS52_RATE_96K;
         out[7] = 0; // clipping
-        out[8] = 0x02; // bt_conn_state
+        out[8] = 0x01; // bt_conn_state (0x1005D9BE 布尔真值: 0=未连, 1=已连)
         out[9] = if self.bt_multipoint_labs { 2 } else { 1 };
         out[10] = if self.ldac_enabled {
             MOCK_BT_CODEC_LDAC_SEID

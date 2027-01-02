@@ -127,7 +127,7 @@ pub const XRES_HIFI4_PROTECTED_LAYOUT: [(&str, u32, usize); 2] = [
 ];
 
 /// `firmware/baselines/manifest.json` 登记的 `1.2.5` 固件全零代码洞总数（`R0..R2/C1..C21/M1..M5`）。
-pub const EXPECTED_CODE_CAVE_COUNT: usize = 29;
+pub const EXPECTED_CODE_CAVE_COUNT: usize = 32;
 
 /// `nvramLayoutPeqExt`（Page 8 `0x840..0x88B`）常量唯一归口。
 pub const V2_NVRAM_PEQ_EXT_PAGE: u8 = 8;

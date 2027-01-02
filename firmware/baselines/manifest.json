@@ -132,6 +132,19 @@
       "purpose": "v2 HID 高低位分发（0x39、0x01/0x04 真实刷盘）及 0x24/0x25/0x26/0x29/0x2A/0x2E 处理器（v2-lite 复用闲置尾部承载非蓝牙背景态 F23 + F0 严格 4 B 只读白名单）"
     },
     {
+      "id": "C22",
+      "label": "C22 (全三档共享硅缺陷修复与音频/UAC1/PEQ 辅助)",
+      "owner": "v2-lite",
+      "module": "Module Pop & Audio Remediation",
+      "xcodStartHex": "0x019500",
+      "xcodEndHex": "0x0195FF",
+      "runtimeVaStartHex": "0x10019500",
+      "runtimeVaEndHex": "0x100195FF",
+      "sizeBytes": 256,
+      "region": "xip_text",
+      "purpose": "全三档共享（位于 lock_code_fota 之外，跨 1.2.3/1.2.4/1.2.5 全零、0 Ghidra 引用）：提示音/来电铃声 0..16->0..100 音量缩放、PROMPT_MUTE 前置守卫、PEQ 176.4k/192k Fs 与正 PRE_GAIN 钳位、UAC1 0x8000 静音/0x6200C 同步、全局 0x1002474A 解静音同步、旋钮上调自动解静音、USB 退出音量同步与 ACM Page-0 卫生恢复"
+    },
+    {
       "id": "C2",
       "label": "C2 (Module B Boot/LED/NV)",
       "owner": "v2-full",
@@ -379,6 +392,19 @@
       "purpose": "v2_copy_bytes、HID 与 GAIA F31 共用的 BT 游戏模式(0x2B/0x2C + 有界同步轮询)/一拖二写入器与 0.05 dB L/R 平衡写入器"
     },
     {
+      "id": "C23",
+      "label": "C23 (v2-full 非 TWS 蓝牙断连、纯 RAM 音量与洞位余量舒压区)",
+      "owner": "v2-full",
+      "module": "Module v2.1 & NVRAM Remediation",
+      "xcodStartHex": "0x03EE90",
+      "xcodEndHex": "0x03F027",
+      "runtimeVaStartHex": "0x1003EE90",
+      "runtimeVaEndHex": "0x1003F027",
+      "sizeBytes": 408,
+      "region": "xip_text",
+      "purpose": "v2-full/v2-debug 专属（v2-lite 严格全零，位于 lock_code_fota 之外，跨 1.2.3/1.2.4/1.2.5 全零、0 Ghidra 引用）：非 TWS MM3A 真实 ACL 断连 v2_bt_disconnect_acl_safe (0x1005E3E6(0xFF))、PDL 清除、BT 离线态游戏模式读回、真 0-Flash-Wear persist=0 音量引擎 v2_set_vol_ram_only、裸 P04 单声道重放与紧缺洞位余量舒压"
+    },
+    {
       "id": "C11",
       "label": "C11 (v2-full NVRAM Ext/冷启恢复与 reinit 重放)",
       "owner": "v2-full",
@@ -416,6 +442,19 @@
       "sizeBytes": 468,
       "region": "xip_text",
       "purpose": "BLE/SPP GAIA F31 op 0x0A..0x0F (<=20 B) 与共享 VU 遥测填充"
+    },
+    {
+      "id": "C24",
+      "label": "C24 (全三档共享 PEQ 安全护栏/Fs/回滚清洗与 UAC1/旋钮修复区)",
+      "owner": "v2-lite",
+      "module": "Module PEQ & Fine Volume Remediation",
+      "xcodStartHex": "0x048850",
+      "xcodEndHex": "0x0489BF",
+      "runtimeVaStartHex": "0x10048850",
+      "runtimeVaEndHex": "0x100489BF",
+      "sizeBytes": 368,
+      "region": "xip_text",
+      "purpose": "全三档共享（位于 lock_code_fota 之外，跨 1.2.3/1.2.4/1.2.5 全零、0 Ghidra 引用）：v2_peq_biquad_safe、v2_peq_write_800_safe、v2_peq_pregain_clamp、v2_peq_fs_ext (176.4k/192k)、v2_i2s_exit_safe 与 UAC1/旋钮/USB 退出音量修复助手，为 C3/C18/C21/C22 释放充裕余量"
     },
     {
       "id": "C13",
@@ -815,6 +854,15 @@
       "purpose": "13 B 原地补丁区间（0x00C58A..0x00C62A），恢复 UAC1 Feature Unit ID=2（0x1000EC9C，193 B -> 203 B，勘误 E-03）"
     },
     {
+      "id": "uac_vol_set_cur_silence",
+      "module": "Module Fine Volume",
+      "xcodOffsetHex": "0x00CE4C",
+      "runtimeVaHex": "0x1000CE4C",
+      "lengthBytes": 4,
+      "stockBytesHex": "6349e402",
+      "purpose": "UAC1 SET_CUR 将规范强制静音码 0x8000 (-32768) 映射至 vol=0 (-50.00 dB) 而非丢弃"
+    },
+    {
       "id": "uac_vol_set_cur",
       "module": "Module Fine Volume",
       "xcodOffsetHex": "0x00CE60",
@@ -833,6 +881,15 @@
       "purpose": "USB UAC1 初始化按 (vol - 100) << 7 闭式填充 0x6200D/0x6200A，消除 vol > 50 时的查表越界"
     },
     {
+      "id": "uac_vol_init_sync_mute",
+      "module": "Module Fine Volume",
+      "xcodOffsetHex": "0x00D194",
+      "runtimeVaHex": "0x1000D194",
+      "lengthBytes": 4,
+      "stockBytesHex": "23060400",
+      "purpose": "USB UAC1 初始化同步 (0x4E575 >> 1) & 1 -> 0x6200C，杜绝跨模式手动静音后 USB 报告未静音脱节"
+    },
+    {
       "id": "uac_vol_range",
       "module": "Module Fine Volume",
       "xcodOffsetHex": "0x00D29C",
@@ -840,6 +897,15 @@
       "lengthBytes": 2,
       "stockBytesHex": "00d3",
       "purpose": "将 UAC1 FU2 扬声器音量 MIN 由 0xD300 (-45.00 dB) 扩展至 0xCE00 (-50.00 dB)，对齐 100 x 0.50 dB"
+    },
+    {
+      "id": "uac_vol_res",
+      "module": "Module Fine Volume",
+      "xcodOffsetHex": "0x00D2A0",
+      "runtimeVaHex": "0x1000D2A0",
+      "lengthBytes": 2,
+      "stockBytesHex": "0100",
+      "purpose": "将 UAC1 FU2 扬声器音量 GET_RES 由 0x0001 改为精确步进 0x0080 (0.50 dB)，消除宿主滑条量化回弹"
     },
     {
       "id": "ep0_uac_get_trace",
@@ -1049,6 +1115,15 @@
       "purpose": "USB 插线等待态 Mode 19 -> 6 自动激活修复"
     },
     {
+      "id": "pop_spdif_prompt_exit",
+      "module": "Module Pop Guard",
+      "xcodOffsetHex": "0x01FA00",
+      "runtimeVaHex": "0x1001FA00",
+      "lengthBytes": 4,
+      "stockBytesHex": "ef50a109",
+      "purpose": "SPDIF 提示音包装 FUN_ram_1001f9f6 关停 SPDIF RX 前先经 v2_pop_spdif_exit 软静音双片 ACM8625S"
+    },
+    {
       "id": "pop_spdif_enter_settle",
       "module": "Module Pop Guard",
       "xcodOffsetHex": "0x01FAA8",
@@ -1085,6 +1160,15 @@
       "purpose": "USB MODE 6 退出停止 UAC 与复位 I2S 前先执行双片 ACM8625S 软静音"
     },
     {
+      "id": "usb_exit_vol_sync",
+      "module": "Module Fine Volume",
+      "xcodOffsetHex": "0x01FD0E",
+      "runtimeVaHex": "0x1001FD0E",
+      "lengthBytes": 8,
+      "stockBytesHex": "975000f0e780a093",
+      "purpose": "USB MODE 6 退出恢复 0x400D6 -> 0x4E4F1 后同步 NVRAM (0x04/0xE0) 与 UAC 缓存，杜绝重启后音量跳回 USB 旧值"
+    },
+    {
       "id": "hid09_get_18band",
       "module": "Module PEQ 18-Band",
       "xcodOffsetHex": "0x01FE26",
@@ -1112,6 +1196,15 @@
       "purpose": "USB HID 0x09 SET 触发条件扩为 band==7 || band==17 || in[6]==1（纯 RAM 生效）"
     },
     {
+      "id": "vol_bt_ringtone_scale",
+      "module": "Module Fine Volume",
+      "xcodOffsetHex": "0x020556",
+      "runtimeVaHex": "0x10020556",
+      "lengthBytes": 4,
+      "stockBytesHex": "03c5a72b",
+      "purpose": "蓝牙来电铃声 0x402BA (0..16) 缩放至 0..100 ((v*100+8)>>4)，消除 -42 dB 音量衰减且保持 NVRAM 回滚安全"
+    },
+    {
       "id": "vol_avrcp_q15",
       "module": "Module Fine Volume",
       "xcodOffsetHex": "0x020F8E",
@@ -1121,13 +1214,13 @@
       "purpose": "挂钩 bsp_change_volume (AVRCP)：经 C21 同步 UAC1 GET_CUR 并调用 v2_vol_to_q15 驱动统一 24-bit soft_vol"
     },
     {
-      "id": "bsp_vol_inc",
+      "id": "bsp_vol_inc_unmute",
       "module": "Module Fine Volume",
-      "xcodOffsetHex": "0x021086",
-      "runtimeVaHex": "0x10021086",
-      "lengthBytes": 2,
-      "stockBytesHex": "0505",
-      "purpose": "物理后置旋钮步进递增由 +1 改为 +2（1.0 dB/格，50 格满量程，上限动态钳位至 0x402B7）"
+      "xcodOffsetHex": "0x02107E",
+      "runtimeVaHex": "0x1002107E",
+      "lengthBytes": 4,
+      "stockBytesHex": "b7070400",
+      "purpose": "物理后置旋钮递增 +2 (1.0 dB/格) 并在处于手动静音态时自动原子解静音，杜绝静音态空拧至 100 后解静音爆轰"
     },
     {
       "id": "bsp_vol_dec",
@@ -1186,20 +1279,11 @@
     {
       "id": "mp3_prompt_mute_skip",
       "module": "Module Pop Guard",
-      "xcodOffsetHex": "0x0236DE",
-      "runtimeVaHex": "0x100236DE",
+      "xcodOffsetHex": "0x0236D6",
+      "runtimeVaHex": "0x100236D6",
       "lengthBytes": 4,
-      "stockBytesHex": "83470406",
-      "purpose": "mp3_res_play 中 PROMPT_MUTE(0x4E54C)!=0 时跳过无效 MP3 播放循环直达 0x1002377A 状态恢复与 EQ/ACM 收尾，压缩 300 ms–1.2 s 切模黑洞"
-    },
-    {
-      "id": "sr_acm_i2s_reinit",
-      "module": "Module NVRAM Ext",
-      "xcodOffsetHex": "0x0237C0",
-      "runtimeVaHex": "0x100237C0",
-      "lengthBytes": 4,
-      "stockBytesHex": "ef90bff1",
-      "purpose": "采样率切换调用 stock_acm_i2s_reinit 后自动重应用非零 L/R 平衡衰减"
+      "stockBytesHex": "83474406",
+      "purpose": "前置拦截 mp3_res_play (0x4E550 检查之前)：PROMPT_MUTE!=0 直接跳至 0x1002377A 杜绝被 0x4E550==0 绕过清零；PROMPT_MUTE==0 时将提示音 0..16 缩放至 0..100 并解除 ACM 静音确保提示音清晰发声"
     },
     {
       "id": "pop_unmute_sync_acm",
@@ -1209,6 +1293,15 @@
       "lengthBytes": 4,
       "stockBytesHex": "ef90c038",
       "purpose": "hw_spk_unmute 调用 dac_dvol 后若 ACM8625S 仍处于静音态 (POP_ACM_MUTED==1) 则同步解除静音，防止静音态切模式后解静音无声"
+    },
+    {
+      "id": "pop_global_unmute_sync",
+      "module": "Module Pop Guard",
+      "xcodOffsetHex": "0x02474A",
+      "runtimeVaHex": "0x1002474A",
+      "lengthBytes": 4,
+      "stockBytesHex": "b7e70400",
+      "purpose": "全局挂钩 FUN_ram_1002474a，使 BT (0x100255BE) 与 SPDIF (0x10025E8C) 解静音路径统一同步 0x6200C、0x4E56D 与 ACM8625S"
     },
     {
       "id": "nvram_vol_save",
@@ -1238,15 +1331,6 @@
       "purpose": "开机加载 NVRAM Page 0 0xC0..0xCF 与 0xD0..0xDF 并恢复配置"
     },
     {
-      "id": "boot_acm_i2s_reinit",
-      "module": "Module NVRAM Ext",
-      "xcodOffsetHex": "0x024E82",
-      "runtimeVaHex": "0x10024E82",
-      "lengthBytes": 4,
-      "stockBytesHex": "ef809f85",
-      "purpose": "开机功放初始化调用 stock_acm_i2s_reinit 后自动重应用非零 L/R 平衡衰减"
-    },
-    {
       "id": "boot_default_source",
       "module": "Module B",
       "xcodOffsetHex": "0x024EDC",
@@ -1274,6 +1358,24 @@
       "purpose": "0x10026746 扩展 10 段基址低 12 位重定向（addi s11, t3, 0x88 -> -0x48 指向 0x17FB8）"
     },
     {
+      "id": "peq_boot_pregain_clamp",
+      "module": "Module PEQ Biquad Safe",
+      "xcodOffsetHex": "0x0267C6",
+      "runtimeVaHex": "0x100267C6",
+      "lengthBytes": 4,
+      "stockBytesHex": "0315cb2e",
+      "purpose": "全三档共享：冷启/应用 PEQ 时将异常正 PRE_GAIN (>0) 钳位至 0 dB，防止异常 Flash 导致 HiFi4 数字削波"
+    },
+    {
+      "id": "peq_freq_lhu_96k",
+      "module": "Module PEQ Biquad Safe",
+      "xcodOffsetHex": "0x0268B8",
+      "runtimeVaHex": "0x100268B8",
+      "lengthBytes": 4,
+      "stockBytesHex": "0315a42e",
+      "purpose": "全三档 0 B 洞位修复：96 kHz 分支频率加载由有符号 lh 改为无符号 lhu，解锁 32,768..47,999 Hz"
+    },
+    {
       "id": "peq_18band_biquad_safe",
       "module": "Module PEQ Biquad Safe",
       "xcodOffsetHex": "0x026918",
@@ -1281,6 +1383,15 @@
       "lengthBytes": 4,
       "stockBytesHex": "eff01f86",
       "purpose": "全三档共享安全护栏（C18 v2_peq_biquad_safe）：挂钩 0x10026178 调用点，拦截 type_internal>4(含 0xFF Off)/freq==0/freq>=Fs/2/q<=0/|gain_db|>24.0 dB，直写 Q5.27 单位传递 [0x08000000,0,0,0,0]（封堵 E-20/H-1）"
+    },
+    {
+      "id": "peq_fs_192k_ext",
+      "module": "Module PEQ Biquad Safe",
+      "xcodOffsetHex": "0x026980",
+      "runtimeVaHex": "0x10026980",
+      "lengthBytes": 6,
+      "stockBytesHex": "a9fb0315a42e",
+      "purpose": "全三档共享：48 kHz 改无符号 lhu 并将 192 kHz (0x0C) / 176.4 kHz (0x0D) 按精确 Fs 计算 f_norm，消除全段直通旁路"
     },
     {
       "id": "peq_cm_save_800_safe",
@@ -1361,7 +1472,16 @@
       "runtimeVaHex": "0x100285B8",
       "lengthBytes": 4,
       "stockBytesHex": "eff09ff0",
-      "purpose": "WS2812B 提交前单点拦截：应用 0..255 亮度缩放、自定义 24-bit RGB（mode=1）与音乐 VU 律动（mode=2）"
+      "purpose": "WS2812B 提交前单点拦截：应用 0..255 亮度缩放、自定义 24-bit RGB（mode=1）与音乐 VU 律动（mode=2），保留 BT 配对呼吸 (LED_STATE==1)"
+    },
+    {
+      "id": "led_ws2812b_dirty_nop",
+      "module": "Module B",
+      "xcodOffsetHex": "0x0285BC",
+      "runtimeVaHex": "0x100285BC",
+      "lengthBytes": 6,
+      "stockBytesHex": "8547a30af404",
+      "purpose": "全三档 0 B 洞位优化：NOP 覆盖 stock_led_update 末尾无条件 0x4E541=1 覆写，恢复 stock_led_rgb_commit 原厂脏检测，消除静态灯色下冗余 Timer 3 bit-bang ISR 与撕裂"
     },
     {
       "id": "bt_low_lat_floor_set",

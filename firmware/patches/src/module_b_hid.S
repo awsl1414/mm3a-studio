@@ -39,10 +39,9 @@ v2_hid_chk_s2:
     bltu s2, a4, .Lhid_ret
     ret
 
-/* 低位分发（0x00C094：a5=cmd, a4=9, s0=in_buf） */
+/* 低位分发（0x00C094：a5=cmd, s0=in_buf；M-5: 全三档均先做 v2_hid_chk_s2 校验） */
 .globl v2_hid_low_dispatch
 v2_hid_low_dispatch:
-#ifdef V2_ENABLE_FULL
     c.jal v2_hid_chk_s2
     c.addi a5, -9
     c.beqz a5, .Lto_09
@@ -51,15 +50,6 @@ v2_hid_low_dispatch:
     c.addi a5, -3
     c.bnez a5, .Lhid_ret
 .Lchk_cm:
-#else
-    beq  a5, a4, .Lto_09
-    c.addi a5, -1
-    c.beqz a5, .Lchk_cm
-    c.addi a5, -3
-    c.bnez a5, .Lhid_ret
-.Lchk_cm:
-    c.jal v2_hid_chk_s2
-#endif
     lbu  a4, 1(s0)
     c.addi a4, -1
     c.bnez a4, .Lhid_ret
@@ -261,6 +251,7 @@ v2_hid_2e_off_timer_fix:
     c.beqz a4, .Lhid_snd
     c.li a4, 1
     sb   a4, 4(sp)
+    addi a5, a5, 59                    /* M-2: 向上取整 (s + 59) / 60，避免 1..59 s 误报 enabled=1, min=0 */
     li   a4, 60
     divu a5, a5, a4
     sb   a5, 5(sp)

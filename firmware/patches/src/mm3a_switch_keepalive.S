@@ -71,14 +71,15 @@ ka_exit:
 .Lkae_down:
     j    stock_exit_rest
 
-/* ka_tick（钩子 0x01DDDC：主循环背景广播守护） */
+/* ka_tick（钩子 0x01DDDC：主循环背景广播守护与 M-4 USB 立即关停 BT/BLE，落 C22 为 M5 留出充裕余量） */
+.section .cave_c22, "ax"
 .globl ka_tick
 ka_tick:
     jalr t0, tp, 0x8c
     lui  a4, SYS_HI
     lbu  a5, MODE_LO(a4)
     jal  ra, is_background
-    beqz t1, .Lkat_end
+    beqz t1, .Lkat_chk_usb_off
     lui  a4, 0x40
     lbu  a5, 0x03e(a4)
     c.beqz a5, .Lkat_end
@@ -101,3 +102,15 @@ ka_tick:
 .Lkat_end:
     jal  ra, stock_app_pump
     jalr zero, tp, 0xc2
+.Lkat_chk_usb_off:
+    /* M-4: 严格限定 MODE ∈ {6, 19} 且 0x4003E!=0，绝不误触 RF 测试 MODE 15 */
+    addi a4, a5, -6
+    c.beqz a4, 1f
+    c.addi a4, -13
+    c.bnez a4, .Lkat_end
+1:
+    lui  a4, 0x40
+    lbu  a5, 0x03e(a4)
+    c.beqz a5, .Lkat_end
+    jal  ra, stock_shared_cleanup
+    c.j  .Lkat_end

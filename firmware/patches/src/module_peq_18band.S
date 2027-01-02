@@ -39,7 +39,7 @@
     j    v2_gaia_f5_0a06_hook
 
 /* ===== 公共小助手落入既有 v2-full 洞位尾部余量（零影响 v2-lite）===== */
-.section .cave_c2_helpers, "ax"
+.section .cave_c6_helpers, "ax"
 
 /* 公共助手：置 EQ_ACTIVE = 0x3F (Custom PEQ) */
 .globl v2_set_eq_custom
@@ -67,7 +67,7 @@ v2_peq_hid09_tail:
     lbu  a5, 9(s0)
     j    stock_hid09_set_resume - 4
 
-.section .cave_c5_peq, "ax"
+.section .cave_c8_peq, "ax"
 
 /* USB HID 0x09 SET 非 Off 段入参校验（小端 in[8..13]：freq!=0, q!=0, -6144 <= gain_q88 <= +6144 (±24 dB)）：
  * 入参 s0 = 4B 对齐 HID in_buf；出参 a4 != 0 合法，a4 == 0 非法；保持 a0..a3/s0..s11 完好。

@@ -138,6 +138,9 @@ ROM_STUBS = {
     0x84050,  # strlen
     0x840B4,  # msg_enqueue(msg_id)
     0x840DE,  # bswap16
+    0x84270,  # rt_mutex_take (供真实 0x0002AEDC bt_get_status 运行)
+    0x84274,  # rt_mutex_release
+    0x843D8,  # bt_status_notify (可选)
     0x84B64,  # ble_att_notify
     0x84CD4,  # __truncdfsf2 (IEEE-754 double -> float)
     0x84CD8,  # __extendsfdf2 (IEEE-754 float -> double)
@@ -206,6 +209,9 @@ def handle_rom_stub(emu: object, u: Uc, addr: int) -> bool:
         v = u.reg_read(A0)
         emu.ret(((v & 0xFF) << 8) | ((v >> 8) & 0xFF))
         return True
+    if addr in (0x84270, 0x84274, 0x843D8):  # ROM 桩：rt_mutex_take/release & bt_status_notify
+        emu.ret(0)
+        return True
     if addr == 0x84B64:  # ROM 桩：ble_att_notify
         data = bytes(u.mem_read(u.reg_read(A2), u.reg_read(A3)))
         emu.ble_notifications.append(data)
@@ -239,11 +245,20 @@ def _attach_real_bt_dispatch(emu: RV32Emulator, state: dict[str, object]) -> Non
     state.setdefault("pending_bt_msg", None)
     state.setdefault("pending_bt_polls", 0)
 
-    # 非 TWS 单机单连默认态（MM3A 实机 bt_cfg_init 后开机态：0x142A2=0, 0x17E54=1, 0x21748=1, 0x40ACC=280）
+    # 非 TWS 单机单连默认态（MM3A 实机 bt_cfg_init 后开机态：0x142A2=0, 0x4003E=1, 0x4131C=6(CONNECTED)）
     emu.write_u(0x142A2, 0, 1)
+    emu.write_u(0x4003E, 1, 1)
     emu.write_u(0x17E54, 1, 1)
     emu.write_u(0x21748, 1, 1)
+    emu.write_u(0x4131C, 6, 1)       # BT_STA_CONNECTED -> 真实 stock_bt_conn_state (0x1005D9BE) 返回 1
     emu.write_u(0x41328, 0, 4)
+    emu.write_u(0x4134C, 1, 2)       # ACL link 0 active
+    emu.write_u(0x4134E, 1, 2)       # ACL link 1 active -> 真实 stock_bt_link_count (0x1005D9D6) 返回 2
+    emu.write_u(0x41363, 0, 1)
+    emu.write_u(0x41338, 0, 2)
+    emu.write_u(0x1CD70, 0, 8)
+    emu.write_u(0x21940, 0, 1)
+    emu.write_u(0x21B78, 0, 1)
     emu.write_u(0x40ACC, 280, 2)
     emu.write_u(0x41774, 280, 2)
     emu.write_u(0x4135C, 0, 1)
@@ -274,6 +289,26 @@ def _attach_real_bt_dispatch(emu: RV32Emulator, state: dict[str, object]) -> Non
         e.record("bt_send_msg", msg)
         if msg == 0x0C:
             e.record("bt_pair", msg)
+            e.ret(0)
+            return True
+        if (msg >> 16) == 0x0104:
+            # 真实 bts 线程处理 0x010400FF (Classic ACL 断连) -> 递减 0x41363 并清空断开等待位
+            cnt = e.read_u(0x41363, 1)
+            if cnt > 0:
+                e.write_u(0x41363, cnt - 1, 1)
+            e.write_u(0x41338, 0, 2)
+            e.write_u(0x1CD70, 0, 8)
+            e.record("bt_disconnect_acl", msg)
+            events = state.get("events")
+            if isinstance(events, list):
+                events.append(("bt_disconnect_acl", msg))
+            e.ret(0)
+            return True
+        if (msg >> 16) == 0x0102:
+            e.record("bt_set_scan", msg & 0xFFFF)
+            e.ret(0)
+            return True
+        if (msg >> 16) in (0x0105, 0x0108):
             e.ret(0)
             return True
         delay = int(state.get("bt_delay_polls", 0))

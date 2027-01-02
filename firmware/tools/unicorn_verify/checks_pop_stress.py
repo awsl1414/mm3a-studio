@@ -135,9 +135,11 @@ class AcmBusMonitor:
             return True
 
         def on_rom_dac_spr_set(e: RV32Emulator, _a: int) -> bool:
-            assert self.both_cleanly_muted(), (
-                f"时钟切换违例：ROM dac_spr_set (0x000E034C) 执行时双片未完成 0x0F->15ms->0x0E 软静音！"
-                f"reg04={self.reg04}, clean_muted={self.clean_muted}"
+            # CRIT-01: 调用线程实时切速率时采用纯 RAM 数字 DAC 静音 (0x4E58E == 0) 且 0 I2C；
+            # 模式切入/退出与主线程 reinit 时则处于双片 ACM 0x0F->15ms->0x0E 软静音。
+            assert self.both_cleanly_muted() or e.read_u(0x4E58E, 1) == 0, (
+                f"时钟切换违例：ROM dac_spr_set (0x000E034C) 执行时既未软静音 ACM 又未静音数字 DAC！"
+                f"reg04={self.reg04}, clean_muted={self.clean_muted}, dac_dvol={e.read_u(0x4E58E, 1)}"
             )
             self.events.append(
                 (
@@ -313,49 +315,74 @@ def run_pop_stress_tests(
             emu.write_u(0x0002BBF8, 20, 2)
             emu.write_u(0x0002BBF5, 1, 1)
 
-        # (a) 跨族 48k -> 96k (0x0A)：必须软静音 -> dac_spr_set -> 重载 96k 表 -> 恢复平衡/单声道 -> 15ms -> 受控解静音
+        # (a) CRIT-01 + CRIT-02: 跨族 48k -> 96k (0x0A) 在调用线程上 0 I2C、不碰 0x2BBDF，
+        #     播放态立即入队 MSG 0x793，随后由 main 线程 (0x1001E1DA) 单线程重载 96k 表 + 平衡/单声道 + 15ms + 解静音
         mon.events.clear()
         mon.p04_writes.clear()
         mon.unmute_sr_snapshots.clear()
-        emu.run(FLASH + 0x27022, stop=DONE, args=(0x0A,), seed_sentinels=True)
-        assert emu.read_u(0x4E53E, 1) == 0x0A and emu.read_u(0x4E53F, 1) == 0x0A
-        tbl_hits = [e for e in mon.events if e[0] == "acm_tbl" and e[2] == ACM_INIT_TABLE_PAIRS]
-        assert len(tbl_hits) == 2, f"T-11a 跨族 48k->96k 应重载双片 1845 对表：{tbl_hits}"
-        if is_full:
-            _verify_bal_mono_p04(mon.p04_writes, 40, 20)
+        emu.messages.clear()
         if user_muted:
+            emu.write_u(0x0002BBDF, 0x02, 1)  # 用户静音态下 ACM 已处于 POP_ACM_MUTED=1
+            mon.reg04 = {0x58: 0x0E, 0x5C: 0x0E}
+            mon.clean_muted = {0x58: True, 0x5C: True}
+        emu.run(FLASH + 0x27022, stop=DONE, args=(0x0A,), seed_sentinels=True)
+        assert not [e for e in mon.events if e[0] in ("i2c", "acm_tbl")], (
+            f"T-11a CRIT-01: 0x10027022 严禁在调用线程执行位操作 I2C：{mon.events}"
+        )
+        assert emu.read_u(0x4E53E, 1) == 0x0A
+        if user_muted:
+            assert 0x793 not in emu.messages and not mon.unmute_sr_snapshots
+            assert emu.read_u(0x0002BBDF, 1) == 0x02
+            # 模拟 main 线程响应 1s 巡检入队的 MSG 0x793 -> 重载 96k 表但保持静音
+            emu.run(FLASH + 0x1E1DA, stop=FLASH + 0x1E1E0, seed_sentinels=False)
+            assert emu.read_u(0x4E53F, 1) == 0x0A
             assert not mon.unmute_sr_snapshots and mon.reg04 == {0x58: 0x0E, 0x5C: 0x0E}
             assert emu.read_u(0x0002BBDF, 1) == 0x02
         else:
+            assert emu.read_u(0x4E53F, 1) == 0x0A and emu.messages == [0x793], (
+                f"T-11a 跨族 48k->96k 应立即入队 MSG 0x793：{emu.messages}"
+            )
+            emu.run(FLASH + 0x1E1DA, stop=FLASH + 0x1E1E0, seed_sentinels=False)
+            tbl_hits = [e for e in mon.events if e[0] == "acm_tbl" and e[2] == ACM_INIT_TABLE_PAIRS]
+            assert len(tbl_hits) == 2, f"T-11a main 线程 MSG 0x793 应重载双片 1845 对表：{tbl_hits}"
+            if is_full:
+                _verify_bal_mono_p04(mon.p04_writes, 40, 20)
             assert len(mon.unmute_sr_snapshots) == 2 and mon.reg04 == {0x58: 0x03, 0x5C: 0x03}
             assert emu.read_u(0x0002BBDF, 1) == 0x00
         assert mon.page == {0x58: 0, 0x5C: 0}
 
-        # (b) 同族 96k -> 88.2k (0x0B)：不得触发 300 ms 1845 对重初始化，仅同步 SYS+0x53 + 15 ms PLL 稳态
+        # (b) 同族 96k -> 88.2k (0x0B)：0 I2C 且不得触发 MSG 0x793
         mon.events.clear()
         mon.unmute_sr_snapshots.clear()
+        emu.messages.clear()
         emu.run(FLASH + 0x27022, stop=DONE, args=(0x0B,), seed_sentinels=True)
         assert emu.read_u(0x4E53E, 1) == 0x0A and emu.read_u(0x4E53F, 1) == 0x0A
-        assert not [e for e in mon.events if e[0] == "acm_tbl"], "T-11b 同族 96k->88.2k 不应触发全表重初始化"
-        assert ("mdelay", 15) in mon.events
-        assert (len(mon.unmute_sr_snapshots) == 0) if user_muted else (len(mon.unmute_sr_snapshots) == 2)
+        assert not [e for e in mon.events if e[0] in ("i2c", "acm_tbl")]
+        assert 0x793 not in emu.messages, "T-11b 同族 96k->88.2k 不应入队 MSG 0x793"
 
         # (c) 跨族 96k -> 48k (0x00)
         mon.events.clear()
         mon.p04_writes.clear()
         mon.unmute_sr_snapshots.clear()
+        emu.messages.clear()
         emu.run(FLASH + 0x27022, stop=DONE, args=(0x00,), seed_sentinels=True)
-        assert emu.read_u(0x4E53E, 1) == 0x00 and emu.read_u(0x4E53F, 1) == 0x00
+        assert emu.read_u(0x4E53E, 1) == 0x00
+        assert not [e for e in mon.events if e[0] in ("i2c", "acm_tbl")]
+        if not user_muted:
+            assert emu.messages == [0x793]
+        emu.run(FLASH + 0x1E1DA, stop=FLASH + 0x1E1E0, seed_sentinels=False)
+        assert emu.read_u(0x4E53F, 1) == 0x00
         assert len([e for e in mon.events if e[0] == "acm_tbl" and e[2] == ACM_INIT_TABLE_PAIRS]) == 2
         if is_full:
             _verify_bal_mono_p04(mon.p04_writes, 40, 20)
 
-        # (d) 同族 48k -> 44.1k (0x01) -> 48k (0x00)
+        # (d) 同族 48k -> 44.1k (0x01) -> 48k (0x00)：零 I2C、零 0x793
         for sr_c in (0x01, 0x00):
             mon.events.clear()
+            emu.messages.clear()
             emu.run(FLASH + 0x27022, stop=DONE, args=(sr_c,), seed_sentinels=True)
             assert emu.read_u(0x4E53E, 1) == 0x00 and emu.read_u(0x4E53F, 1) == 0x00
-            assert not [e for e in mon.events if e[0] == "acm_tbl"], "T-11d 同族 44.1k<->48k 不应全复位"
+            assert not [e for e in mon.events if e[0] in ("i2c", "acm_tbl")] and 0x793 not in emu.messages
 
         # (e) MSG 0x793 兜底路径 (0x1001E1DA..0x1001E1E0，对齐原厂 0x1001E1DA 语义：仅重载 ACM，严禁调用 stock_i2s_cfg_init 破坏 0x118/0x504)
         mon.events.clear()
@@ -393,7 +420,6 @@ def run_pop_stress_tests(
     # T-12: 全局 P04 I2C 静音硬不变量与 Page-0 归位（v2-full/v2-debug + MSG 0x793）
     # =========================================================================
     if is_full:
-        reinit_bal_va = _decode_jal_target(xcod, 0x0237C0)
         for user_muted in (0, 1):
             emu = RV32Emulator(xcod)
             mon = AcmBusMonitor(emu, enforce_p04_mute=True)
@@ -422,10 +448,10 @@ def run_pop_stress_tests(
             assert mon.page == {0x58: 0, 0x5C: 0}, f"T-12 mono(1) 后未归位 Page 0：{mon.page}"
             assert mon.reg04 == ({0x58: 0x0E, 0x5C: 0x0E} if user_muted else {0x58: 0x03, 0x5C: 0x03})
 
-            # 3) v2_acm_reinit_with_bal：单次末尾受控解静音，全程 P04 写入均在 0x0E 下完成
+            # 3) stock_acm_i2s_reinit (OPT-01)：单次末尾受控解静音，全程 P04 写入均在 0x0E 下完成
             mon.p04_writes.clear()
             mon.unmute_sr_snapshots.clear()
-            emu.run(reinit_bal_va, stop=DONE, seed_sentinels=True)
+            emu.run(FLASH + 0x1D6DA, stop=DONE, seed_sentinels=True)
             _verify_bal_mono_p04(mon.p04_writes, 50, 25)
             assert mon.page == {0x58: 0, 0x5C: 0}
             assert len(mon.unmute_sr_snapshots) == (0 if user_muted else 2)
@@ -554,22 +580,33 @@ def run_pop_stress_tests(
             emu.write_u(0x0002BBF8, 30, 2)
             emu.write_u(0x0002BBF5, 1, 1)
 
-        # (a) 采样率风暴：每次调用前故意将双片页寄存器置脏为 Page=4！
+        # (a) 采样率风暴：每次 0x10027022 仅更新时钟并按需入队 0x793（0 I2C），
+        #     当入队 0x793 时由 main 线程执行 0x1001E1DA 并消毒故意置脏的 Page=4！
         storm = (0x00, 0x0A, 0x01, 0x0B, 0x00)
         expected_sr52 = (0x00, 0x0A, 0x00, 0x0A, 0x00)
+        if user_muted:
+            emu.write_u(0x0002BBDF, 0x02, 1)
+            mon.reg04 = {0x58: 0x0E, 0x5C: 0x0E}
+            mon.clean_muted = {0x58: True, 0x5C: True}
         for req_sr, exp_sr in zip(storm, expected_sr52):
-            mon.set_dirty_page4()
+            mon.events.clear()
             mon.p04_writes.clear()
             mon.unmute_sr_snapshots.clear()
+            emu.messages.clear()
             emu.run(FLASH + 0x27022, stop=DONE, args=(req_sr,), seed_sentinels=True)
-            assert emu.read_u(0x4E53E, 1) == exp_sr and emu.read_u(0x4E53F, 1) == exp_sr
-            assert mon.page == {0x58: 0, 0x5C: 0}, f"T-15 风暴后未归位 Page 0：{mon.page}"
-            assert (emu.read_u(0x0002BBDF, 1) & 0x01) == 0, "T-15 POP_DEFER_UNMUTE 发生泄漏"
-            if user_muted:
-                assert not mon.unmute_sr_snapshots and mon.reg04 == {0x58: 0x0E, 0x5C: 0x0E}
-            else:
-                assert len(mon.unmute_sr_snapshots) == 2 and mon.reg04 == {0x58: 0x03, 0x5C: 0x03}
-                assert emu.read_u(0x0002BBDF, 1) == 0
+            assert emu.read_u(0x4E53E, 1) == exp_sr
+            assert not [e for e in mon.events if e[0] in ("i2c", "acm_tbl")], "T-15a 0x10027022 不得在调用线程发 I2C"
+            if 0x793 in emu.messages or emu.read_u(0x4E53F, 1) != exp_sr:
+                mon.set_dirty_page4()
+                emu.run(FLASH + 0x1E1DA, stop=FLASH + 0x1E1E0, seed_sentinels=False)
+                assert emu.read_u(0x4E53F, 1) == exp_sr
+                assert mon.page == {0x58: 0, 0x5C: 0}, f"T-15 风暴后未归位 Page 0：{mon.page}"
+                assert (emu.read_u(0x0002BBDF, 1) & 0x01) == 0, "T-15 POP_DEFER_UNMUTE 发生泄漏"
+                if user_muted:
+                    assert not mon.unmute_sr_snapshots and mon.reg04 == {0x58: 0x0E, 0x5C: 0x0E}
+                else:
+                    assert len(mon.unmute_sr_snapshots) == 2 and mon.reg04 == {0x58: 0x03, 0x5C: 0x03}
+                    assert emu.read_u(0x0002BBDF, 1) == 0
 
         # (b) 双重静音幂等 + 脏 Page=4 消毒：首次软静音 15 ms，连续第二次 0 ms 跳过
         mon.events.clear()
@@ -596,10 +633,9 @@ def run_pop_stress_tests(
         assert (emu.read_u(0x0002BBDF, 1) & 0x01) == 0x01, "T-15 内层 0x10027022 破坏了外层 POP_DEFER_UNMUTE"
         assert not mon.unmute_sr_snapshots, "T-15 内层 0x10027022 提前解静音"
         if is_full:
-            reinit_bal_va = _decode_jal_target(xcod, 0x0237C0)
-            emu.run(reinit_bal_va, stop=DONE, seed_sentinels=True)
-            assert (emu.read_u(0x0002BBDF, 1) & 0x01) == 0x01, "T-15 内层 reinit_with_bal 破坏了外层 POP_DEFER_UNMUTE"
-            assert not mon.unmute_sr_snapshots, "T-15 内层 reinit_with_bal 提前解静音"
+            emu.run(FLASH + 0x1E1DA, stop=FLASH + 0x1E1E0, seed_sentinels=False)
+            assert (emu.read_u(0x0002BBDF, 1) & 0x01) == 0x01, "T-15 内层 MSG 0x793 破坏了外层 POP_DEFER_UNMUTE"
+            assert not mon.unmute_sr_snapshots, "T-15 内层 MSG 0x793 提前解静音"
         # 归还最外层测试状态后执行完整最外层 reinit，必须彻底释放 POP_DEFER_UNMUTE（零卡死静音）
         emu.write_u(0x0002BBDF, 0x02, 1)
         mon.unmute_sr_snapshots.clear()

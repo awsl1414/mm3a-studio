@@ -110,6 +110,14 @@ v2_set_auto_sleep:
     c.li a5, -1
     sw   a5, OFF_DEFAULT_LO(a4)
     sb   zero, LED_BLANK_LO(a4)
+    c.li a3, 1
+    sb   a3, 0x56b(a4)                 /* H-4b: 置位 0x4E56B=1，若音箱已处于待机态则在 <=50 ms 内唤醒 */
+    /* M-2: 仅清除系统自动休眠/BT 断连计时器 (OFF_DEFAULT=9000 或 180)，绝不抹除用户显式 HID 0x2E 倒计时 */
+    lw   a3, OFF_TIMER_LO(a4)
+    li   a2, V2_STOCK_OFF_DEFAULT
+    beq  a3, a2, .Lslp_set_tmo
+    addi a2, zero, 180
+    bne  a3, a2, .Lslp_done
 .Lslp_set_tmo:
     sw   a5, OFF_TIMER_LO(a4)
 .Lslp_done:

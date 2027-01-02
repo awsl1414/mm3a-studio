@@ -44,7 +44,7 @@ def _case_u07_adversarial_boundary_matrix(
         )[2]
         emu_l.custom_hooks[FLASH + 0x1D6DA] = lambda e, _a: (e.record("acm_i2s_reinit"), e.ret(0), True)[2]
         emu_l.custom_hooks[FLASH + 0x1D99C] = lambda e, _a: (e.record("acm_init_all", e.u.reg_read(A0)), e.ret(0), True)[2]
-        emu_l.custom_hooks[FLASH + 0x1D77C] = lambda e, _a: (e.ret(0), True)[1]
+        emu_l.custom_hooks[FLASH + 0x1D77C] = lambda e, _a: (e.ret(1), True)[1]  # F-05: 真实 0x1001D77C 返回 1=ACK
         emu_l.custom_hooks[FLASH + 0x1D92C] = lambda e, _a: (e.ret(0), True)[1]
         emu_l.custom_hooks[FLASH + 0x1D964] = lambda e, _a: (e.ret(0), True)[1]
         emu_l.custom_hooks[0x00026FE0] = lambda e, _a: (e.ret(0), True)[1]
@@ -110,10 +110,10 @@ def _case_u07_adversarial_boundary_matrix(
     emu_g.write_u(0x17E54, 1, 1)
     emu_g.write_u(0x4E53B, 1, 1)
 
-    # op 0x0A (18 B) — 初始关闭态读 280 ms
+    # op 0x0A (18 B) — 初始关闭态读 280 ms，真实非桩化 stock_bt_conn_state 返回 1 (connected), link_count 返回 2
     r_0a = _f31(emu_g, 0x0A)
     assert len(r_0a) == 18 and r_0a[:4] == bytes([0x00, 0x1D, 0x3F, 0x0A])
-    assert struct.unpack_from("<HHHBBBBBHB", r_0a, 4) == (0xFE80, 0x3000, 0x9000, 10, 1, 3, 2, 0, 280, 0)
+    assert struct.unpack_from("<HHHBBBBBHB", r_0a, 4) == (0xFE80, 0x3000, 0x9000, 10, 1, 1, 2, 0, 280, 0)
     # op 0x0B GET/SET (7 B)：SBC on -> 60 ms（0x41774 仍 280），off -> 280 ms；AAC on -> 80 ms（含延迟 3 次轮询与卡死上限 10 次）
     r_0b_s = _f31(emu_g, 0x0B, bytes([1]))
     assert len(r_0b_s) == 7 and r_0b_s == bytes([0x00, 0x1D, 0x3F, 0x0B, 1]) + struct.pack("<H", 60)
@@ -143,9 +143,12 @@ def _case_u07_adversarial_boundary_matrix(
     assert len(r_0c) == 5 and r_0c == bytes([0x00, 0x1D, 0x3F, 0x0C, 1]) and emu_g.calls.get("bt_pair") == [(0x0C,)]
     assert _f31(emu_g, 0x0C, bytes([0])) == bytes([0x00, 0x1D, 0x3F, 0x8C, 0x05])
     assert _f31(emu_g, 0x0C) == bytes([0x00, 0x1D, 0x3F, 0x8C, 0x05])
-    # op 0x0D SET [0x01] (5 B) & 非法参数拒收
+    # op 0x0D SET [0x01] (5 B) & 非法参数拒收（F-06: 非 TWS 真实 ACL 断连 0x010400FF + Page 1 PDL 清除 + scan=3）
+    emu_g.calls.clear()
     r_0d = _f31(emu_g, 0x0D, bytes([1]))
-    assert len(r_0d) == 5 and r_0d == bytes([0x00, 0x1D, 0x3F, 0x0D, 1]) and len(emu_g.calls.get("bt_clear_pdl", [])) == 1
+    assert len(r_0d) == 5 and r_0d == bytes([0x00, 0x1D, 0x3F, 0x0D, 1])
+    assert emu_g.calls.get("bt_disconnect_acl") == [(0x010400FF,)]
+    assert emu_g.calls.get("bt_set_scan") == [(3,)]
     assert _f31(emu_g, 0x0D, bytes([2])) == bytes([0x00, 0x1D, 0x3F, 0x8D, 0x05])
     # op 0x0E GET/SET (6 B) + LDAC 互斥与 en==0 非法布尔值拒收
     assert _f31(emu_g, 0x0E) == bytes([0x00, 0x1D, 0x3F, 0x0E, 0, 0])  # mp=0, ldac_forced_off=0 (LDAC=1)
@@ -154,12 +157,13 @@ def _case_u07_adversarial_boundary_matrix(
     emu_g.calls.clear()
     assert _f31(emu_g, 0x0E, bytes([0, 0xFF, 0])) == bytes([0x00, 0x1D, 0x3F, 0x8E, 0x05])
     assert _f31(emu_g, 0x0E, bytes([0, 2, 1])) == bytes([0x00, 0x1D, 0x3F, 0x8E, 0x05])
-    assert "bt_multipoint_apply" not in emu_g.calls and "cm_sync" not in emu_g.calls
-    # HID 0x3C sub 4 同样拒绝 en=0 force_disable_ldac=0xFF 且不调 0x1005E66C
+    assert "bt_disconnect_acl" not in emu_g.calls and "cm_sync" not in emu_g.calls
+    # HID 0x3C sub 4 同样拒绝 en=0 force_disable_ldac=0xFF 且不触发非 TWS ACL 断连
     _hid(emu_g, bytes([0x4B, 0x01, 0x3C, 0x04, 0x04, 0x00, 0xFF, 0x00]))
-    assert "bt_multipoint_apply" not in emu_g.calls
+    assert "bt_disconnect_acl" not in emu_g.calls
     r_0e = _f31(emu_g, 0x0E, bytes([1, 1, 0]))
     assert len(r_0e) == 6 and r_0e == bytes([0x00, 0x1D, 0x3F, 0x0E, 1, 1])
+    assert emu_g.calls.get("bt_disconnect_acl") == [(0x010400FF,)]
 
     # HID 0x26 仅允许 len=0 或 page∈{0,1}，严格拒绝 page>=2（禁止静默回退 page=0）
     r_26_0 = _hid(emu_g, bytes([0x4B, 0x80, 0x26, 0x00]))

@@ -7,6 +7,12 @@
 .section .hook_024e34, "ax"
     jal  ra, v2_cfg_boot_load
 
+/* O-1 (0 B 洞位，全三档共享)：消除 stock_led_update 末尾无条件 0x4E541=1 覆写，恢复 stock_led_rgb_commit 脏检测 */
+.section .hook_0285bc, "ax"
+    c.nop
+    c.nop
+    c.nop
+
 #ifdef V2_ENABLE_FULL
 .section .hook_024edc, "ax"
     jal  ra, v2_boot_src_override
@@ -161,8 +167,7 @@ v2_cfg_boot_load:
 
 #ifdef V2_ENABLE_FULL
 /* 7. WS2812B 亮度缩放、自定义 24-bit RGB (mode=1) 与音乐 VU 律动 (mode=2) 过滤（钩子 0x0285B8）
- * 在调用 stock_led_rgb_commit 前保存原始 0x14344/0x14348/0x1434C 至 16 B 对齐栈帧，
- * 返回后立即写回未缩放原值，防止常亮灯态每 5 拍重装期间原地反复缩放造成指数衰减频闪。
+ * O-2 压缩：字节存储栈帧保存 B/G/R 原值；O-5：sltiu t1,t1,2 保留 LED_STATE==0(关) 与 LED_STATE==1(BT 配对呼吸)。
  */
 .globl v2_led_filter_commit
 v2_led_filter_commit:
@@ -185,7 +190,8 @@ v2_led_filter_commit:
     lbu  t1, 0x5c(s0)
     bnez t1, .Lled_do
     lbu  t1, 0x5b(s0)
-    beqz t1, .Lled_do
+    sltiu t1, t1, 2                    /* O-5: 保留 LED_STATE==0 (关闭) 与 LED_STATE==1 (BT 配对蓝呼吸) */
+    bnez t1, .Lled_do
     lbu  t1, V2_CFG_FLAGS_OFF(t0)
     andi t2, t1, V2_FLAG_LED_MODE_MASK /* bit2(CUSTOM_RGB) | bit6(VU_RHYTHM) */
     beqz t2, .Lled_do
@@ -248,7 +254,7 @@ v2_led_vu_scale:
     c.srli a4, 8                       /* eff_scale = ((bri + 1) * (mod + 1)) >> 8 */
     ret
 
-.section .cave_c1_helpers, "ax"
+.section .cave_c11, "ax"
 /* 4b. 持久化 boot 配置前先同步原厂键 0xEB (入参 a0 = 0x4E54C, PROMPT_MUTE SSOT，修 H-3)，复用同一次 cm_sync */
 .globl v2_cfg_save_boot_sync
 v2_cfg_save_boot_sync:
@@ -258,8 +264,8 @@ v2_cfg_save_boot_sync:
     jal  ra, stock_cm_write
     j    v2_cfg_save_body
 
-.section .cave_m4_helpers, "ax"
-/* 2. BT 断连 180 s 超时动态判定（落入 M4 尾部余量，保持 C1/C2 充裕） */
+.section .cave_c23_helpers, "ax"
+/* 2. BT 断连 180 s 超时动态判定（移入 C23 释放 M4 24 B 余量） */
 .globl v2_bt_disc_timeout
 v2_bt_disc_timeout:
     lui  a4, V2_RAM_HI

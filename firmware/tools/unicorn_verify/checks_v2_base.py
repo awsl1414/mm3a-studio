@@ -135,10 +135,18 @@ def _case_u02_module_b_hid_and_flash(xcod: bytes, is_full: bool, profile_id: int
     emu.custom_hooks[0x00026FE0] = stub0("mdelay")
     emu.custom_hooks[FLASH + 0x308CA] = on_cm_write
     emu.custom_hooks[FLASH + 0x307B8] = on_cm_sync
-    emu.custom_hooks[FLASH + 0x21020] = on_set_vol
+    # F-03: 仅桩硬件叶子，让真实 v2_set_vol_ram_only / 0x24648 运行
+    emu.custom_hooks[0x247F0] = lambda e, _a: (e.ret(0), True)[1]
+    emu.custom_hooks[0x25458] = lambda e, _a: (e.record("soft_vol", e.u.reg_read(A0)), e.ret(0), True)[2]
+    emu.u.mem_write(0xE0938, b"\x82\x80")
+    emu.custom_hooks[0xE0938] = lambda e, _a: (e.ret(0), True)[1]
+    emu.write_u(0x4E4FA, 1, 1)
     emu.custom_hooks[FLASH + 0x0C014] = on_uac_mute
     emu.custom_hooks[FLASH + 0x28560] = stub0("led_update")
-    emu.custom_hooks[FLASH + 0x5D9BE] = lambda e, _a: (e.ret(2), True)[1]
+    # F-02: 严禁桩掉 0x1005D9BE；初始化非 TWS 连接态 (0x142A2=0, 0x4131C=6) 让真 RV32IMC 返回 1
+    emu.write_u(0x142A2, 0, 1)
+    emu.write_u(0x4003E, 1, 1)
+    emu.write_u(0x4131C, 6, 1)
 
     # 初始化默认 v2_cfg_t 镜像
     emu.u.mem_write(0x2BBE0, fot_tool.encode_v2_cfg(fot_tool.V2Cfg()))
@@ -255,11 +263,14 @@ def _case_u02_module_b_hid_and_flash(xcod: bytes, is_full: bool, profile_id: int
         r24_boot, _ = send_hid(bytes([HID_REPORT_ID, HID_OP_READ, 0x24, 0x00]))
         assert r24_boot is not None and r24_boot[:7] == bytes([0x4B, 0x80, 0x24, 0x03, 12, 0, 100])
         emu.calls.clear()
+        emu.write_u(0x4E575, 0, 1)
         send_hid(bytes([HID_REPORT_ID, HID_OP_WRITE, 0x24, 0x02, 75, 1]))
-        assert emu.calls.get("bsp_set_volume") == [(75,)]
+        assert emu.read_u(0x4E4F1) == 75 and emu.read_u(0x6200D) == 75
+        assert emu.read_i16(0x6200A) == (75 - 100) * 128
+        assert len(emu.calls.get("soft_vol", [])) == 1
         assert len(emu.calls.get("uac_mute", [])) == 1
-        assert "cm_sync" not in emu.calls
-        assert (emu.read_u(0x4E575) & 0x02) == 0x02
+        assert "cm_write" not in emu.calls and "cm_sync" not in emu.calls
+        assert (emu.read_u(0x4E575) & 0x0A) == 0x02  # bit1 mute=1, bit3 lazy-save=0 (F-03)
         r24, _ = send_hid(bytes([HID_REPORT_ID, HID_OP_READ, 0x24, 0x00]))
         assert r24 is not None and r24[:7] == bytes([0x4B, 0x80, 0x24, 0x03, 75, 1, 100])
 
@@ -275,7 +286,7 @@ def _case_u02_module_b_hid_and_flash(xcod: bytes, is_full: bool, profile_id: int
         r26_p1, _ = send_hid(bytes([HID_REPORT_ID, HID_OP_READ, 0x26, 0x01, 0x01]))
         assert r26_p1 is not None and r26_p1[:6] == bytes([0x4B, 0x80, 0x26, 24, 0x21, 0x01])
         assert struct.unpack_from("<HHHBB", r26_p1, 6) == (0x1234, 0xFE10, 0x5678, 10, 0x02)
-        assert r26_p1[14] == 2  # bt_conn_state
+        assert r26_p1[14] == 1  # bt_conn_state (非桩化 0x1005D9BE 真值: 0=未连, 1=已连)
         assert r26_p1[15] == 18 and r26_p1[16] == 0x03 and r26_p1[17] == 100  # max_peq_bands=18, CAP_PEQ_18BAND|CAP_FINE_VOL_100, vol_max=100
         extra = {
             "hid_39_get": r39[:5].hex(),
@@ -357,7 +368,7 @@ def _case_u03_sleep_led_nvram(xcod: bytes, is_full: bool) -> dict:
 
     emu_led.custom_hooks[FLASH + 0x284C0] = on_led_rgb_commit
     emu_led.u.reg_write(S0, 0x4E4EC)
-    emu_led.write_u(0x4E547, 1, 1)  # LED_STATE != 0
+    emu_led.write_u(0x4E547, 2, 1)  # LED_STATE >= 2 (常规工作态；0=关灯，1=BT 配对呼吸由 O-5 保留)
     emu_led.write_u(0x4E548, 0, 1)  # LED_BLANK == 0
     # 熄灯 bri=0：提交值必须为 (0,0,0)，返回后必须还原原始未缩放 (0x56, 0x34, 0x12)
     emu_led.u.mem_write(0x2BBE0, fot_tool.encode_v2_cfg(fot_tool.V2Cfg(flags=0x00, led_brightness=0)))
@@ -388,7 +399,7 @@ def _case_u03_sleep_led_nvram(xcod: bytes, is_full: bool) -> dict:
         fot_tool.encode_v2_cfg(fot_tool.V2Cfg(flags=0x40, led_brightness=0, custom_rgb=vu_base_rgb)),
     )
     emu_led.write_u(0x14368, 0xFFFF, 2)
-    emu_led.write_u(0x4E547, 1, 1)
+    emu_led.write_u(0x4E547, 2, 1)
     emu_led.write_u(0x4E548, 0, 1)
     emu_led.run(FLASH + 0x285B8, stop=FLASH + 0x285BC, check_callee_saved=True)
     assert committed_rgbs[-1] == (0, 0, 0), f"VU 律动 bri=0 未全黑：{committed_rgbs[-1]}"
@@ -781,7 +792,11 @@ def _case_u04_guard_v2_and_gaia_f31(xcod: bytes, is_full: bool, profile_id: int)
 
     # GAIA F31 (0x3E/0x3F) 端到端分发（op 0x01..0x09，确保 op 0x07 严格 ==20 B）
     emu_g.write_u(0x402B7, 100, 1)
-    emu_g.custom_hooks[FLASH + 0x21020] = lambda e, _a: (e.write_u(0x4E4F1, e.u.reg_read(A0) & 0xFF, 1), e.ret(0), True)[2]
+    emu_g.write_u(0x4E4FA, 1, 1)
+    emu_g.custom_hooks[0x247F0] = lambda e, _a: (e.ret(0), True)[1]
+    emu_g.custom_hooks[0x25458] = lambda e, _a: (e.record("soft_vol", e.u.reg_read(A0)), e.ret(0), True)[2]
+    emu_g.u.mem_write(0xE0938, b"\x82\x80")
+    emu_g.custom_hooks[0xE0938] = lambda e, _a: (e.ret(0), True)[1]
     def on_uac_mute_g(e: RV32Emulator, _a: int) -> bool:
         m = e.u.reg_read(A0) & 0xFF
         flags = e.read_u(0x4E575)
@@ -824,8 +839,12 @@ def _case_u04_guard_v2_and_gaia_f31(xcod: bytes, is_full: bool, profile_id: int)
     r_sslp_bad = send_f31(0x02, bytes([1]) + struct.pack("<H", 30))
     assert r_sslp_bad == bytes([0x00, 0x1D, 0x3F, 0x82, 0x05])
     assert len(emu_g.calls.get("cm_sync", [])) == 0
+    emu_g.calls.clear()
+    emu_g.write_u(0x4E575, 0, 1)
     r_vol = send_f31(0x04, bytes([75, 0]))
     assert r_vol == bytes([0x00, 0x1D, 0x3F, 0x04, 75, 0])
+    assert "cm_write" not in emu_g.calls and "cm_sync" not in emu_g.calls
+    assert (emu_g.read_u(0x4E575) & 0x08) == 0, "F-03: F31 op 0x04 persist=0 严禁置位 0x4E575 bit3"
     r_gvol = send_f31(0x03)
     assert r_gvol == bytes([0x00, 0x1D, 0x3F, 0x03, 75, 0, 100])
     r_led = send_f31(0x06, bytes([1, 128, 10, 20, 30, 0]))

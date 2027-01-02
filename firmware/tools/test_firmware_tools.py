@@ -144,7 +144,7 @@ class TestManifestLoader(unittest.TestCase):
         self.assertEqual(mf.schema_version, 1)
         self.assertEqual(mf.expected_fot_size_bytes, 857088)
         self.assertEqual(mf.rom_product_id, 0xC6A3A868)
-        self.assertEqual(len(mf.code_caves), 29)
+        self.assertEqual(len(mf.code_caves), 32)
         for cid, exp in (
             ("R2", (0x0033B4, 0x0033FF, 76)),
             ("M4", (0x01EE80, 0x01EFEB, 364)),
@@ -154,6 +154,9 @@ class TestManifestLoader(unittest.TestCase):
             ("C19", (0x02F628, 0x02F6FF, 216)),
             ("C20", (0x023CBC, 0x023DF3, 312)),
             ("C21", (0x0244BC, 0x0245F3, 312)),
+            ("C22", (0x019500, 0x0195FF, 256)),
+            ("C23", (0x03EE90, 0x03F027, 408)),
+            ("C24", (0x048850, 0x0489BF, 368)),
             ("C9", (0x04422C, 0x0443FF, 468)),
             ("C10", (0x01BC44, 0x01BDFF, 444)),
             ("C11", (0x04194C, 0x041AFF, 436)),
@@ -677,7 +680,7 @@ Idx Name              Size     VMA      Type
                 f"{pname} C19 缺少全三档共享 Page 8 0x800 安全直通段模板 Peaking(1000Hz, Q=1.0, 0dB)",
             )
             if pname == "v2-lite":
-                for isolated_cave in ("R2", "C16", "C17", "C7", "C10", "C15"):
+                for isolated_cave in ("R2", "C16", "C17", "C23", "C7", "C10", "C15"):
                     self.assertNotIn(isolated_cave, b1["requiredCaves"])
             hard_rst = anchors["ota_wdt_hard_reset"]
             self.assertEqual(hard_rst["xcodOffset"], 0x01B6CA)
@@ -689,7 +692,7 @@ Idx Name              Size     VMA      Type
             )
             c3_chunks = [chunk for chunk in b1["patches"] if chunk.get("cave") == "C3"]
             c3_total = sum(len(chunk["patchBytes"]) for chunk in c3_chunks)
-            expected_c3 = 112 if pname == "v2-lite" else 504
+            expected_c3 = 36 if pname == "v2-lite" else 488
             self.assertEqual(
                 c3_total,
                 expected_c3,

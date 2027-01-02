@@ -132,11 +132,16 @@ def _verify_a2_no_nvram_c0_leak(xcod: bytes) -> dict[str, object]:
     assert fot_tool.verify_v2_cfg_bytes(c0_blob)
     assert (c0_blob[3] & 0x20) == 0x00, f"A2 NVRAM 0xC0 泄漏了 usb_keepalive bit5：flags={c0_blob[3]:#x}"
 
-    # 5) M-1a: 退出 USB 模式 (0x1001FCCC -> v2_pop_usb_exit) 必须自动清除易失 0x2BBDF bit3，防永久粘滞
-    emu.custom_hooks[FLASH + 0x89910] = lambda e, _a: (e.record("usb_uac_stop"), e.ret(0), True)[2]
+    # 5) H-1 / M-1a: 切入非 USB 模式 (0x1001E460 -> v2_pop_run_pre_hook，覆盖 MODE 19 退出与 usbdev 提前退出)
+    #    必须自动清除易失 0x2BBDF bit3；而在 MODE 19 -> MODE 6 (USB 枚举完成) 期间必须保持 bit3 不被误清！
     emu.custom_hooks[0x00026FE0] = lambda e, _a: (e.ret(0), True)[1]
-    emu.run(FLASH + 0x1FCCC, stop=FLASH + 0x1FCD0, check_callee_saved=True)
-    assert (emu.read_u(0x0002BBDF) & 0x08) == 0x00, "M-1: v2_pop_usb_exit 未清除易失 POP_BLE_USB_KA_TMP"
+    emu.custom_hooks[FLASH + 0x1E650] = lambda e, _a: (e.ret(0), True)[1]
+    emu.write_u(0x4E4C0, 6, 1)
+    emu.run(FLASH + 0x1E460, stop=FLASH + 0x1E464, check_callee_saved=True)
+    assert (emu.read_u(0x0002BBDF) & 0x08) == 0x08, "H-1: MODE 19->6 不得提前清除 POP_BLE_USB_KA_TMP"
+    emu.write_u(0x4E4C0, 7, 1)  # 离开 USB 切入 AUX
+    emu.run(FLASH + 0x1E460, stop=FLASH + 0x1E464, check_callee_saved=True)
+    assert (emu.read_u(0x0002BBDF) & 0x08) == 0x00, "H-1: 切离 USB 模式后 v2_pop_run_pre_hook 未清除 POP_BLE_USB_KA_TMP"
     emu.u.reg_write(A5, 19)
     emu.run(FLASH + 0x242E0, stop=DONE, seed_sentinels=True)
     assert emu.u.reg_read(T1) == 0, "M-1: 退出 USB 后 is_background(19) 应归零"

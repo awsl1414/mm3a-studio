@@ -8,13 +8,74 @@
  */
 #include "v2_common.inc"
 
+/* MED-06: 钳位冷启/应用 PEQ 正 PRE_GAIN (>0 -> 0 dB) */
+.section .hook_0267c6, "ax"
+    jal  ra, v2_peq_pregain_clamp
+
+/* HIGH-01 Defect C (0 B 洞位): 96 kHz 分支频率加载 lh -> lhu，解锁 32,768..47,999 Hz */
+.section .hook_0268b8, "ax"
+    lhu  a0, 0x2ea(s0)
+
 .section .hook_026918, "ax"
     jal  ra, v2_peq_biquad_safe
+
+/* HIGH-01 Defects B+C: 48 kHz 改无符号 lhu 并补齐 192 kHz (0x0C) / 176.4 kHz (0x0D) 精确 Fs 计算 */
+.section .hook_026980, "ax"
+    j    v2_peq_fs_ext
+    c.nop
 
 .section .hook_0269a2, "ax"
     jal  ra, v2_peq_write_800_safe
 
-.section .cave_c18_peq, "ax"
+.section .cave_c24_peq, "ax"
+
+/* 钳位正 PRE_GAIN (MED-06)：0x100267C6 挂钩，保留 s6 与其它寄存器 */
+.globl v2_peq_pregain_clamp
+v2_peq_pregain_clamp:
+    lh   a0, 0x2ec(s6)
+    blez a0, 1f
+    c.li a0, 0
+1:
+    ret
+
+/* 扩展 PEQ Fs 计算 (HIGH-01 Defects B+C)：
+ * 入口 a5 = SYS_SR_CUR (!= 0x0A)：
+ *   - 0x00 (48 kHz)：lhu a0, 0x2ea(s0) -> 跳回原厂 0x10026986 (freq / 48000.0)
+ *   - 0x0C (192 kHz)：freq / (96000.0 * 2) = 0x17E78 hi + 0x00100000
+ *   - 0x0D (176.4 kHz)：freq / (44100.0 * 4) = 0x17E88 hi + 0x00200000
+ *   - 其它未知码：跳回 0x100268D2 走单位直通
+ */
+.globl v2_peq_fs_ext
+v2_peq_fs_ext:
+    c.bnez a5, 1f
+    lhu  a0, 0x2ea(s0)
+    j    stock_peq_fs48_resume
+1:
+    addi a4, a5, -0x0C
+    sltiu a3, a4, 2
+    c.beqz a3, .Lpeq_fs_skip
+    lhu  a0, 0x2ea(s0)
+    jal  ra, stock_peq_floatsidf
+    lui  a4, SYS_HI
+    lbu  a4, SAMPLE_RATE_LO(a4)
+    c.addi a4, -0x0C
+    c.lui a5, 0x18
+    c.bnez a4, 2f
+    lw   a2, -0x188(a5)                /* 96000.0 lo @ 0x17E78 */
+    lw   a3, -0x184(a5)                /* 96000.0 hi @ 0x17E7C */
+    lui  a4, 0x100                     /* exponent +1 -> 192000.0 */
+    c.j  3f
+2:
+    lw   a2, -0x178(a5)                /* 44100.0 lo @ 0x17E88 */
+    lw   a3, -0x174(a5)                /* 44100.0 hi @ 0x17E8C */
+    lui  a4, 0x200                     /* exponent +2 -> 176400.0 */
+3:
+    c.add a3, a4
+    j    stock_peq_fnorm_div
+.Lpeq_fs_skip:
+    j    stock_peq_fnorm_skip
+
+.section .cave_c24_peq, "ax"
 
 /* 调用点 (a1,a2)=double(freq/Fs), (a3,a4)=double(q), (a5,a6)=double(gain_db), a7=type_internal；
  * t0 在 0x10026178 入口被覆写，t1 在返回后 0x1002691C 立即被覆写，均可安全用作临时寄存器。
@@ -95,8 +156,8 @@ v2_peq_fill_flat:
 .Lflat_band_1k_q1:
     .byte 0x03, 0xE8, 0x10, 0x00, 0x00, 0x00, 0x00
 
-/* ===== 全三档共享 Page 8 0x800 (60 B) 栈副本安全落盘清洗（C3 共享区）===== */
-.section .cave_c3_peq, "ax"
+/* ===== 全三档共享 Page 8 0x800 (60 B) 栈副本安全落盘清洗（落 C24 释放 C3 余量）===== */
+.section .cave_c24_peq, "ax"
 .globl v2_peq_write_800_safe
 v2_peq_write_800_safe:
     jalr t0, tp, 0x84                  /* push ra, s0 */

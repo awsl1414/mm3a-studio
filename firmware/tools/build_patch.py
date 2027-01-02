@@ -93,6 +93,9 @@ SECTION_TO_CAVE_ID: dict[str, str] = {
     ".cave_c19": "C19",
     ".cave_c20": "C20",
     ".cave_c21": "C21",
+    ".cave_c22": "C22",
+    ".cave_c23": "C23",
+    ".cave_c24": "C24",
     ".cave_m1": "M1",
     ".cave_m2": "M2",
     ".cave_m3": "M3",
@@ -679,6 +682,13 @@ def compile_asm_patches(
                 if len(blob) > cave.size_bytes:
                     raise ValueError(
                         f"洞位溢出：{cave_id} ({sec_name}) 实际 {len(blob)} B > 容量 {cave.size_bytes} B"
+                    )
+                free_bytes = cave.size_bytes - len(blob)
+                if cave_id != "M3" and free_bytes < 8:
+                    print(
+                        f"⚠ 洞位余量预警（{profile.profile_id}）：{cave_id} 仅余 {free_bytes} B "
+                        f"（{len(blob)}/{cave.size_bytes} B，< 8 B 警戒线）",
+                        file=sys.stderr,
                     )
                 compiled.append(
                     PatchEntry(

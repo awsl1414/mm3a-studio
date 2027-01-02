@@ -11,13 +11,15 @@
 .section .hook_021f52, "ax"
     jal  ra, v2_bt_cfg_post_init
 
-.section .hook_0237c0, "ax"
-    jal  ra, v2_acm_reinit_with_bal
-
-.section .hook_024e82, "ax"
-    jal  ra, v2_acm_reinit_with_bal
-
 .section .cave_c11, "ax"
+
+/* Pillar 5.1: 共享 0xD0 NVRAM 读写参数与魔数头装载助手（回收 C11 余量） */
+.Lext_cm_args:
+    c.mv a0, sp
+    li   a1, V2_NVRAM_EXT_KEY
+    c.li a2, V2_NVRAM_SIZE
+    li   a3, (V2_EXT_SCHEMA_VER << 16) | V2_EXT_MAGIC_U16
+    ret
 
 /* 1. 冷启加载 v2_cfg_ext (0xD0..0xDF)：损坏或空闪存仅初始化 RAM（0 次 Flash 写入） */
 .globl v2_cfg_ext_boot_load
@@ -25,9 +27,7 @@ v2_cfg_ext_boot_load:
     jalr t0, tp, 0x84                  /* push ra, s0 */
     c.addi sp, -16
     lui  s0, V2_RAM_HI
-    c.mv a0, sp
-    li   a1, V2_NVRAM_EXT_KEY
-    c.li a2, V2_NVRAM_SIZE
+    c.jal .Lext_cm_args
     jal  ra, stock_cm_read
 
     c.lwsp a4, 0(sp)
@@ -81,8 +81,8 @@ v2_cfg_ext_save_sync:
     jalr t0, tp, 0x84                  /* push ra, s0 */
     c.addi sp, -16
     lui  s0, V2_RAM_HI
-    li   a4, (V2_EXT_SCHEMA_VER << 16) | V2_EXT_MAGIC_U16
-    c.swsp a4, 0(sp)
+    c.jal .Lext_cm_args
+    c.swsp a3, 0(sp)
     lbu  a4, V2_VOL_EXT_FLAGS_OFF(s0)
     c.andi a4, V2_EXT_FLAG_VALID_MASK  /* 严格剥离易失运行态 bits[3:2]，绝不泄漏至 NVRAM 0xD0 */
     sb   a4, 3(sp)
@@ -96,9 +96,7 @@ v2_cfg_ext_save_sync:
     c.li a1, 15
     jal  ra, v2_crc8
     sb   a0, 15(sp)
-    c.mv a0, sp
-    li   a1, V2_NVRAM_EXT_KEY
-    c.li a2, V2_NVRAM_SIZE
+    c.jal .Lext_cm_args
     jal  ra, stock_cm_write
     jal  ra, stock_cm_sync
     c.addi16sp sp, 16
@@ -135,18 +133,7 @@ v2_bt_cfg_post_init:
 1:
     jalr zero, tp, 0xc2
 
-/* 5. stock_acm_i2s_reinit 包装：嵌套持锁 POP_DEFER_UNMUTE 贯穿功放重载 + 平衡/单声道恢复，仅末尾单次受控解静音 */
-.globl v2_acm_reinit_with_bal
-v2_acm_reinit_with_bal:
-    jalr t0, tp, 0x84                  /* push ra, s0 */
-    jal  t1, v2_pop_defer_enter_t1
-    c.mv s0, a3                        /* s0 = 外层是否已持锁 POP_DEFER_UNMUTE */
-    jal  ra, stock_acm_i2s_reinit
-    jal  ra, v2_pop_reapply_amp_state
-    c.mv a0, s0
-    jal  ra, v2_pop_defer_exit
-    jalr zero, tp, 0xbe                /* pop ra, s0, ret */
-
+/* 5. 平衡重应用助手（OPT-01: 已由 v2_acm_init_unmute_gate 统一托管，覆盖全部 6 路 stock_acm_init_all） */
 .globl v2_acm_reapply_balance
 v2_acm_reapply_balance:
     lui  a5, V2_RAM_HI
@@ -211,7 +198,7 @@ v2_apply_vol:
 
 .Lv_abs_run:
     c.mv a0, s2
-    jal  ra, stock_bsp_set_volume
+    jal  ra, v2_set_vol_ram_only       /* F-03: persist=0 真零磨损（不调 cm_write，不置 0x4E575 bit3） */
     c.li a4, 2
     bltu s1, a4, .Lv_ok
     lbu  a0, 1(s0)
@@ -225,6 +212,10 @@ v2_apply_vol:
     c.beqz a4, .Lv_ok
     jal  ra, v2_nvram_vol_save
     jal  ra, stock_cm_sync
+    lui  a5, SYS_HI
+    lbu  a4, SYS_FLAGS_LO(a5)
+    c.andi a4, -9                      /* 清除 0x4E575 bit3，避免 6 s 后二次重复 cm_sync */
+    sb   a4, SYS_FLAGS_LO(a5)
     c.j  .Lv_ok
 
 .Lv_rel:
@@ -252,7 +243,7 @@ v2_apply_vol:
     bge  t0, a0, 4f
     c.mv a0, t0
 4:
-    jal  ra, stock_bsp_set_volume
+    jal  ra, v2_set_vol_ram_only       /* F-03: 相对步进纯 RAM 生效，零 cm_write / 零 0x4E575 bit3 */
     bge  zero, s2, .Lv_ok
     c.li a4, 3
     bltu s1, a4, 5f
@@ -291,5 +282,24 @@ v2_apply_vol:
     c.andi a4, SYS_MUTE_BIT
     seqz a0, a4
     c.j  v2_apply_mute
+
+/* F-03: 真零 Flash 磨损纯 RAM 音量写入（更新 0x4E4F1 + Q15 增益 + UAC 缓存，零 cm_write / 零 0x4E575 bit3） */
+.section .cave_c23_vol, "ax"
+.globl v2_set_vol_ram_only
+v2_set_vol_ram_only:
+    jalr t0, tp, 0x84                  /* push ra, s0 */
+    c.mv s0, a0
+    lui  t0, 0x24
+    jalr ra, 0x7F0(t0)                 /* FUN_ram_000247f0() 忙检 */
+    c.bnez a0, 1f
+    c.mv a0, s0
+    lui  t0, 0x24
+    jalr ra, 0x648(t0)                 /* FUN_ram_00024648(vol) -> v2_vol_to_q15 */
+1:
+    lui  a5, SYS_HI
+    sb   s0, MASTER_VOL_LO(a5)
+    c.mv a0, s0
+    jal  ra, v2_vol_sync_uac_a0
+    jalr zero, tp, 0xbe
 
 #endif

@@ -45,7 +45,7 @@ REQUIRED_FORBIDDEN_COMMANDS: tuple[tuple[str, int], ...] = (
     ("usb_hid_0x4b", 0x3A),
     ("usb_msc_scsi", 0xF0),
 )
-EXPECTED_CAVE_COUNT = 29
+EXPECTED_CAVE_COUNT = 32
 EXPECTED_PROFILE_IDS: dict[int, str] = {
     1: "v2-lite",
     2: "v2-full",

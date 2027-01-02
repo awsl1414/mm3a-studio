@@ -64,7 +64,7 @@ v2_bg_allowlist_f5:
     c.li t3, 1
     jr   t1
 
-.section .cave_c12_led, "ax"
+.section .cave_c3_helpers, "ax"
 
 /* v2_apply_sleep_tmo_buf(a0=buf_ptr, a1=len) -> a0=0/1（支持 [lo, hi] 默认 persist=1 或 [lo, hi, persist]） */
 .globl v2_apply_sleep_tmo_buf
@@ -89,9 +89,9 @@ v2_apply_sleep_tmo_buf:
     c.li a0, 1
     c.j  .Lpop_c17
 
-.section .cave_c6_vu, "ax"
+.section .cave_c23_helpers, "ax"
 
-/* v2_set_sleep_tmo_ram(a0=buf_ptr, a1=len) -> a0=0/1（仅校验并写入 RAM，不触发刷盘） */
+/* v2_set_sleep_tmo_ram(a0=buf_ptr, a1=len) -> a0=0/1（校验写入 RAM 并清零静音计数器与 LED_BLANK，修 M-1；移入 C23 释放 C6 余量） */
 .globl v2_set_sleep_tmo_ram
 v2_set_sleep_tmo_ram:
     c.li a4, 2
@@ -108,6 +108,11 @@ v2_set_sleep_tmo_ram:
 1:
     lui  a2, V2_RAM_HI
     sh   a5, V2_CFG_SLEEP_TMO_OFF(a2)
+    c.lui a3, 0x14
+    sh   zero, 0x244(a3)               /* M-1: 重置数字静音计数 0x14244 */
+    lui  a4, SYS_HI
+    sh   zero, ANALOG_SILENCE_LO(a4)   /* M-1: 重置模拟静音计数 0x4E55E */
+    sb   zero, LED_BLANK_LO(a4)        /* M-1: 清除 LED_BLANK 0x4E548 */
     c.li a0, 0
     ret
 .Lret1_leaf:
@@ -209,6 +214,13 @@ v2_apply_boot:
     beq  a5, a3, 3f
     ori  a4, a4, V2_FLAG_BOOT_OVR
 3:
+    /* M-3: 先将实时 0x4E54C (PROMPT_MUTE) 同步至 a4 bit3，避免短帧 v2_apply_boot 回滚原厂 GAIA F14 改动 */
+    lui  a3, SYS_HI
+    lbu  a3, PROMPT_MUTE_LO(a3)
+    c.andi a4, ~V2_FLAG_PROMPT_MUTE
+    c.beqz a3, 31f
+    ori  a4, a4, V2_FLAG_PROMPT_MUTE
+31:
     c.li a3, 3
     bltu a1, a3, 4f
     /* 保留位 bit7 (0x80) 必须在写 RAM/NVRAM 前零副作用拒收，严禁静默掩码 */
@@ -328,6 +340,9 @@ v2_gaia_f31_mux:
 .Lf31_in:
     c.li a4, 2
     bgeu s2, a4, .Lf31_done
+    bnez s2, 1f                        /* C-1: Classic SPP (s2==0) 传入 payload_len，归一化为 4+payload_len */
+    c.addi s1, 4
+1:
     c.li a4, 4
     bltu s1, a4, .Lf31_done
     lbu  a4, 0(s0)
@@ -494,7 +509,7 @@ v2_gaia_f31_op10_save:
     c.li a1, 1
     c.j  .Lf_snd
 
-/* GAIA F31 op 0x0E SET 专用尾部：先发 ACK 回复再调 0x1005E66C（对齐原厂 GAIA F16 时序） */
+/* GAIA F31 op 0x0E SET 专用尾部：先发 ACK 回复再执行非 TWS 真实 ACL 断连 (F-01) */
 .globl v2_gaia_f31_send_then_mp
 v2_gaia_f31_send_then_mp:
     sb   a1, 3(sp)
@@ -502,7 +517,7 @@ v2_gaia_f31_send_then_mp:
     c.mv a0, sp
     jal  ra, stock_gaia_send
     c.addi16sp sp, 32
-    jal  ra, stock_bt_multipoint_apply
+    jal  ra, v2_bt_disconnect_acl_safe
     c.j  .Lf31_done
 
 .section .cave_c17_helpers, "ax"
@@ -543,15 +558,14 @@ v2_fill_vu_14b:
     sb   a0, 11(s0)
     c.srli a0, 8
     sb   a0, 12(s0)
-    jal  ra, stock_bt_game_get
+    jal  ra, v2_bt_game_get_live
     sb   a0, 13(s0)
     jalr zero, tp, 0xbe
 
 .section .cave_c14, "ax"
 
 /* 共享 BT 游戏模式控制：a0=en(0/1), a1=persist(0/1) -> a0=0/1
- * 向高优先级 "bts" 投递真控制消息 BT_CTL_LOW_LATENCY_EN(0x2B) / DIS(0x2C)，
- * 随后做有界同步轮询（至多 10 × 2 ms = 20 ms），确保 F31 op 0x0B / HID 0x3C 立即读回更新后的状态与 0x40ACC。
+ * H-2: 当 BT 栈关闭 (0x4003E==0) 时跳过 stock_bt_send_msg 与 20 ms 轮询，仅写运行态 V2_RUN_BT_GAME (+可选 NVRAM)。
  */
 .globl v2_apply_bt_game_mode
 v2_apply_bt_game_mode:
@@ -561,6 +575,9 @@ v2_apply_bt_game_mode:
     jalr t0, tp, 0x7a                  /* push ra, s0, s1 */
     c.mv s0, a0
     addi s1, a1, 20                    /* 低位存 persist(0/1)，高位计数 10 次退避轮询 */
+    lui  a4, 0x40
+    lbu  a4, 0x03e(a4)
+    c.beqz a4, .Lgm_synced             /* H-2: BT 栈停止 -> 零阻塞直接落运行态与可选 NVRAM */
     addi a0, zero, 0x2C
     c.sub a0, s0                       /* s0=1 -> 0x2B (LOW_LATENCY_EN), s0=0 -> 0x2C (LOW_LATENCY_DIS) */
     jal  ra, stock_bt_send_msg
@@ -579,8 +596,7 @@ v2_apply_bt_game_mode:
     c.j  .Lext_flag_commit
 
 /* 共享 BT 一拖二 Labs 控制：a0=en, a1=force_disable_ldac, a2=persist -> a0=0/1
- * 同步更新 0x17E54 与运行态 0x21748 (max_acl_link)、LDAC 能力位 0x17E4E bit6 及会话/持久标志，
- * 不主动调 stock_bt_multipoint_apply（由调用方按时序调用）。
+ * H-3: 若当前 bt_game_mode==1，热切一拖二同步重算 0x40ACC 延迟基底 (+40 ms / +20 ms AAC)。
  */
 .globl v2_apply_bt_multipoint
 v2_apply_bt_multipoint:
@@ -613,6 +629,7 @@ v2_apply_bt_multipoint:
     andi a4, a4, -0x41                 /* 同步清除 A2DP LDAC 能力位 0x17E4E bit6 */
     sh   a4, -0x1b2(a5)
 22:
+    jal  ra, v2_mp_refresh_latency_s0  /* H-3: 游戏模式激活时实时刷新 0x40ACC */
     c.li a2, 0                         /* shift=0 -> bit0(持久) & bit2(会话运行态) */
 /* 共享 0x2BBF1 会话/持久双位提交：s0=en(0/1), s1=persist(0/1), a2=shift(0=mp,1=gm) */
 .Lext_flag_commit:
@@ -767,7 +784,7 @@ v2_gaia_f31_v21_dispatch:
     jal  ra, v2_apply_bt_game_mode
     c.bnez a0, .Lf_err_j
 .Lf_gm_rd:
-    jal  ra, stock_bt_game_get
+    jal  ra, v2_bt_game_get_live
     sb   a0, 8(sp)
     jal  ra, stock_bt_latency_get
     sb   a0, 9(sp)
@@ -791,7 +808,7 @@ v2_gaia_f31_v21_dispatch:
     jal  ra, stock_bt_enter_pairing
     c.j  .Lf_ack1
 1:
-    jal  ra, stock_bt_clear_pdl
+    jal  ra, v2_bt_clear_pdl_safe      /* F-06: 非 TWS 真实 ACL 断连 + PDL 清除 */
 .Lf_ack1:
     c.li a4, 1
     sb   a4, 8(sp)
@@ -830,5 +847,28 @@ v2_gaia_f31_v21_dispatch:
 
 .Lf_err_j:
     j    v2_gaia_f31_err_param
+
+/* H-3: 热切一拖二时若 bt_game_mode==1 则立即重算 *(u16*)0x40ACC = *(u16*)0x17EC4 + (s0?40:0) + (codec==2?20:0) */
+.section .cave_c23_bt, "ax"
+.globl v2_mp_refresh_latency_s0
+v2_mp_refresh_latency_s0:
+    jalr t0, tp, 0x8c
+    jal  ra, stock_bt_game_get
+    c.beqz a0, 3f
+    c.lui a5, 0x18
+    lhu  a4, -0x13c(a5)                /* *(u16*)0x17EC4 (60 ms) */
+    c.beqz s0, 1f
+    addi a4, a4, 40
+1:
+    lui  a5, 0x21
+    lbu  a5, 0x711(a5)                 /* codec == 2 (AAC) -> +20 ms */
+    c.addi a5, -2
+    c.bnez a5, 2f
+    addi a4, a4, 20
+2:
+    lui  a5, 0x41
+    sh   a4, -0x534(a5)                /* *(u16*)0x40ACC */
+3:
+    jalr zero, tp, 0xc2
 
 #endif

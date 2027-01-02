@@ -25,9 +25,12 @@ audio_feature:
 #endif
 
 .Lf23_enter:
-    /* 拒绝 transport==2、len<4 或 vendor != 0x001D */
+    /* 拒绝 transport==2、len<4 或 vendor != 0x001D；C-1: Classic SPP (s2==0) 传入 payload_len，归一化为 4+payload_len */
     li   a4, 2
     bgeu s2, a4, .Lf23_done
+    bnez s2, 1f
+    c.addi s1, 4
+1:
     li   a4, 4
     bltu s1, a4, .Lf23_done
     lbu  a4, 0(s0)

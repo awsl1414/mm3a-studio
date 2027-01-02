@@ -20,9 +20,10 @@
 
 .section .cave_c7, "ax"
 
-/* v2-debug HID 0x3D 前置分流：sub 0x80/0x81 走 C10 真 I2C 调试，其余转交 C8 v2_hid_3d_acoustic_cal */
+/* v2-debug HID 0x3D 前置分流：M-5 先执行 v2_hid_chk_s2 校验 s2 >= 4+in[3]，再分派 sub 0x80/0x81 至 C10 */
 .globl v2_dbg_hid_3d_mux
 v2_dbg_hid_3d_mux:
+    jal  ra, v2_hid_chk_s2
     lbu  a4, 3(s0)
     c.beqz a4, .Ldbg_r
     lbu  a3, 4(s0)
@@ -67,9 +68,8 @@ v2_hid_3e_debug_agent:
     c.j  .Ldbg_r
 .Larm_g:
     c.li a1, 3
-    jal  ra, v2_hid_write_hdr
+    jal  ra, v2_hid_write_hdr          /* v2_hid_write_hdr 仅改写 a0/a4，保留 a2=V2_RAM_HI */
     sb   zero, 4(sp)
-    lui  a2, V2_RAM_HI
     lbu  a4, V2_VOL_DEBUG_ARMED_OFF(a2)
     sb   a4, 5(sp)
     lbu  a4, V2_VOL_DBG_HEAD_OFF(a2)
@@ -87,10 +87,9 @@ v2_hid_3e_debug_agent:
     c.j  .Ldbg_r
 .Lrng_g:
     c.li a1, 7
-    jal  ra, v2_hid_write_hdr
+    jal  ra, v2_hid_write_hdr          /* v2_hid_write_hdr 保留 a2=V2_RAM_HI */
     c.li a4, 1
     sb   a4, 4(sp)
-    lui  a2, V2_RAM_HI
     lbu  a4, V2_VOL_DBG_HEAD_OFF(a2)
     sb   a4, 5(sp)
     addi a0, sp, 6
@@ -332,11 +331,9 @@ v2_dbg_acm_i2c_dispatch:
 .globl v2_dbg_i2c_grd_ok
 v2_dbg_i2c_grd_ok:
 .Lgrd_ok:
-    /* 护栏全部通过：切换页并逐字节写入 */
-    c.mv a0, s1
-    c.li a1, 0
+    /* 护栏全部通过：切换页并逐字节写入（Pillar 5.1 复用 .Ldbg_set_page 回收 C10 余量） */
     c.mv a2, s2
-    jal  ra, stock_acm_i2c_write_reg
+    c.jal .Ldbg_set_page
     c.beqz a0, .Li2c_nack_evt
     lbu  s2, 8(s0)                     /* s2 = remaining len */
     addi s0, s0, 9                     /* s0 = data cursor */
@@ -357,10 +354,8 @@ v2_dbg_i2c_grd_ok:
 .Li2c_rd_chk:
     /* sub 0x80 READ：要求 OP == 0x80 */
     bne  a1, a0, .Li2c_blk
-    c.mv a0, s1
-    c.li a1, 0
     c.mv a2, s2
-    jal  ra, stock_acm_i2c_write_reg
+    c.jal .Ldbg_set_page
     c.beqz a0, .Li2c_nack_evt
     lbu  a1, 8(s0)
     c.addi a1, 1
@@ -398,9 +393,10 @@ v2_dbg_i2c_blk:
     j    stock_hid_return
 
 .Ldbg_p0:
+    c.li a2, 0
+.Ldbg_set_page:
     c.mv a0, s1
     c.li a1, 0
-    c.li a2, 0
     j    stock_acm_i2c_write_reg
 
 /* ===== 洞位 C15 调试尾部（仅 v2-debug 链接）：P04 区间分派（0x20..0x2F / 0x7C..0x83） ===== */

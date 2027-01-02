@@ -300,6 +300,8 @@ def create_v2_harness(xcod: bytes) -> tuple[RV32Emulator, dict[str, object]]:
             0xF7: b"\x01",
             0x04: b"\x08",
         },
+        "cm_dirty_page": None,
+        "cm_auto_flushes": [],
         "events": [],
         "i2c_writes": [],
         "acm_regs": {0x58: {}, 0x5C: {}},
@@ -337,6 +339,10 @@ def create_v2_harness(xcod: bytes) -> tuple[RV32Emulator, dict[str, object]]:
 
     def on_cm_read(e: RV32Emulator, _a: int) -> bool:
         ptr, key, sz = e.u.reg_read(A0), e.u.reg_read(A1), e.u.reg_read(A2)
+        page = (key >> 8) & 0xFFFF
+        off = key & 0xFF
+        assert page < 10, f"cm_read 非法页号：page={page} (key={key:#x}, sz={sz})"
+        assert off + sz <= 0xFA, f"cm_read 越界：off={off:#x} + sz={sz} > 0xFA (key={key:#x})"
         nv = state["nvram"]
         blob = nv.get(key, b"\xFF" * sz)
         e.u.mem_write(ptr, blob[:sz].ljust(sz, b"\xFF"))
@@ -346,12 +352,23 @@ def create_v2_harness(xcod: bytes) -> tuple[RV32Emulator, dict[str, object]]:
 
     def on_cm_write(e: RV32Emulator, _a: int) -> bool:
         ptr, key, sz = e.u.reg_read(A0), e.u.reg_read(A1), e.u.reg_read(A2)
+        page = (key >> 8) & 0xFFFF
+        off = key & 0xFF
+        assert page < 10, f"cm_write 非法页号：page={page} (key={key:#x}, sz={sz})"
+        assert off + sz <= 0xFA, f"cm_write 越界：off={off:#x} + sz={sz} > 0xFA (key={key:#x})"
+        dirty_pg = state["cm_dirty_page"]
+        if dirty_pg is not None and dirty_pg != page:
+            # 模拟原厂单页 256 B CM 缓存跨页自动刷盘 (cm_save_page)
+            state["cm_auto_flushes"].append((dirty_pg, page))
+            e.record("cm_auto_flush", dirty_pg, page)
+        state["cm_dirty_page"] = page
         state["nvram"][key] = bytes(e.u.mem_read(ptr, sz))
         e.record("cm_write", key, sz)
         e.ret(0)
         return True
 
     def on_cm_sync(e: RV32Emulator, _a: int) -> bool:
+        state["cm_dirty_page"] = None
         e.record("cm_sync")
         e.ret(0)
         return True
@@ -481,7 +498,12 @@ def create_v2_harness(xcod: bytes) -> tuple[RV32Emulator, dict[str, object]]:
     emu.custom_hooks[FLASH + 0x30868] = on_cm_read
     emu.custom_hooks[FLASH + 0x308CA] = on_cm_write
     emu.custom_hooks[FLASH + 0x307B8] = on_cm_sync
-    emu.custom_hooks[FLASH + 0x21020] = on_bsp_set_vol
+    # F-03: 仅桩硬件叶子 (0x247F0 / 0x25458 / 0xE0938)，让真实 v2_set_vol_ram_only / 0x24648 / 0x10021020 运行
+    emu.custom_hooks[0x247F0] = lambda e, _a: (e.ret(0), True)[1]
+    emu.custom_hooks[0x25458] = lambda e, _a: (e.record("soft_vol", e.u.reg_read(A0)), e.ret(0), True)[2]
+    emu.u.mem_write(0xE0938, b"\x82\x80")
+    emu.custom_hooks[0xE0938] = lambda e, _a: (e.ret(0), True)[1]
+    emu.write_u(0x4E4FA, 1, 1)
     emu.custom_hooks[FLASH + 0x0C014] = on_uac_mute
     emu.custom_hooks[FLASH + 0x28560] = lambda e, _a: (e.record("led_update"), e.ret(0), True)[2]
     emu.custom_hooks[FLASH + 0x1D77C] = on_acm_write_reg
@@ -495,15 +517,8 @@ def create_v2_harness(xcod: bytes) -> tuple[RV32Emulator, dict[str, object]]:
     emu.custom_hooks[FLASH + 0x1D3F8] = on_i2c_wait_ack
     emu.custom_hooks[FLASH + 0x1D61C] = on_i2c_read_byte
     emu.custom_hooks[FLASH + 0x1D462] = on_i2c_send_nack
-    emu.custom_hooks[FLASH + 0x5D9BE] = lambda e, _a: (e.ret(3), True)[1]
-    emu.custom_hooks[FLASH + 0x5D9D6] = lambda e, _a: (e.ret(2), True)[1]
+    # W166 Anti-False-Green: 严禁桩掉 0x1005D9BE / 0x1005D9D6 / 0x1005E66C / 0x1005E1CC / 0x1005E3E6 / 0x1005E1B4！
+    # 让非 TWS (0x142A2=0) 下的真实 RV32IMC 蓝牙查询、ACL 断连与 PDL 清除完整执行。
     emu.custom_hooks[FLASH + 0x5E386] = lambda e, _a: (e.record("bt_stack_init"), e.ret(1), True)[2]
-    emu.custom_hooks[FLASH + 0x5E66C] = lambda e, _a: (
-        state["events"].append(("bt_multipoint_apply",)),
-        e.record("bt_multipoint_apply"),
-        e.ret(0),
-        True,
-    )[3]
-    emu.custom_hooks[FLASH + 0x5E1CC] = lambda e, _a: (e.record("bt_clear_pdl"), e.ret(0), True)[2]
     _attach_real_bt_dispatch(emu, state)
     return emu, state

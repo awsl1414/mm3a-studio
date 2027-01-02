@@ -21,7 +21,10 @@
     j     stock_vol_do_resume
     .option pop
 
-/* ===== 2. UAC1 SET_CUR 闭式换算与 GET_CUR 同步（0x1000CE60，22 B）===== */
+/* ===== 2. UAC1 SET_CUR 0x8000 静音映射 + 闭式换算与 GET_CUR 同步 ===== */
+.section .hook_00ce4c, "ax"
+    j     v2_uac_set_cur_min_chk
+
 .section .hook_00ce60, "ax"
     c.lui a0, 3                        /* 0x3000 */
     addi  a0, a0, 0x240                /* 0x3240 = 12864 = 50.25 dB (四舍五入) */
@@ -32,7 +35,7 @@
     sh    a4, 0xa(a3)                  /* *(i16*)0x6200A = 量化后精确 GET_CUR */
     c.nop
 
-/* ===== 3. USB UAC1 初始化闭式填充 GET_CUR（0x1000D186，14 B）===== */
+/* ===== 3. USB UAC1 初始化闭式填充 GET_CUR 与手动静音位同步 (HIGH-02) ===== */
 .section .hook_00d186, "ax"
     sb    a0, 0xd(s0)                  /* *(u8*)0x6200D = vol */
     addi  a5, a0, -V2_VOL_FINE_MAX     /* vol - 100 */
@@ -40,17 +43,32 @@
     c.nop
     c.nop
 
-/* ===== 4. UAC1 FU2 扬声器音量 MIN = -50.00 dB (0xCE00)（0x1000D29C，2 B）===== */
+.section .hook_00d194, "ax"
+    jal   ra, v2_uac_init_sync_mute
+
+/* ===== 4. UAC1 FU2 扬声器音量 MIN = -50.00 dB (0xCE00) 与 GET_RES = 0.50 dB (0x0080) ===== */
 .section .hook_00d29c, "a"
     .hword 0xCE00
+
+.section .hook_00d2a0, "a"
+    .hword 0x0080
+
+/* ===== 4b. USB 退出音量 NVRAM/UAC 同步 (MED-02) 与 BT 来电铃声 0..16->0..100 缩放 (CRIT-03a) ===== */
+.section .hook_01fd0e, "ax"
+    jal   ra, v2_usb_exit_vol_sync
+    c.nop
+    c.nop
+
+.section .hook_020556, "ax"
+    jal   ra, v2_ringtone_vol_scale
 
 /* ===== 5. AVRCP bsp_change_volume 挂钩（0x10020F8E，4 B）===== */
 .section .hook_020f8e, "ax"
     j     v2_bsp_change_vol_hook
 
-/* ===== 6. 物理后置旋钮 +-2/格（1.0 dB/格，50 格满量程）===== */
-.section .hook_021086, "ax"
-    c.addi a0, 2
+/* ===== 6. 物理后置旋钮 +-2/格（递增自动解静音 MED-03）===== */
+.section .hook_02107e, "ax"
+    j     v2_rotary_vol_inc
 
 .section .hook_021092, "ax"
     c.addi a0, -2
@@ -186,9 +204,80 @@ v2_vol_boot_restore_and_ret:
     c.addi16sp sp, 16
     jalr zero, tp, 0xbe
 
+/* ===== C22 全三档共享音量/UAC1/旋钮修复助手 ===== */
+.section .cave_c22_vol, "ax"
+
+/* 0..16 -> 0..100 提示音/铃声音量换算：a0 = min(a0, 16); return (a0 * 100 + 8) >> 4 */
+.globl v2_vol_scale16_to_100
+v2_vol_scale16_to_100:
+    c.li a4, 16
+    bgeu a4, a0, 1f
+    c.mv a0, a4
+1:
+    addi a5, zero, V2_VOL_FINE_MAX
+    mul  a0, a0, a5
+    c.addi a0, 8
+    c.srli a0, 4
+    ret
+
+/* BT 来电铃声音量缩放 (0x10020556, a5=0x40000)：读 xcfg warning_volume (0x402BA) 并缩放到 0..100 */
+.globl v2_ringtone_vol_scale
+v2_ringtone_vol_scale:
+    lbu  a0, 0x2ba(a5)
+    c.j  v2_vol_scale16_to_100
+
+/* ===== C24 全三档共享 UAC1/旋钮/USB 退出音量修复助手 ===== */
+.section .cave_c24_vol, "ax"
+
+/* UAC1 SET_CUR 下界校验 (0x1000CE4C)：将规范强制静音码 0x8000 (-32768) 映射至 MIN (-12800 -> vol=0) */
+.globl v2_uac_set_cur_min_chk
+v2_uac_set_cur_min_chk:
+    bge  s0, a4, 1f
+    lui  a3, 0xFFFF8                   /* -32768 = (i16)0x8000 */
+    bne  s0, a3, 2f
+    c.mv s0, a4
+1:
+    j    stock_uac_set_cur_max_chk
+2:
+    j    stock_uac_set_cur_reject
+
+/* USB UAC1 初始化同步 (0x4E575 >> 1) & 1 -> 0x6200C (0x1000D194, 保留 s0 与 a5) */
+.globl v2_uac_init_sync_mute
+v2_uac_init_sync_mute:
+    lui  a4, SYS_HI
+    lbu  a4, SYS_FLAGS_LO(a4)
+    c.srli a4, 1
+    c.andi a4, 1
+    sb   a4, 0xc(s0)
+    ret
+
+/* 物理后置旋钮递增 +2 (0x1002107E, MED-03)：钳位至 VOL_MAX，若处于手动静音态自动原子解静音 */
+.globl v2_rotary_vol_inc
+v2_rotary_vol_inc:
+    jalr t0, tp, 0x84                  /* push ra, s0 */
+    c.addi a0, 2
+    lui  a5, 0x40
+    lbu  a5, 0x2b7(a5)
+    bgeu a5, a0, 1f
+    c.mv a0, a5
+1:
+    c.mv s0, a0
+    jal  ra, v2_global_unmute_hook
+    c.mv a0, s0
+    jalr zero, tp, 0xbe
+
+/* USB 退出恢复 0x400D6 -> 0x4E4F1 后同步音量引擎、UAC 缓存与 NVRAM 懒写 (0x1001FD0E, MED-02) */
+.globl v2_usb_exit_vol_sync
+v2_usb_exit_vol_sync:
+    jalr t0, tp, 0x8c
+    lui  t0, 0x24
+    jalr ra, 0x648(t0)                 /* FUN_ram_00024648(a0) */
+    jal  ra, v2_nvram_vol_save
+    jalr zero, tp, 0xc2
+
 #ifdef V2_ENABLE_FULL
-.section .cave_c5_peq, "ax"
-/* 6. HID 0x26 page=1 能力位与动态 VOL_MAX 填充助手（尾调 v2_read_vol_max_at_a0_plus_2，20 B 落 C5） */
+.section .cave_c23_helpers, "ax"
+/* 6. HID 0x26 page=1 能力位与动态 VOL_MAX 填充助手（移入 C23 释放 C5 20 B 余量） */
 .globl v2_hid26_p1_caps
 v2_hid26_p1_caps:
     c.li a4, V2_PEQ_MAX_BANDS

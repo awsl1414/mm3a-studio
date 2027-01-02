@@ -645,8 +645,9 @@ def _verify_uac_ep0_on_xcod(xcod: bytes, *, is_debug: bool = False, fine_vol: bo
     get_res = struct.unpack("<h", ep0_uac_get(0x84, 2, 2))[0]
     get_cur_vol = struct.unpack("<h", ep0_uac_get(0x81, 2, 2))[0]
     get_cur_mute = ep0_uac_get(0x81, 1, 1)[0]
-    assert (get_min, get_max, get_res) == (expected_min_q88, 0, 1), (
-        f"UAC1 MIN/MAX/RES 异常：{(get_min, get_max, get_res)} != {(expected_min_q88, 0, 1)}"
+    expected_res_q88 = 128 if fine_vol else 1
+    assert (get_min, get_max, get_res) == (expected_min_q88, 0, expected_res_q88), (
+        f"UAC1 MIN/MAX/RES 异常：{(get_min, get_max, get_res)} != {(expected_min_q88, 0, expected_res_q88)}"
     )
     assert get_cur_vol == init_cur_q88 and get_cur_mute == 0
 
@@ -811,7 +812,7 @@ def _verify_uac_ep0_on_xcod(xcod: bytes, *, is_debug: bool = False, fine_vol: bo
         assert read_ring_snapshot() == (0, bytes([0xC1, 0xC2, 0xC3, 0xC4, 0xCE]))
         # 6..9) 环回绕覆写验证：GET_MAX(0xC4), GET_RES(0xC4), GET_CUR cs=2(0xC3), OTHER(bReq=0x85 -> 0xCE), OTHER(SET cs=3 -> 0xCE)
         assert struct.unpack("<h", run_ep0_get_checked(0x83, 2, 2, stop_off=0x0DA7E))[0] == 0
-        assert struct.unpack("<h", run_ep0_get_checked(0x84, 2, 2, stop_off=0x0DA7E))[0] == 1
+        assert struct.unpack("<h", run_ep0_get_checked(0x84, 2, 2, stop_off=0x0DA7E))[0] == (128 if fine_vol else 1)
         assert struct.unpack("<h", run_ep0_get_checked(0x81, 2, 2, stop_off=0x0DA7E))[0] == uac_table[dbg_vol_idx]
         run_ep0_get_checked(0x85, 2, 2, stop_off=None)
         run_ep0_set_checked(3, b"\x00", run_data_stage=False)

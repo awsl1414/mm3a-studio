@@ -82,10 +82,10 @@ def check_7_peq_18band_end_to_end(xcod_125: bytes, fot_125: bytes) -> dict:
             lite_img.xcod[anc.xcod_offset : anc.xcod_offset + anc.length_bytes]
             == anc.stock_bytes
         ), f"v2-lite 不得改动 18 段 PEQ 锚点 {aid}"
-    # 全三档共享护栏：v2-lite 必须同样挂载 0x10026918 -> C18 v2_peq_biquad_safe（E-20）
+    # 全三档共享护栏：v2-lite 必须同样挂载 0x10026918 -> 共享洞位 C24 v2_peq_biquad_safe（E-20）
     safe_anc = MANIFEST.anchor_by_id("peq_18band_biquad_safe")
-    c18_cave = MANIFEST.cave_by_id("C18")
-    assert safe_anc is not None and c18_cave is not None
+    c24_cave = MANIFEST.cave_by_id("C24")
+    assert safe_anc is not None and c24_cave is not None
     assert (
         lite_img.xcod[safe_anc.xcod_offset : safe_anc.xcod_offset + safe_anc.length_bytes]
         != safe_anc.stock_bytes
@@ -103,8 +103,8 @@ def check_7_peq_18band_end_to_end(xcod_125: bytes, fot_125: bytes) -> dict:
     if j_imm & (1 << 20):
         j_imm -= 1 << 21
     lite_safe_target = safe_anc.xcod_offset + j_imm
-    assert c18_cave.xcod_start <= lite_safe_target <= c18_cave.xcod_end, (
-        f"v2-lite 0x10026918 目标 {lite_safe_target:#x} 必须落入共享洞位 C18"
+    assert c24_cave.xcod_start <= lite_safe_target <= c24_cave.xcod_end, (
+        f"v2-lite 0x10026918 目标 {lite_safe_target:#x} 必须落入共享洞位 C24"
     )
 
     # 校验 v2-lite 绝不上报 18 段 PEQ 能力（HID 0x26 无回复，F31 0x07 无回复，F5 0x0A05 page=1 仍仅回 60 B 原厂表）

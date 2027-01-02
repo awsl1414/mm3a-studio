@@ -31,23 +31,26 @@ sleep_tick_gate:
 .Lskip_standby:
     j    stock_sleep_exit
 
+/* O-2: 合并 load_tmo_a1 / load_tmo_a3 公共读取体（仅用 t1/t2 辅助，回收 ~10 B R0 余量） */
 .globl load_tmo_a1
 load_tmo_a1:
-    lui  a1, V2_RAM_HI
-    lhu  a1, V2_CFG_SLEEP_TMO_OFF(a1)
-    bnez a1, 1f
-    li   a1, V2_STOCK_SLEEP_TMO
-1:
+    c.jal .Lload_tmo_t2
+    c.mv a1, t2
     jr   t0
 
 .globl load_tmo_a3
 load_tmo_a3:
-    lui  a3, V2_RAM_HI
-    lhu  a3, V2_CFG_SLEEP_TMO_OFF(a3)
-    bnez a3, 1f
-    li   a3, V2_STOCK_SLEEP_TMO
-1:
+    c.jal .Lload_tmo_t2
+    c.mv a3, t2
     jr   t0
+
+.Lload_tmo_t2:
+    lui  t1, V2_RAM_HI
+    lhu  t2, V2_CFG_SLEEP_TMO_OFF(t1)
+    bnez t2, 1f
+    li   t2, V2_STOCK_SLEEP_TMO
+1:
+    ret
 
 #else
 

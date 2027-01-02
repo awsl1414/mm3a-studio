@@ -211,7 +211,7 @@ impl DeviceBackend for MockBackend {
                 average_peak: 8_325,
                 sample_rate_hz: self.snapshot.sample_rate_hz,
                 clipping: false,
-                bt_state: Some(0x02),
+                bt_state: Some(0x01),
                 bt_link_count: Some(1 + u8::from(self.multipoint_labs_enabled)),
                 bt_codec: Some(if self.snapshot.ldac_hires { 5 } else { 0 }),
                 bt_latency_ms: Some(if self.bt_game_mode {

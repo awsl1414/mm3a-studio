@@ -63,6 +63,9 @@
 .section .hook_01ec50, "ax"
     jal  ra, v2_pop_bt_exit
 
+.section .hook_01fa00, "ax"
+    jal  ra, v2_pop_spdif_exit
+
 .section .hook_01faa8, "ax"
     jal  ra, v2_pop_spdif_enter
 
@@ -78,11 +81,14 @@
 .section .hook_01fccc, "ax"
     jal  ra, v2_pop_usb_exit
 
-.section .hook_0236de, "ax"
-    j    v2_mp3_mute_skip
+.section .hook_0236d6, "ax"
+    j    v2_mp3_prompt_guard
 
 .section .hook_024742, "ax"
     jal  ra, v2_hw_unmute_sync_acm
+
+.section .hook_02474a, "ax"
+    j    v2_global_unmute_hook
 
 .section .hook_027022, "ax"
     j    v2_pop_sr_set
@@ -143,9 +149,23 @@ v2_acm_soft_mute_delay:
     jal  t1, v2_pop_flags_mod_t1
     jalr zero, tp, 0xbe                /* pop ra, s0, ret */
 
-/* acm_init_all 末尾解静音门控：若处于 reinit 或 AUX/SPDIF/USB 模式进入窗则暂缓解静音 */
+/* acm_init_all 末尾解静音门控 (0x1001DA88)：
+ * 全 6 路 stock_acm_init_all 调用点自动在静音窗内重放平衡/单声道 (v2-full+) 并归位双片 P00:00=0 (MED-05)，
+ * 随后按 POP_DEFER_UNMUTE | POP_ENTER_DEFER 及用户静音位受控解静音。
+ */
 .globl v2_acm_init_unmute_gate
 v2_acm_init_unmute_gate:
+    jalr t0, tp, 0x8c                  /* push ra */
+#ifdef V2_ENABLE_FULL
+    jal  ra, v2_pop_reapply_amp_state
+#endif
+    jal  ra, v2_acm_restore_p0_both
+    jal  ra, v2_acm_unmute_if_unlocked
+    jalr zero, tp, 0xc2
+
+/* 纯门控解静音（不重放平衡/单声道，供 v2_pop_defer_exit 与 v2_hw_unmute_sync_acm 调用） */
+.globl v2_acm_unmute_if_unlocked
+v2_acm_unmute_if_unlocked:
     jal  t1, v2_pop_flags_get_t1
     c.andi a3, (POP_DEFER_UNMUTE | POP_ENTER_DEFER)
     c.bnez a3, .Lc18_ret
@@ -202,7 +222,7 @@ v2_btn_mode_acm_guard:
 .Lbtn_skip_init:
     c.j  v2_acm_soft_mute_delay
 
-/* func_run_pre 钩子 (0x1001E460)：不清除 0x4E575 bit1，维护模式切入延时门控并在进 MODE 6 时预静音 */
+/* func_run_pre 钩子 (0x1001E460)：不清除 0x4E575 bit1，维护模式切入延时门控、非 USB 模式清除 POP_BLE_USB_KA_TMP (H-1) 并在进 MODE 6 时预静音 */
 .globl v2_pop_run_pre_hook
 v2_pop_run_pre_hook:
     lui  a5, SYS_HI
@@ -210,7 +230,14 @@ v2_pop_run_pre_hook:
     addi a4, a2, -6
     sltiu a4, a4, 4                    /* 1 iff sta ∈ {6(USB), 7(AUX), 8(COAX), 9(OPT)} */
     c.slli a4, 2                       /* bit2 = POP_ENTER_DEFER */
-    c.li a5, ~POP_ENTER_DEFER
+    c.li a5, ~(POP_ENTER_DEFER | POP_BLE_USB_KA_TMP)
+    addi a3, a2, -6
+    c.beqz a3, 1f
+    c.addi a3, -13
+    c.bnez a3, 2f
+1:
+    c.li a5, ~POP_ENTER_DEFER          /* 仅 MODE ∈ {6, 19} 保留 POP_BLE_USB_KA_TMP，退出 MODE 19/提前退出 MODE 6 均自动清除 */
+2:
     jal  t1, v2_pop_flags_mod_t1
     c.addi a2, -6
     c.bnez a2, .Lc18_ret
@@ -224,22 +251,19 @@ v2_hw_unmute_sync_acm:
     jal  t1, v2_pop_flags_get_t1
     c.andi a3, POP_ACM_MUTED
     c.beqz a3, .Lc18_ret_ra
-    c.jal v2_acm_init_unmute_gate
+    c.jal v2_acm_unmute_if_unlocked
 .Lc18_ret_ra:
     jalr zero, tp, 0xc2
 
 /* ============================================================================
- * Cave C19 (0x1002F628..0x1002F6FF, 216 B)：4 路模式包装、静音跳播与共享 PEQ 校验
+ * Cave C19 (0x1002F628..0x1002F6FF, 216 B)：4 路模式退出/切入软静音包装与共享 PEQ 校验
  * ============================================================================ */
 .section .cave_c19, "ax"
 
-/* 4 路模式退出软静音包装（USB 退出时同步清除易失 POP_BLE_USB_KA_TMP，防止单次 BLE 切 USB 永久锁死保活，M-1） */
+/* 4 路模式退出软静音包装（POP_BLE_USB_KA_TMP 统一由 v2_pop_run_pre_hook 在非 USB 模式清除，修 H-1） */
 .globl v2_pop_usb_exit
 v2_pop_usb_exit:
     jalr t0, tp, 0x8c
-    c.li a4, 0
-    c.li a5, ~POP_BLE_USB_KA_TMP
-    jal  t1, v2_pop_flags_mod_t1
     jal  ra, v2_acm_soft_mute_delay
     jal  ra, stock_usb_uac_stop
     c.j  .Lc19_ret_ra
@@ -288,22 +312,76 @@ v2_pop_spdif_enter:
 .Lc19_ret_ra:
     jalr zero, tp, 0xc2
 
-/* mp3_res_play 钩子 (0x100236DE)：PROMPT_MUTE(0x4E54C)!=0 时跳过播放循环直达 0x1002377A 状态恢复 */
-.globl v2_mp3_mute_skip
-v2_mp3_mute_skip:
-    lbu  a5, 0x60(s0)
-    c.bnez a5, .Lmp3_skip_loop
-    j    stock_mp3_play_resume
-.Lmp3_skip_loop:
-    j    stock_mp3_play_restore
-
-/* i2s_exit thunk 钩子 (0x1001D73C)：硬杀 I2SCON0=0 前先完成软静音斜坡（全三档共享，落 C21 尾部） */
-.section .cave_c21_shared, "ax"
+/* i2s_exit thunk 钩子 (0x1001D73C)：硬杀 I2SCON0=0 前先完成软静音斜坡（全三档共享，落 C24 释放 C21 余量） */
+.section .cave_c24, "ax"
 .globl v2_i2s_exit_safe
 v2_i2s_exit_safe:
     jalr t0, tp, 0x8c
     jal  ra, v2_acm_soft_mute_delay
     jal  ra, stock_i2s_exit
+    jalr zero, tp, 0xc2
+
+/* ============================================================================
+ * Cave C22 (0x10019500..0x100195FF, 256 B，全三档共享)：
+ * PROMPT_MUTE 前置守卫+提示音 0..16->0..100 缩放与解静音、全局 0x1002474A 解静音同步、ACM P00:00 卫生恢复
+ * ============================================================================ */
+.section .cave_c22, "ax"
+
+/* mp3_res_play 前置钩子 (0x100236D6，早于 0x4E550 检查)：
+ * 1) PROMPT_MUTE (0x4E54C) != 0 -> 立即跳 0x1002377A 跳过播放循环，绝不被 0x4E550==0 绕过清零 (HIGH-05)
+ * 2) PROMPT_MUTE == 0 -> 取 0..16 提示音音量并缩放到 0..100 (CRIT-03a)，并解除 ACM 静音确保提示音可听 (CRIT-03b)
+ */
+.globl v2_mp3_prompt_guard
+v2_mp3_prompt_guard:
+    lbu  a5, 0x60(s0)                  /* *(u8*)0x4E54C (PROMPT_MUTE) */
+    c.bnez a5, .Lmp3_skip_loop
+    lbu  a5, 0x64(s0)                  /* *(u8*)0x4E550 (prompt init flag) */
+    c.beqz a5, 1f
+    lbu  a0, 0x62(s0)                  /* *(u8*)0x4E54E (0..16) */
+    c.j  2f
+1:
+    c.li a5, 0x10
+    sh   a5, 0x62(s0)
+    lui  a5, 0x40
+    lbu  a0, 0x2ba(a5)                 /* xcfg warning_volume (0..16) */
+2:
+    jal  ra, v2_vol_scale16_to_100
+    c.addi sp, -16
+    c.swsp a0, 0(sp)
+    jal  ra, v2_acm_unmute_guarded     /* CRIT-03b: 非手动静音态下恢复 ACM Play 播放提示音 */
+    c.lwsp a0, 0(sp)
+    c.addi16sp sp, 16
+    j    stock_mp3_play_vol_set        /* 0x100236EA -> FUN_ram_00024648(scaled_vol) */
+.Lmp3_skip_loop:
+    j    stock_mp3_play_restore
+
+/* 全局 FUN_ram_1002474a 钩子 (0x1002474A，HIGH-04)：BT/SPDIF 解静音路径统一走 stock_uac_mute(0) 同步 0x6200C/0x4E56D/ACM */
+.globl v2_global_unmute_hook
+v2_global_unmute_hook:
+    lui  a5, SYS_HI
+    lbu  a4, SYS_FLAGS_LO(a5)
+    c.andi a4, SYS_MUTE_BIT
+    c.beqz a4, 1f
+    c.li a0, 0
+    lui  a5, 0x62
+    sb   a0, 0x00c(a5)
+    j    stock_uac_mute
+1:
+    ret
+
+/* 双片 ACM8625S Page-0 卫生恢复 (MED-05)：保证 stock_acm_init_all 任何退出路径均归位 P00:00=0（落 C24 保持 C22/C24 均 >= 14 B 余量） */
+.section .cave_c24, "ax"
+.globl v2_acm_restore_p0_both
+v2_acm_restore_p0_both:
+    jalr t0, tp, 0x8c
+    li   a0, ACM_RIGHT_ADDR
+    c.li a1, 0
+    c.li a2, 0
+    jal  ra, stock_acm_i2c_write_reg
+    li   a0, ACM_LEFT_ADDR
+    c.li a1, 0
+    c.li a2, 0
+    jal  ra, stock_acm_i2c_write_reg
     jalr zero, tp, 0xc2
 
 #ifdef V2_ENABLE_FULL
@@ -321,26 +399,25 @@ v2_acm_p4:
     c.li a1, 0
     j    stock_acm_i2c_write_reg
 
-.section .cave_c20_full, "ax"
-/* BLE F23 SET USB 自动置位独立易失 RAM POP_BLE_USB_KA_TMP (0x0002BBDF |= 0x08，绝不污染 0x2BBE3 持久镜像) */
+.section .cave_c12_led, "ax"
+/* BLE F23 SET USB 自动置位独立易失 RAM POP_BLE_USB_KA_TMP (0x0002BBDF |= 0x08，落 C12 令 C6/C12 均 >= 12 B 余量) */
 .globl v2_f23_ble_usb_keepalive
 v2_f23_ble_usb_keepalive:
     beqz s2, .Lf23_ka_done             /* 仅 BLE (s2 == 1) 置位；Classic SPP (s2 == 0) 不修改 */
     lbu  a3, 4(s0)                     /* 请求目标输入源：1 == USB */
     c.addi a3, -1
     c.bnez a3, .Lf23_ka_done
-    lui  a3, V2_RAM_HI
-    lbu  a4, V2_POP_FLAGS_OFF(a3)
-    ori  a4, a4, POP_BLE_USB_KA_TMP
-    sb   a4, V2_POP_FLAGS_OFF(a3)
+    c.li a4, POP_BLE_USB_KA_TMP
+    c.li a5, -1
+    jal  t1, v2_pop_flags_mod_t1
 .Lf23_ka_done:
     c.addi16sp sp, 16
     j    stock_gaia_done
 #endif
 
 /* ============================================================================
- * Cave C20 (0x10023CBC..0x10023DF3, 312 B)：嵌套所有权原语、跨采样率热切、
- * MSG 0x793 纵深保护、acm_i2s_reinit_if_dirty 与 USB 400 ms 枚举后解静音
+ * Cave C20 (0x10023CBC..0x10023DF3, 312 B)：嵌套所有权原语、跨线程零 I2C 采样率热切、
+ * MSG 0x793 纵深保护（含 48k<->96k/192k PEQ 系数重算）、acm_i2s_reinit_if_dirty 与 USB 枚举解静音
  * ============================================================================ */
 .section .cave_c20, "ax"
 
@@ -361,9 +438,17 @@ v2_pop_defer_exit:
     c.li a4, 0
     c.li a5, ~POP_DEFER_UNMUTE
     jal  t1, v2_pop_flags_mod_t1
-    j    v2_acm_init_unmute_gate
+    j    v2_acm_unmute_if_unlocked
 .Lc20_ret:
     ret
+
+/* 采样率变化后若 EQ_ACTIVE==0x3F 则重算全段 HiFi4 Biquad 系数（HIGH-01 Defect A） */
+.Lpeq_reapply_if_custom:
+    lui  a5, SYS_HI
+    lbu  a0, EQ_ACTIVE_LO(a5)
+    addi a4, a0, -0x3F
+    c.bnez a4, .Lc20_ret
+    j    stock_eq_apply
 
 /* USB 400 ms 枚举后解静音钩子 (0x1001FCB6, a0=400)：枚举窗全程静音，解静音前强制对齐 SYS+0x52 == SYS+0x53 */
 .globl v2_pop_usb_enter
@@ -377,10 +462,8 @@ v2_pop_usb_enter:
     lbu  a3, SAMPLE_RATE_PREV_LO(a5)   /* SYS+0x53 */
     beq  a4, a3, 1f
     c.li a0, 16
-    jal  ra, stock_acm_init_all        /* 静音窗内同步 SYS+0x53 并重载匹配 48k/96k 功放表 */
-#ifdef V2_ENABLE_FULL
-    c.jal v2_pop_reapply_amp_state
-#endif
+    jal  ra, stock_acm_init_all        /* 静音窗内同步 SYS+0x53、重载功放表并自动重放平衡/单声道 */
+    c.jal .Lpeq_reapply_if_custom
 1:
     c.li a0, 25
     jal  ra, v2_pop_mdelay
@@ -389,64 +472,61 @@ v2_pop_usb_enter:
     jal  t1, v2_pop_flags_mod_t1
     c.j  .Lpop_exit_s0
 
-/* 实时采样率切换钩子 (0x10027022)：ROM dac_spr_set 前软静音，跨族重载功放，同族仅同步 SYS+0x53 + 15 ms PLL 稳态 */
+/* 实时采样率切换钩子 (0x10027022，CRIT-01 + CRIT-02 修复)：
+ * - 绝不在 usb/music/bts 线程执行位操作 I2C 或改写 0x2BBDF（消除跨线程 I2C 竞态与 300 ms 阻塞）
+ * - 绝不在模式退出 (POP_ACM_MUTED==1) 期间误解静音 ACM8625S（消除 AUX/SPDIF/USB 退出爆音泄漏）
+ * - 播放态 (POP_ACM_MUTED==0) 发生采样率变化时同步 SYS+0x53 并立即 rom_msg_enqueue(0x793)，由 main 线程 <1 ms 单线程安全重载功放+重算 PEQ
+ */
 .globl v2_pop_sr_set
 v2_pop_sr_set:
     jalr t0, tp, 0x6e                  /* push ra, s0, s1, s2 */
     c.mv s0, a0                        /* s0 = 请求采样率码 */
-    jal  t1, v2_pop_defer_enter_t1
-    c.mv s1, a3                        /* s1 = prev_defer */
     lui  a5, SYS_HI
-    lbu  a4, SAMPLE_RATE_PREV_LO(a5)   /* 切前 SYS+0x53 */
-    c.addi a4, -0x0A
-    seqz s2, a4                        /* s2 = (old_sys53 == 0x0A ? 1 : 0)，对齐 stock_acm_init_all 族界 */
-    jal  ra, v2_acm_soft_mute_delay    /* 幂等软静音（已静音 0 ms 跳过） */
+    lbu  s1, SAMPLE_RATE_LO(a5)        /* s1 = 切前 SYS+0x52 */
+    lbu  s2, 0x58e(a5)                 /* s2 = 切前数字 DAC 增益 0x4E58E */
+    c.li a0, 0
+    jal  ra, stock_dac_dvol            /* 纯 RAM 数字 DAC 静音（零 I2C、零阻塞） */
     c.mv a0, s0
     c.jal .Lsr_call_stock              /* 执行原厂 0x10027026..0x100270E8（含 ROM 0xE034C & 写 SYS+0x52） */
+    c.mv a0, s2
+    jal  ra, stock_dac_dvol            /* 恢复数字 DAC 增益 */
+    jal  t1, v2_pop_flags_get_t1
+    c.andi a3, POP_ACM_MUTED
+    c.bnez a3, .Lsr_ret                /* 模式退出/静音态/外层 reinit 内：保持静音、零 I2C、零误投递 0x793 */
     lui  a5, SYS_HI
     lbu  a4, SAMPLE_RATE_LO(a5)        /* 新 SYS+0x52 */
-    sb   a4, SAMPLE_RATE_PREV_LO(a5)   /* 同族/跨族均同步 SYS+0x53 = SYS+0x52，杜绝 1 s 后误触 MSG 0x793 */
-    c.addi a4, -0x0A
-    seqz a4, a4                        /* new_fam: 1 仅当 SYS+0x52 == 0x0A (96k 族) */
-    beq  a4, s2, .Lsr_settle           /* 同族 (44.1k<->48k / 88.2k<->96k)：跳过 300 ms 全复位 */
-    /* 跨族 (48k <-> 96k)：静音窗内即时重载功放表并恢复平衡/单声道，零延迟 MSG 0x793 */
-    c.li a0, 16
-    jal  ra, stock_acm_init_all
-#ifdef V2_ENABLE_FULL
-    c.jal v2_pop_reapply_amp_state
-#endif
-.Lsr_settle:
-    c.bnez s1, .Lsr_done               /* 若嵌套在外层 reinit 内，由外层统一等 15 ms 并解静音 */
-    c.li a0, 15
-    jal  ra, v2_pop_mdelay
-.Lsr_done:
-    c.mv a0, s1
-    c.jal v2_pop_defer_exit
-    jalr zero, tp, 0xb6                /* pop ra, s0..s2, ret */
+    sb   a4, SAMPLE_RATE_PREV_LO(a5)   /* 同步 SYS+0x53 避免 1 s 定时器重复触发 */
+    beq  a4, s1, .Lsr_ret              /* 同速率 (含 44.1k<->48k->0x00, 88.2k<->96k->0x0A)：直接返回 */
+    addi a0, zero, 0x793
+    jalr ra, tp, -0x74c                /* rom_msg_enqueue(0x793) @ 0x000840B4（RTOS 线程安全） */
+.Lsr_ret:
+    jalr zero, tp, 0xb6                /* pop ra, s0, s1, s2, ret */
 
 .Lsr_call_stock:
     jalr t0, tp, 0x84                  /* push ra, s0（精确匹配原厂 0x10027022 序言） */
     j    stock_dac_spr_set_body        /* 0x10027026..0x100270E8（末尾 pop ra, s0 返回） */
 
-/* 仅重载双片 ACM8625S 并恢复平衡/单声道（零触碰 I2S DMA/时钟/SYS+0x52）：
- * 供 MSG 0x793 (0x1001E1DC)、L/R 互换 (HID 0x30 / GAIA F30) 与单声道关闭 (HID 0x3D/F31) 共用，
- * 对齐原厂 1.2.5 0x1001E1DA 语义，杜绝 stock_i2s_cfg_init 覆盖 0x118=0x09 (48k) 与 0x504=0x181。 */
-.globl v2_acm_reload_safe
+/* MSG 0x793 入口 (0x1001E1DC)：单线程安全重载双片 ACM8625S + 重算 18 段 PEQ 系数 (HIGH-01) */
 .globl v2_pop_msg793_safe
-v2_acm_reload_safe:
 v2_pop_msg793_safe:
+    jalr t0, tp, 0x8c
+    lui  a5, SYS_HI
+    lbu  a4, SAMPLE_RATE_LO(a5)
+    sb   a4, SAMPLE_RATE_PREV_LO(a5)   /* 同步 SYS+0x53，确保直接触发 0x793 时不再滞后 */
+    c.jal v2_acm_reload_safe
+    c.jal .Lpeq_reapply_if_custom
+    jalr zero, tp, 0xc2
+
+/* 仅重载双片 ACM8625S（平衡/单声道由 v2_acm_init_unmute_gate 自动重放，零触碰 I2S/时钟/SYS+0x52） */
+.globl v2_acm_reload_safe
+v2_acm_reload_safe:
     jalr t0, tp, 0x84                  /* push ra, s0 */
     jal  t1, v2_pop_defer_enter_t1
     c.mv s0, a3                        /* s0 = prev_defer */
     jal  ra, v2_acm_soft_mute_delay
     c.li a0, 16
     jal  ra, stock_acm_init_all
-.Lpop_post_reinit_tail:
-#ifdef V2_ENABLE_FULL
-    c.jal v2_pop_reapply_amp_state
-#endif
 .globl v2_pop_mdelay15_exit_s0
-.Lpop_mdelay15_exit_s0:
 v2_pop_mdelay15_exit_s0:
     c.li a0, 15
     jal  ra, v2_pop_mdelay
@@ -455,7 +535,7 @@ v2_pop_mdelay15_exit_s0:
     c.jal v2_pop_defer_exit
     jalr zero, tp, 0xbe                /* pop ra, s0, ret */
 
-/* acm_i2s_reinit_if_dirty 钩子 (0x1001D704)：脏标志置位时持锁 POP_DEFER_UNMUTE 贯穿 I2S 重配与 15 ms 稳态 */
+/* acm_i2s_reinit_if_dirty 钩子 (0x1001D704)：脏标志置位时持锁 POP_DEFER_UNMUTE 贯穿 I2S 重配、保留 96k/192k 时钟 (HIGH-06) 与 15 ms 稳态 */
 .globl v2_pop_reinit_if_dirty
 v2_pop_reinit_if_dirty:
     lui  a5, SYS_HI
@@ -467,16 +547,21 @@ v2_pop_reinit_if_dirty:
     c.mv s0, a3                        /* s0 = prev_defer */
     c.li a0, 16
     jal  ra, stock_acm_init_all
-    c.jal .Ldirty_stock_tail           /* 执行原厂 0x1001D71E..0x1001D738 (含 0xde07b7b3 + i2s_cfg_init) */
-    c.j  .Lpop_post_reinit_tail
+    c.jal .Ldirty_stock_tail           /* 执行原厂 0x1001D71E..0x1001D738 (含 i2s_cfg_init) */
+    c.jal .Ldirty_preserve_sr          /* HIGH-06: 按 SYS+0x52 恢复 96k/192k I2S 时钟 */
+    c.j  v2_pop_mdelay15_exit_s0
 
 .Ldirty_stock_tail:
     jalr t0, tp, 0x8c
     j    stock_acm_dirty_tail          /* 0x1001D71E */
 
+.Ldirty_preserve_sr:
+    jalr t0, tp, 0x8c
+    j    v2_audio_i2s_reset_preserve_sr
+
 #ifdef V2_ENABLE_FULL
-.section .cave_c14, "ax"
-/* 静音窗内无爆音恢复 L/R 平衡与单声道下混（仅在 POP_DEFER_UNMUTE==1 下调用，归位 P00:00=0） */
+.section .cave_c23_acm, "ax"
+/* 静音窗内无爆音恢复 L/R 平衡与单声道下混（由 v2_acm_init_unmute_gate 自动调用，裸写 P04 零嵌套软静音/延时） */
 .globl v2_pop_reapply_amp_state
 v2_pop_reapply_amp_state:
     jalr t0, tp, 0x8c                  /* push ra */
@@ -484,8 +569,7 @@ v2_pop_reapply_amp_state:
     lui  a5, V2_RAM_HI
     lbu  a0, V2_VOL_MONO_EN_OFF(a5)
     c.beqz a0, 1f
-    c.li a0, 1
-    jal  ra, v2_apply_mono_downmix
+    jal  ra, v2_acm_write_mono_raw
 1:
     jalr zero, tp, 0xc2                /* pop ra, ret */
 #endif

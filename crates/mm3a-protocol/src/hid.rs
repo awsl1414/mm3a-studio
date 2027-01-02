@@ -907,7 +907,7 @@ pub fn decode_status_snapshot_response(
 /// - `p[6..8]` `average_peak: u16 LE`（`0x14368`）
 /// - `p[8]` `sample_rate_cls`（`SYS+0x52`）
 /// - `p[9]` `clipping`（`0|1`）
-/// - `p[10]` `bt_state`
+/// - `p[10]` `bt_state`（原厂 `stock_bt_conn_state 0x1005D9BE` 布尔真值：`0` = 未连接，`1` = 已连接）
 /// - `p[11]` `max_peq_bands`（`18` 表示 18 段固件，`0` 表示旧版固件）
 /// - `p[12]` 扩展能力位图低字节（`bit0 = HID_CAP_PEQ_18BAND`，`bit1 = HID_CAP_FINE_VOL_100`）
 /// - `p[13]` 精确主音量上限（`bit1` 置位时为 `100`，旧固件为 `0`）

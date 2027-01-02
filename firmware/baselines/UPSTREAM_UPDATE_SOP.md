@@ -78,7 +78,7 @@ python3 firmware/tools/check_upstream_firmware.py \
   - BLE GAIA 分发表与 `20 B` 截断逻辑
   - BLE `FF15` OTA 终块确认 `90 8B FF` 延时与 `lock_code_fota` 区间
   - 双 `ACM8625S`（`0x58`/`0x5C`）I2C 初始化或混音器路径
-- 从 `manifest.json` 加载的全部 **29 个零冲突代码洞**（`R0..R2/C1..C21/M1..M5`）在新 `XCOD.bin` 中是否仍保持 100% 全零（`0x00`），以及全部 **83 处 `patchAnchors`** 原字节是否发生漂移（任一冲突或漂移返回退出码 `1`）。
+- 从 `manifest.json` 加载的全部 **32 个零冲突代码洞**（`R0..R2/C1..C24/M1..M5`）在新 `XCOD.bin` 中是否仍保持 100% 全零（`0x00`），以及全部 **93 处 `patchAnchors`** 原字节是否发生漂移（任一冲突或漂移返回退出码 `1`）。
 
 ### 步骤 4：深度逆向并追加差分报告
 

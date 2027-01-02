@@ -12,6 +12,7 @@ from .checks_adversarial import (
     _verify_xres_silent_pack_against_baseline,
 )
 from .checks_bt_fixes import run_bt_fixes_regression
+from .checks_w166_remediation import run_w166_remediation_suite
 from .checks_core import _assert_uac_fu2_descriptor, _verify_uac_ep0_on_xcod
 from .checks_fine_vol import _case_u12_fine_volume_suite
 from .checks_ota_guard import (
@@ -64,7 +65,7 @@ def _case_u06_v21_and_debug(xcod: bytes, is_debug: bool) -> dict:
 
     def on_acm_i2c(e: RV32Emulator, _a: int) -> bool:
         i2c_writes.append((e.u.reg_read(A0) & 0xFF, e.u.reg_read(A1) & 0xFF, e.u.reg_read(A2) & 0xFF))
-        e.ret(0)
+        e.ret(1)
         return True
 
     emu.custom_hooks[FLASH + 0x0E46E] = on_hid_send
@@ -73,12 +74,14 @@ def _case_u06_v21_and_debug(xcod: bytes, is_debug: bool) -> dict:
     emu.custom_hooks[FLASH + 0x1D99C] = lambda e, _a: (e.record("acm_init_all", e.u.reg_read(A0)), e.ret(0), True)[2]
     emu.custom_hooks[FLASH + 0x1D92C] = lambda e, _a: (e.record("acm_mute"), e.ret(0), True)[2]
     emu.custom_hooks[FLASH + 0x1D964] = lambda e, _a: (e.record("acm_unmute"), e.ret(0), True)[2]
+    emu.custom_hooks[FLASH + 0x30868] = lambda e, _a: (
+        e.u.mem_write(e.u.reg_read(A0), b"\x00" * e.u.reg_read(A2)),
+        e.record("cm_read", e.u.reg_read(A1), e.u.reg_read(A2)),
+        e.ret(0),
+        True,
+    )[3]
     emu.custom_hooks[FLASH + 0x308CA] = lambda e, _a: (e.record("cm_write", e.u.reg_read(A1), e.u.reg_read(A2)), e.ret(0), True)[2]
     emu.custom_hooks[FLASH + 0x307B8] = lambda e, _a: (e.record("cm_sync"), e.ret(0), True)[2]
-    emu.custom_hooks[FLASH + 0x5D9BE] = lambda e, _a: (e.ret(3), True)[1]
-    emu.custom_hooks[FLASH + 0x5D9D6] = lambda e, _a: (e.ret(2), True)[1]
-    emu.custom_hooks[FLASH + 0x5E66C] = lambda e, _a: (e.record("bt_multipoint_apply"), e.ret(0), True)[2]
-    emu.custom_hooks[FLASH + 0x5E1CC] = lambda e, _a: (e.record("bt_clear_pdl"), e.ret(0), True)[2]
     _attach_real_bt_dispatch(emu, bt_state)
 
     def send_hid(packet: bytes) -> bytes | None:
@@ -103,7 +106,7 @@ def _case_u06_v21_and_debug(xcod: bytes, is_debug: bool) -> dict:
     assert emu.read_u(0x40ACC, 2) == 60 and emu.read_u(0x41774, 2) == 280
     r3b_sbc = send_hid(bytes([0x4B, 0x80, 0x3B, 0x00]))
     assert r3b_sbc is not None and r3b_sbc[:4] == bytes([0x4B, 0x80, 0x3B, 14])
-    assert struct.unpack_from("<HHHBBBBBH B".replace(" ", ""), r3b_sbc, 4) == (0xFF00, 0x4000, 0x9F80, 10, 0x01, 3, 2, 0, 60, 1)
+    assert struct.unpack_from("<HHHBBBBBH B".replace(" ", ""), r3b_sbc, 4) == (0xFF00, 0x4000, 0x9F80, 10, 0x01, 1, 2, 0, 60, 1)
     r3c_sbc = send_hid(bytes([0x4B, 0x80, 0x3C, 0x01, 0x01]))
     assert r3c_sbc is not None and r3c_sbc[:8] == bytes([0x4B, 0x80, 0x3C, 4, 1, 1, 60, 0])
 
@@ -124,7 +127,7 @@ def _case_u06_v21_and_debug(xcod: bytes, is_debug: bool) -> dict:
     assert emu.calls.get("rt_thread_mdelay") == [(2,), (2,), (2,)], f"应精确轮询 3 次 mdelay(2)：{emu.calls.get('rt_thread_mdelay')}"
     assert emu.read_u(0x40ACC, 2) == 80 and emu.read_u(0x41774, 2) == 280
     r3b_aac = send_hid(bytes([0x4B, 0x80, 0x3B, 0x00]))
-    assert r3b_aac is not None and struct.unpack_from("<HHHBBBBBHB", r3b_aac, 4) == (0xFF00, 0x4000, 0x9F80, 10, 0x01, 3, 2, 2, 80, 1)
+    assert r3b_aac is not None and struct.unpack_from("<HHHBBBBBHB", r3b_aac, 4) == (0xFF00, 0x4000, 0x9F80, 10, 0x01, 1, 2, 2, 80, 1)
     r3c_aac = send_hid(bytes([0x4B, 0x80, 0x3C, 0x01, 0x01]))
     assert r3c_aac is not None and r3c_aac[:8] == bytes([0x4B, 0x80, 0x3C, 4, 1, 1, 80, 0])
 
@@ -147,9 +150,12 @@ def _case_u06_v21_and_debug(xcod: bytes, is_debug: bool) -> dict:
     send_hid(bytes([0x4B, 0x01, 0x3C, 0x02, 0x02, 0x01]))
     assert emu.calls.get("bt_pair") == [(0x0C,)]
 
+    emu.calls.clear()
     emu.write_u(0x4E4C0, 4, 1)  # BT mode
     send_hid(bytes([0x4B, 0x01, 0x3C, 0x02, 0x03, 0x01]))
-    assert len(emu.calls.get("bt_clear_pdl", [])) == 1 and emu.read_u(0x4E4C0) == 4  # 不关机！
+    assert emu.calls.get("bt_disconnect_acl") == [(0x010400FF,)]
+    assert emu.calls.get("bt_set_scan") == [(0x0003,)]
+    assert len(emu.calls.get("cm_sync", [])) == 1 and emu.read_u(0x4E4C0) == 4  # 非 TWS 真实 ACL 断连+清 PDL+可发现，绝不关机！
 
     emu.write_u(0x17E54, 1, 1)
     emu.write_u(0x4E53B, 1, 1)  # LDAC enabled
@@ -505,10 +511,9 @@ def _case_u09_pop_guard_and_ble_keepalive(
     assert emu.read_u(0x0002BBDF, 1) == 0
     total_abi += emu.abi_checked_calls
 
-    # --- T-07: v2-full / v2-debug 平衡 + 单声道回归（含 0 触碰 P06..P09 分频与 ENTER_DEFER 协同） ---
+    # --- T-07: v2-full / v2-debug 平衡 + 单声道回归（OPT-01 统一经 stock_acm_i2s_reinit -> v2_acm_init_unmute_gate，0 触碰 P06..P09） ---
     t07_checked = False
     if is_full:
-        reinit_bal_va = decode_jal_target(0x0237C0)
         emu, ev = make_emu()
         emu.write_u(0x0002BBDF, 0, 1)
         emu.write_u(0x4E575, 0, 1)
@@ -516,8 +521,8 @@ def _case_u09_pop_guard_and_ble_keepalive(
         emu.write_u(0x0002BBF6, 40, 2)  # left_trim_steps = 40
         emu.write_u(0x0002BBF8, 0, 2)
         emu.write_u(0x0002BBF5, 1, 1)   # mono = 1
-        emu.run(reinit_bal_va, stop=DONE, seed_sentinels=True)
-        # 解析页状态，校验 P04:7C..83 平衡、P04:20..2F 单声道反相与 P06..P09 零写入
+        emu.run(FLASH + 0x1D6DA, stop=DONE, seed_sentinels=True)
+        # 解析页状态，校验 P04:7C..83 平衡、P04:20..2F 单声道反相、Page-00 归位与 P06..P09 零写入
         page_by_chip = {0x58: 0, 0x5C: 0}
         p04_writes: dict[tuple[int, int], int] = {}
         for e in ev:
@@ -530,6 +535,7 @@ def _case_u09_pop_guard_and_ble_keepalive(
                     assert pg not in (6, 7, 8, 9), f"T-07 严禁触碰分频页 P{pg:02d}：{e}"
                     if pg == 4:
                         p04_writes[(chip, reg)] = val
+        assert page_by_chip == {0x58: 0, 0x5C: 0}, f"T-07 退出后未归位 Page 0：{page_by_chip}"
         assert all((0x5C, r) in p04_writes for r in range(0x7C, 0x84)), "T-07 缺少左箱 P04:7C..83 平衡写入"
         assert all((c, r) in p04_writes for c in (0x58, 0x5C) for r in range(0x20, 0x30)), (
             "T-07 缺少双箱 P04:20..2F 单声道混音矩阵写入"
@@ -537,10 +543,10 @@ def _case_u09_pop_guard_and_ble_keepalive(
         # Ch2 低音必须保持 180° 反相 (-0.7071 = 0xFFA57D87)
         assert bytes(p04_writes[(0x58, r)] for r in range(0x28, 0x2C)) == bytes.fromhex("ffa57d87")
         assert ev[-1] == ("i2c", 0x5C, 4, 0x03), f"T-07 末尾应解静音：{ev[-4:]}"
-        # POP_ENTER_DEFER==1 + mono==1 时，v2_acm_reinit_with_bal 严禁提前解静音
+        # POP_ENTER_DEFER==1 + mono==1 时，stock_acm_i2s_reinit 严禁提前解静音且必须归位 Page 0
         ev.clear()
         emu.write_u(0x0002BBDF, 0x04 | 0x02, 1)
-        emu.run(reinit_bal_va, stop=DONE, seed_sentinels=True)
+        emu.run(FLASH + 0x1D6DA, stop=DONE, seed_sentinels=True)
         assert not any(e[0] == "i2c" and e[2] == 4 and e[3] == 0x03 for e in ev), (
             "T-07 POP_ENTER_DEFER==1 时 mono 下混不得提前解静音"
         )
@@ -590,8 +596,9 @@ def _case_u09_pop_guard_and_ble_keepalive(
             )
             assert not any(e[0] == "set_prompt_vol" for e in ev), f"T-08 静音态不应调 set_prompt_vol：{ev}"
         else:
-            assert ("set_prompt_vol", 14) in ev and ("mp3_start",) in ev and ("mp3_stop",) in ev, (
-                f"T-08 PROMPT_MUTE==0 应正常播提示音：{ev}"
+            # CRIT-03 修复：原厂 0..16 提示音音量 14 自动按 (14*100+8)>>4 = 88 映射至 0..100 细调表
+            assert ("set_prompt_vol", 88) in ev and ("mp3_start",) in ev and ("mp3_stop",) in ev, (
+                f"T-08 PROMPT_MUTE==0 应按 0..100 映射音量 (88) 正常播提示音：{ev}"
             )
         total_abi += emu.abi_checked_calls
 
@@ -620,7 +627,8 @@ def _case_u09_pop_guard_and_ble_keepalive(
             pdu = bytes([0x00, 0x1D, 0x2E, 0x02, target_src])
             emu.u.mem_write(0x52000, pdu)
             emu.u.reg_write(A0, 0x52000)
-            emu.u.reg_write(A1, len(pdu))
+            # C-1 真原厂约定：BLE (transport=1) 传整帧长 len(pdu)=5，SPP (transport=0, 0x10028290) 传负载长 len(pdu)-4=1
+            emu.u.reg_write(A1, len(pdu) if transport == 1 else len(pdu) - 4)
             emu.u.reg_write(A2, transport)
             emu.run(FLASH + 0x28176, stop=DONE, seed_sentinels=True)
 
@@ -767,6 +775,7 @@ def check_patched_fot_regression(
         patched_img.xcod, baseline_fot.xcod, is_full
     )
     bt_fixes_res = run_bt_fixes_regression(patched_img.xcod, is_full)
+    w166_res = run_w166_remediation_suite(patched_img.xcod, is_full, is_debug)
     # Case U-RT: 1,674 块双槽往返 + XRES 静音包校验
     urt_res = _case_urt_dual_slot_roundtrip(
         baseline_fot.raw,
@@ -794,6 +803,7 @@ def check_patched_fot_regression(
         "u07": u07_res,
         "u09": u09_res,
         "bt_fixes": bt_fixes_res,
+        "w166": w166_res,
         "u12": u12_res,
         "urt": urt_res,
     }

@@ -1,4 +1,4 @@
-//! `mm3a-fot` 黑盒集成测试：编译期 `manifest.json` 基线清单、29 个代码洞与内嵌补丁锚点不变量校验。
+//! `mm3a-fot` 黑盒集成测试：编译期 `manifest.json` 基线清单、32 个代码洞与内嵌补丁锚点不变量校验。
 
 use std::collections::BTreeSet;
 

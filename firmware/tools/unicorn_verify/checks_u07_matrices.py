@@ -5,7 +5,7 @@ import math
 import struct
 
 from .emulator import RV32Emulator, create_v2_harness
-from .rom_stubs import A0, A1, A3, A4, DONE, FLASH, S1, fot_tool
+from .rom_stubs import A0, A1, A2, A3, A4, A5, DONE, FLASH, PC, S1, fot_tool
 
 
 def make_u07_helpers(xcod: bytes):
@@ -275,10 +275,11 @@ def run_u07_matrix_a_boot_mute(_make_harness, _hid, _f31) -> tuple[int, int]:
     emu_bm.write_u(0x4E56D, 1, 1)
     boot_mute_cases += 1
 
-    # 4) 执行原厂 0x1002474A（仅清 0x4E575 bit1，留 0x4E56D == 1）：F31 op 0x07 / HID 0x26 必须立即报 muted == 0
+    # 4) HIGH-04 (OPT-05): 全局钩住 0x1002474A 经 v2_global_unmute_hook 路由至 stock_uac_mute(0)，
+    #    同步清零 0x4E575 bit1、0x4E56D 与 UAC_MUTE (0x6200C) 并解除 ACM8625S 静音！
     emu_bm.calls.clear()
     emu_bm.run(FLASH + 0x2474A, stop=DONE, seed_sentinels=True)
-    assert emu_bm.read_u(0x4E575) == 0x49 and emu_bm.read_u(0x4E56D) == 1
+    assert emu_bm.read_u(0x4E575) == 0x49 and emu_bm.read_u(0x4E56D) == 0 and emu_bm.read_u(0x6200C) == 0
     assert emu_bm.calls.get("dac_vol_apply") == [(8,)]
     assert _stock_mute_getter() == 0 and _f31(emu_bm, 0x07)[4 + 5] == 0
     hid_clr = _hid(emu_bm, bytes([0x4B, 0x80, 0x26, 0x00]))
@@ -425,14 +426,14 @@ def run_u07_matrix_b_persist(_make_harness, _hid, _f31, _cold_boot) -> tuple[int
     persist_cases += 2
 
     # B7) HID 0x3C sub 4 / F31 op 0x0E BT_MULTIPOINT_LABS: 默认 persist=1，显式 persist=0 零写盘；
-    # 同步校验清除 A2DP LDAC 能力位 *(u16*)0x17E4E bit6，以及 GAIA F31 op 0x0E 先发 ACK 再调 0x1005E66C
+    # 同步校验清除 A2DP LDAC 能力位 *(u16*)0x17E4E bit6，以及 GAIA F31 op 0x0E 先发 ACK 再调真实非 TWS ACL 断连 (0x1005E3E6(0xFF) -> 0x010400FF)
     emu_p.calls.clear()
     st_p["events"].clear()
     emu_p.write_u(0x17E4E, 0x0045, 2)  # 预置 bit6 (LDAC) 与 bit0/bit2
     _hid(emu_p, bytes([0x4B, 0x01, 0x3C, 0x04, 0x04, 0x01, 0x01, 0x00]))
     assert emu_p.read_u(0x17E54) == 2 and emu_p.read_u(0x21748) == 2 and emu_p.read_u(0x4E53B) == 0 and "cm_sync" not in emu_p.calls
     assert emu_p.read_u(0x17E4E, 2) == 0x0005, f"HID 0x3C sub4 未清除 0x17E4E bit6：{emu_p.read_u(0x17E4E, 2):#x}"
-    assert len(emu_p.calls.get("bt_multipoint_apply", [])) == 1
+    assert emu_p.calls.get("bt_disconnect_acl") == [(0x010400FF,)]
     _cold_boot(emu_p, st_p)
     assert emu_p.read_u(0x17E54) == 1 and emu_p.read_u(0x4E53B) == 1  # persist=0 仅写 RAM 未落盘，冷启恢复原态
     emu_p.calls.clear()
@@ -443,14 +444,14 @@ def run_u07_matrix_b_persist(_make_harness, _hid, _f31, _cold_boot) -> tuple[int
     assert emu_p.read_u(0x17E4E, 2) == 0x0005, f"F31 op 0x0E 未清除 0x17E4E bit6：{emu_p.read_u(0x17E4E, 2):#x}"
     assert len(emu_p.calls.get("cm_sync", [])) == 1
     assert (0xF7, 1) in emu_p.calls.get("cm_write", []) and (0xD0, 16) in emu_p.calls.get("cm_write", [])
-    assert len(emu_p.calls.get("bt_multipoint_apply", [])) == 1
-    # 严格断言 stock_gaia_send 先于 0x1005E66C (stock_bt_multipoint_apply)
-    ev_kinds = [ev[0] for ev in st_p["events"] if ev[0] in ("gaia_send", "bt_multipoint_apply")]
-    assert ev_kinds == ["gaia_send", "bt_multipoint_apply"], f"F31 op 0x0E 调用时序错误：{ev_kinds}"
-    # GET op 0x0E 仅发回复，绝不调用 0x1005E66C
+    assert emu_p.calls.get("bt_disconnect_acl") == [(0x010400FF,)]
+    # 严格断言 stock_gaia_send 先于 0x1005E3E6(0xFF) 发出 0x010400FF
+    ev_kinds = [ev[0] for ev in st_p["events"] if ev[0] in ("gaia_send", "bt_disconnect_acl")]
+    assert ev_kinds == ["gaia_send", "bt_disconnect_acl"], f"F31 op 0x0E 调用时序错误：{ev_kinds}"
+    # GET op 0x0E 仅发回复，绝不调用 0x1005E3E6
     st_p["events"].clear()
     assert _f31(emu_p, 0x0E) == bytes([0x00, 0x1D, 0x3F, 0x0E, 1, 1])
-    assert [ev[0] for ev in st_p["events"] if ev[0] in ("gaia_send", "bt_multipoint_apply")] == ["gaia_send"]
+    assert [ev[0] for ev in st_p["events"] if ev[0] in ("gaia_send", "bt_disconnect_acl")] == ["gaia_send"]
     # 模拟持久化 multipoint=1 后官方 App 重新写 SYS+0x4F=1 再重入 bt_cfg_init (0x10021EF6..0x10021F06)
     _cold_boot(emu_p, st_p)
     assert emu_p.read_u(0x17E54) == 2 and emu_p.read_u(0x4E53B) == 0 and ((emu_p.read_u(0x41328, 4) >> 20) & 1) == 1
@@ -586,56 +587,78 @@ def run_u07_matrix_c_acoustic(_make_harness, _hid, _f31) -> int:
             assert r_m0 == bytes([0x00, 0x1D, 0x3F, 0x0F, 0x02, 0x00])
         assert ("acm_i2s_reinit",) not in st_ac["events"], f"{trigger} 关单声道严禁调用 acm_i2s_reinit"
         init_idx = st_ac["events"].index(("acm_init_all", 16))
-        reapplied_chips = {ev[1] for ev in st_ac["events"][init_idx + 1 :] if ev[0] == "i2c_write" and ev[2] == 0x7C}
-        assert reapplied_chips == {0x58, 0x5C}, f"{trigger} 关单声道后未重应用平衡：{st_ac['events']}"
+        assert init_idx >= 0, f"{trigger} 关单声道应触发 acm_init_all(16)"
 
-    # 切 L/R (HID 0x30) 走 v2_acm_reload_safe（零 acm_i2s_reinit）；0x100237C0 与 0x10024E82 走 v2_acm_reinit_with_bal，均重应用平衡
-    for label, fn, expect_i2s_reinit in (
-        ("hid_30", lambda: _hid(emu_ac, bytes([0x4B, 0x01, 0x30, 0x02, 0x01, 0x00])), False),
-        ("sr_reinit", lambda: emu_ac.run(FLASH + 0x237C0, stop=FLASH + 0x237C4, check_callee_saved=True), True),
-        ("boot_reinit", lambda: emu_ac.run(FLASH + 0x24E82, stop=FLASH + 0x24E86, check_callee_saved=True), True),
+    # OPT-01 真非桩化验证：解除 0x1D6DA / 0x1D99C / 0x1D92C / 0x1D964 高层桩，仅桩 I2C/HW 叶子，
+    # 证明 HID 0x30、0x100237C0 与 0x10024E82 全部经真实 stock_acm_init_all -> v2_acm_init_unmute_gate 重放平衡与单声道并归位 Page 0！
+    for _addr in (FLASH + 0x1D6DA, FLASH + 0x1D99C, FLASH + 0x1D92C, FLASH + 0x1D964):
+        emu_ac.custom_hooks.pop(_addr, None)
+    emu_ac.custom_hooks[0x00026FFA] = lambda e, _a: (e.ret(0), True)[1]
+    emu_ac.custom_hooks[FLASH + 0x1D6A6] = lambda e, _a: (e.ret(0), True)[1]
+    emu_ac.custom_hooks[FLASH + 0x1D7C4] = lambda e, _a: (
+        st_ac["events"].append(("acm_tbl", e.u.reg_read(A0), e.u.reg_read(A2))),
+        e.ret(0),
+        True,
+    )[2]
+    emu_ac.custom_hooks[FLASH + 0x1D7F0] = lambda e, _a: (e.ret(0), True)[1]
+    emu_ac.custom_hooks[FLASH + 0x1D6E8] = lambda e, a: (
+        e.u.reg_write(A5, e.u.reg_read(A5) & 0xFFFF8000),
+        e.u.reg_write(PC, a + 4),
+        True,
+    )[2]
+    emu_ac.custom_hooks[FLASH + 0x23DF4] = lambda e, _a: (e.ret(0), True)[1]
+    emu_ac.custom_hooks[FLASH + 0x23ECA] = lambda e, _a: (e.ret(0), True)[1]
+    emu_ac.custom_hooks[FLASH + 0x28A30] = lambda e, _a: (e.ret(0), True)[1]
+    emu_ac.custom_hooks[FLASH + 0x26D0E] = lambda e, _a: (e.ret(0), True)[1]
+    emu_ac.custom_hooks[FLASH + 0x270FA] = lambda e, _a: (e.ret(0), True)[1]
+    emu_ac.custom_hooks[FLASH + 0x26FB2] = lambda e, _a: (e.ret(0), True)[1]
+    emu_ac.custom_hooks[0x0002621A] = lambda e, _a: (e.ret(0), True)[1]
+    emu_ac.custom_hooks[0x000E034C] = lambda e, _a: (e.ret(0), True)[1]
+    emu_ac.u.mem_write(0x000E034C, b"\x82\x80")
+    emu_ac.u.mem_write(0x0002621A, b"\x82\x80")
+    emu_ac.write_u(0x0002BBDF, 0, 1)
+    emu_ac.write_u(0x4E575, 0, 1)
+
+    for label, fn in (
+        ("hid_30", lambda: _hid(emu_ac, bytes([0x4B, 0x01, 0x30, 0x02, 0x01, 0x00]))),
+        ("sr_reinit", lambda: emu_ac.run(FLASH + 0x237C0, stop=FLASH + 0x237C4, check_callee_saved=True)),
+        ("boot_reinit", lambda: emu_ac.run(FLASH + 0x24E82, stop=FLASH + 0x24E86, check_callee_saved=True)),
     ):
         st_ac["events"].clear()
         fn()
-        if expect_i2s_reinit:
-            assert st_ac["events"][0] == ("acm_i2s_reinit",), f"{label} 未调 acm_i2s_reinit"
-            start_idx = 1
-        else:
-            assert ("acm_i2s_reinit",) not in st_ac["events"], f"{label} 严禁调用 acm_i2s_reinit"
-            start_idx = st_ac["events"].index(("acm_init_all", 16)) + 1
-        chips = {ev[1] for ev in st_ac["events"][start_idx:] if ev[0] == "i2c_write" and ev[2] == 0x7C}
-        assert chips == {0x58, 0x5C}, f"{label} 后未重应用平衡衰减"
+        tbl_idx = next(i for i, ev in enumerate(st_ac["events"]) if ev[0] == "acm_tbl")
+        chips = {ev[1] for ev in st_ac["events"][tbl_idx + 1 :] if ev[0] == "i2c_write" and ev[2] == 0x7C}
+        assert chips == {0x58, 0x5C}, f"{label} 后未经 v2_acm_init_unmute_gate 重应用平衡衰减"
+        assert st_ac["acm_page"].get(0x58) == 0 and st_ac["acm_page"].get(0x5C) == 0
     # 开启单声道 (0x2BBF5=1) 后，触发采样率重初始化 (0x100237C0) 与切 L/R (HID 0x30) 必须同步重应用平衡与单声道矩阵
     _hid(emu_ac, bytes([0x4B, 0x01, 0x3D, 0x02, 0x02, 0x01]))
     assert emu_ac.read_u(0x2BBF5) == 1
-    for label, fn, expect_i2s_reinit in (
-        ("sr_reinit_mono", lambda: emu_ac.run(FLASH + 0x237C0, stop=FLASH + 0x237C4, check_callee_saved=True), True),
-        ("hid_30_mono", lambda: _hid(emu_ac, bytes([0x4B, 0x01, 0x30, 0x02, 0x00, 0x00])), False),
+    for label, fn in (
+        ("sr_reinit_mono", lambda: emu_ac.run(FLASH + 0x237C0, stop=FLASH + 0x237C4, check_callee_saved=True)),
+        ("hid_30_mono", lambda: _hid(emu_ac, bytes([0x4B, 0x01, 0x30, 0x02, 0x00, 0x00]))),
     ):
         st_ac["events"].clear()
         st_ac["i2c_writes"].clear()
         fn()
         assert emu_ac.read_u(0x2BBF5) == 1
-        if expect_i2s_reinit:
-            assert st_ac["events"][0] == ("acm_i2s_reinit",), f"{label} 未调 acm_i2s_reinit"
-        else:
-            assert ("acm_i2s_reinit",) not in st_ac["events"], f"{label} 严禁调用 acm_i2s_reinit"
-            assert ("acm_init_all", 16) in st_ac["events"], f"{label} 未调 acm_init_all(16)"
         bal_chips = {ev[1] for ev in st_ac["events"] if ev[0] == "i2c_write" and ev[2] == 0x7C}
         assert bal_chips == {0x58, 0x5C}, f"{label} 未重应用平衡衰减"
-        unmute_idx = st_ac["events"].index(("acm_unmute",))
-        assert unmute_idx == len(st_ac["events"]) - 1, f"{label} 重应用结束后应单次解静音：{st_ac['events'][-4:]}"
         assert st_ac["acm_page"].get(0x58) == 0 and st_ac["acm_page"].get(0x5C) == 0
         mono_regs = {(c, r): v for c, r, v in st_ac["i2c_writes"] if 0x20 <= r <= 0x2F}
         for chip in (0x58, 0x5C):
             words = [struct.unpack(">I", bytes(mono_regs[(chip, b + i)] for i in range(4)))[0] for b in (0x20, 0x24, 0x28, 0x2C)]
             assert words == [0x005A8279, 0x005A8279, 0xFFA57D87, 0xFFA57D87], f"{label} 硬件混音器与 0x2BBF5 脱节"
+        # 末两条 I2C 必为双片 P00:04 = 0x03 (单次解静音)
+        assert st_ac["i2c_writes"][-4:] == [(0x58, 0, 0), (0x58, 4, 0x03), (0x5C, 0, 0), (0x5C, 4, 0x03)], (
+            f"{label} 末尾应单次解静音：{st_ac['i2c_writes'][-4:]}"
+        )
     # 关闭单声道并将平衡归零 (0, 0) 后，reinit 不应发多余平衡或单声道 P04 I2C
     _hid(emu_ac, bytes([0x4B, 0x01, 0x3D, 0x02, 0x02, 0x00]))
     assert emu_ac.read_u(0x2BBF5) == 0
     _hid(emu_ac, bytes([0x4B, 0x01, 0x3D, 0x05, 0x01]) + struct.pack("<HH", 0, 0))
-    st_ac["events"].clear()
+    st_ac["i2c_writes"].clear()
     emu_ac.run(FLASH + 0x24E82, stop=FLASH + 0x24E86, check_callee_saved=True)
-    assert st_ac["events"] == [("acm_i2s_reinit",), ("acm_unmute",)]
+    assert not any(r in range(0x20, 0x30) or r in range(0x7C, 0x84) for _, r, _ in st_ac["i2c_writes"])
+    assert st_ac["i2c_writes"][-4:] == [(0x58, 0, 0), (0x58, 4, 0x03), (0x5C, 0, 0), (0x5C, 4, 0x03)]
 
     return emu_ac.abi_checked_calls

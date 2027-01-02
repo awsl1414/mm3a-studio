@@ -108,7 +108,7 @@ v2_acm_apply_bal_chip:
 v2_apply_mono_downmix:
     c.li a4, 2
     bgeu a0, a4, .Lmono_err
-    jalr t0, tp, 0x60                  /* push ra, s0..s3 */
+    jalr t0, tp, 0x7a                  /* push ra, s0, s1 */
     lui  a4, V2_RAM_HI
     sb   a0, V2_VOL_MONO_EN_OFF(a4)
     c.bnez a0, .Lmono_on
@@ -116,33 +116,14 @@ v2_apply_mono_downmix:
     c.j  .Lmono_ok
 .Lmono_on:
     jal  t1, v2_pop_defer_enter_t1
-    c.mv s2, a3                        /* s2 = 外层是否已持锁 POP_DEFER_UNMUTE */
+    c.mv s0, a3                        /* s0 = 外层是否已持锁 POP_DEFER_UNMUTE */
     jal  ra, v2_acm_soft_mute_delay
-    li   s3, ACM_RIGHT_ADDR
-    li   s0, ACM_MONO_POS_Q923
-.Lmb_c:
-    jal  ra, v2_acm_p4
-    li   s1, 0x20
-.Lmb_r:
-    c.mv a1, s1
-    c.mv a2, s0
-    andi a4, s1, 8
-    c.beqz a4, 1f
-    neg  a2, s0
-1:
-    jal  ra, v2_acm_be32
-    c.mv s1, a1                        /* v2_acm_be32 返回 a1 = reg + 4 */
-    c.andi a1, 0x10
-    c.beqz a1, .Lmb_r
-    jal  ra, v2_acm_p0                 /* 强制恢复 P00:00 = 0（Page-0 卫生不变量） */
-    c.addi s3, 4
-    andi a4, s3, 8
-    c.bnez a4, .Lmb_c
-    c.mv a0, s2
+    jal  ra, v2_acm_write_mono_raw     /* 裸写双箱 P04:0x20..0x2F 并归位 P00:00=0 */
+    c.mv a0, s0
     jal  ra, v2_pop_defer_exit         /* 仅最外层清 POP_DEFER_UNMUTE 并受控解静音 */
 .Lmono_ok:
     c.li a0, 0
-    jalr zero, tp, 0xb2
+    jalr zero, tp, 0xba
 .Lmono_err:
     c.li a0, 1
     ret
@@ -252,18 +233,21 @@ v2_hid_3c_bt_ctrl:
     lbu  a1, 6(s0)
     jal  ra, v2_apply_bt_multipoint
     c.bnez a0, .Lv21_r
-    jal  ra, stock_bt_multipoint_apply
+    jal  ra, v2_bt_disconnect_acl_safe /* F-01: 非 TWS MM3A 真实 ACL 断连 0x1005E3E6(0xFF) */
     c.j  .Lv21_r
 .L3c_pr:
     c.addi a1, -1
     c.bnez a1, .Lv21_r
+    lui  a5, 0x40
+    lbu  a5, 0x03e(a5)                 /* H-2: BT 栈停止 (0x4003E==0) 时静默忽略配对入队 */
+    c.beqz a5, .Lv21_r
     c.li a0, 0x0C
     jal  ra, stock_bt_enter_pairing
     c.j  .Lv21_r
 .L3c_pd:
     c.addi a1, -1
     c.bnez a1, .Lv21_r
-    jal  ra, stock_bt_clear_pdl
+    jal  ra, v2_bt_clear_pdl_safe      /* F-06: 先断连活跃非 TWS ACL，再清 NVRAM Page 1 PDL */
     c.j  .Lv21_r
 .L3c_gm:
     /* sub_op=1: 游戏低延迟 [0x01, en, persist?(默认0)] */
@@ -292,7 +276,7 @@ v2_hid_3c_bt_ctrl:
     c.li a1, 3
     c.j  .L3x_snd
 1:
-    jal  ra, stock_bt_game_get
+    jal  ra, v2_bt_game_get_live       /* H-2: BT 栈停止时读回 V2_RUN_BT_GAME，避免读回过时位 */
     sb   a0, 5(sp)
     jal  ra, stock_bt_latency_get
     sh   a0, 6(sp)
@@ -311,4 +295,79 @@ v2_bt_low_lat_floor:
     addi a4, a4, 40
 1:
     jr   t0
+
+/* ===== C23 专属：裸 P04 单声道写 + 非 TWS 真实 ACL 断连/PDL 清除/离线游戏模式读回 ===== */
+.section .cave_c23_acm, "ax"
+
+/* 裸写双箱 P04:0x20..0x2F (-3 dB 180° 反相单声道) 并归位 P00:00=0（零软静音/零嵌套锁，供 v2_pop_reapply_amp_state 复用） */
+.globl v2_acm_write_mono_raw
+v2_acm_write_mono_raw:
+    jalr t0, tp, 0x60                  /* push ra, s0..s3 */
+    li   s3, ACM_RIGHT_ADDR
+    li   s0, ACM_MONO_POS_Q923
+.Lmb_c:
+    jal  ra, v2_acm_p4
+    li   s1, 0x20
+.Lmb_r:
+    c.mv a1, s1
+    c.mv a2, s0
+    andi a4, s1, 8
+    c.beqz a4, 1f
+    neg  a2, s0
+1:
+    jal  ra, v2_acm_be32
+    c.mv s1, a1
+    c.andi a1, 0x10
+    c.beqz a1, .Lmb_r
+    jal  ra, v2_acm_p0
+    c.addi s3, 4
+    andi a4, s3, 8
+    c.bnez a4, .Lmb_c
+    jalr zero, tp, 0xb2
+
+.section .cave_c23_bt, "ax"
+
+/* F-01: 非 TWS MM3A (0x142A2==0) 真实 Classic ACL 断连助手（替代 TWS 专属空操作 0x1005E66C） */
+.globl v2_bt_disconnect_acl_safe
+v2_bt_disconnect_acl_safe:
+    lui  a5, 0x40
+    lbu  a5, 0x03e(a5)
+    c.beqz a5, 1f
+    jalr t0, tp, 0x8c                  /* push ra */
+    jal  ra, stock_bt_conn_state       /* 0x1005D9BE (bt_is_connected: status > 5) */
+    c.beqz a0, 2f
+    li   a0, 0xFF
+    jal  ra, stock_bt_disconnect_acl   /* 0x1005E3E6(0xFF) -> 真发 0x010400FF 断开全部 Classic ACL */
+2:
+    jalr zero, tp, 0xc2
+1:
+    ret
+
+/* F-06: 非 TWS 清除 PDL 助手（先断活跃 Classic ACL，再清 NVRAM Page 1 0x1005E1B4，BT 活跃时恢复可发现/可连 scan=3） */
+.globl v2_bt_clear_pdl_safe
+v2_bt_clear_pdl_safe:
+    jalr t0, tp, 0x8c
+    c.jal v2_bt_disconnect_acl_safe
+    jal  ra, stock_bt_clear_pdl_nvram
+    lui  a5, 0x40
+    lbu  a5, 0x03e(a5)
+    c.beqz a5, 1f
+    c.li a0, 3
+    jal  ra, stock_bt_set_scan
+1:
+    jalr zero, tp, 0xc2
+
+/* H-2: BT 栈运行时读真 stock_bt_game_get，BT 栈关闭 (0x4003E==0) 时读会话运行态 V2_RUN_BT_GAME */
+.globl v2_bt_game_get_live
+v2_bt_game_get_live:
+    lui  a5, 0x40
+    lbu  a5, 0x03e(a5)
+    c.bnez a5, 1f
+    lui  a5, V2_RAM_HI
+    lbu  a0, V2_VOL_EXT_FLAGS_OFF(a5)
+    c.srli a0, 3
+    c.andi a0, 1
+    ret
+1:
+    j    stock_bt_game_get
 #endif

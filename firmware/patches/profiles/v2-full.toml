@@ -37,7 +37,7 @@ module_peq_18band = "executable"
 
 [caves]
 # 合并父 Profile 后共启用 24 洞位（严格保留 C7/C10/C15 100% 全零给 v2-debug）。
-required = ["R0", "R2", "C4", "C6", "C8", "C9", "C11", "C12", "C13", "C14", "C16", "C17"]
+required = ["R0", "R2", "C4", "C6", "C8", "C9", "C11", "C12", "C13", "C14", "C16", "C17", "C23"]
 
 [asm]
 linker_script = "../ld/v2_layout.ld"
@@ -84,9 +84,7 @@ planned = [
   "hid09_trigger_18band",
   "bt_cfg_multipoint_override",
   "bt_cfg_post_stack_init",
-  "sr_acm_i2s_reinit",
   "boot_nvram_load",
-  "boot_acm_i2s_reinit",
   "boot_default_source",
   "peq_18band_s11_hi",
   "peq_18band_s11_lo",

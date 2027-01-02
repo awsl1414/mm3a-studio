@@ -165,7 +165,7 @@ fn hid_24b_page1_vu_and_gaia_20b_compact_snapshot_decoders() {
     vu_rsp[10..12].copy_from_slice(&13_000_u16.to_le_bytes());
     vu_rsp[12] = 10; // 96 kHz
     vu_rsp[13] = 0;
-    vu_rsp[14] = 0x02;
+    vu_rsp[14] = 0x01;
     vu_rsp[15] = 18;
     vu_rsp[16] = 0x01;
     vu_rsp[17] = 0x00;
@@ -176,7 +176,7 @@ fn hid_24b_page1_vu_and_gaia_20b_compact_snapshot_decoders() {
     assert_eq!(vu.average_peak, 13_000);
     assert_eq!(vu.sample_rate_hz, Some(96_000));
     assert!(!vu.clipping);
-    assert_eq!(vu.bt_state, Some(0x02));
+    assert_eq!(vu.bt_state, Some(0x01));
     assert_eq!(vu.max_peq_bands, Some(18));
     assert_eq!(vu.ext_cap_bits, Some(0x0001));
     assert!(!vu.supports_fine_vol_100());

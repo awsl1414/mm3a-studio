@@ -258,7 +258,7 @@ pub fn synthesize_163_entry_xres() -> Vec<u8> {
     xres
 }
 
-/// 构造包含全部 29 个全零代码洞及指定补丁块原字节的合成基线 `.fot`。
+/// 构造包含全部 32 个全零代码洞及指定补丁块原字节的合成基线 `.fot`。
 pub fn synthesize_patchable_stock_fot(chunks: &[PatchChunk]) -> Vec<u8> {
     let mut xcod = vec![0x55_u8; CODE_SIZE];
     let manifest = baseline_manifest().unwrap();

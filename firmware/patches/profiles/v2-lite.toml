@@ -37,7 +37,7 @@ module_fine_vol = "executable"
 
 [caves]
 # 仅占用 v2-lite 必需的 13 个代码洞 + R1 共享零初始化 RAM 镜像；保留 R0/C4/C6/C7/C8 等 100% 全零。
-required = ["R1", "C1", "C2", "C3", "C5", "C18", "C19", "C20", "C21", "M1", "M2", "M3", "M4", "M5"]
+required = ["R1", "C1", "C2", "C3", "C5", "C18", "C19", "C20", "C21", "C22", "C24", "M1", "M2", "M3", "M4", "M5"]
 
 [asm]
 linker_script = "../ld/v2_layout.ld"
@@ -61,16 +61,27 @@ sources = [
 [anchors]
 planned = [
   "pop_audio_i2s_reset_sr",
+  "pop_spdif_prompt_exit",
+  "pop_global_unmute_sync",
+  "peq_boot_pregain_clamp",
+  "peq_freq_lhu_96k",
   "peq_18band_biquad_safe",
+  "peq_fs_192k_ext",
   "vol_do_q15",
+  "uac_vol_set_cur_silence",
   "uac_vol_set_cur",
   "uac_vol_init_cur",
+  "uac_vol_init_sync_mute",
   "uac_vol_range",
+  "uac_vol_res",
+  "usb_exit_vol_sync",
+  "vol_bt_ringtone_scale",
   "vol_avrcp_q15",
-  "bsp_vol_inc",
+  "bsp_vol_inc_unmute",
   "bsp_vol_dec",
   "nvram_vol_save",
   "vol_max_init",
+  "led_ws2812b_dirty_nop",
   "ble_adv_interval_200ms",
 ]
 
