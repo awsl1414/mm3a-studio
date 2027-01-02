@@ -35,6 +35,7 @@ import { useViewI18n } from '../lib/view-active-context';
 import FirmwareCurrentStatusHeader from './firmware/FirmwareCurrentStatusHeader.svelte';
 import FirmwareOtaProgressCard from './firmware/FirmwareOtaProgressCard.svelte';
 import FirmwarePrepareStep from './firmware/FirmwarePrepareStep.svelte';
+import ContextualGuideSlot from './onboarding/ContextualGuideSlot.svelte';
 import { PageContainer, SectionCard, StatusBanner } from './ui';
 
 let wizardState = $state(createInitialOtaWizardState());
@@ -283,6 +284,8 @@ async function handleStartOta(): Promise<void> {
       {/each}
     </div>
   </SectionCard>
+
+  <ContextualGuideSlot view="firmware" firmwareStep={activeStep} />
 
   <!-- 已完成/折叠步骤的一行摘要条（桌面聚焦模式下可随时点击回改） -->
   {#if !isMobileFormFactor && activeStep > 1}

@@ -1,7 +1,7 @@
 <script lang="ts">
-import { BookOpen, Info, RefreshCw, Sliders } from '@lucide/svelte';
+import { BookOpen, Compass, Info, RefreshCw, Sliders } from '@lucide/svelte';
 import { FIRMWARE_TRACKS } from '../../lib/constants';
-import { deviceStore, i18nStore } from '../../lib/stores';
+import { deviceStore, i18nStore, onboardingStore } from '../../lib/stores';
 import LiquidGlassSegment from '../ui/LiquidGlassSegment.svelte';
 import MobileBottomSheet from '../ui/MobileBottomSheet.svelte';
 
@@ -14,6 +14,7 @@ interface Props {
   onNavigateFirmware: () => void;
   onNavigateEq: () => void;
   onOpenGlossary: () => void;
+  onOpenOnboarding?: () => void;
 }
 
 const PREVIEW_TRACK_ITEMS = FIRMWARE_TRACKS.map((track) => ({ id: track }));
@@ -27,6 +28,7 @@ let {
   onNavigateFirmware,
   onNavigateEq,
   onOpenGlossary,
+  onOpenOnboarding,
 }: Props = $props();
 
 let m = $derived(i18nStore.m);
@@ -178,17 +180,36 @@ let sheetSubtitle = $derived.by(() => {
       </button>
     </div>
 
-    <button
-      type="button"
-      data-testid="mobile-glossary-shortcut"
-      onclick={() => {
-        onOpenChange(false);
-        onOpenGlossary();
-      }}
-      class="studio-btn-secondary studio-focus-ring flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-full border border-[var(--studio-card-border)] bg-studio-surface px-4 text-xs font-medium text-studio-ink"
-    >
-      <BookOpen class="h-3.5 w-3.5 text-accent-cyan" aria-hidden="true" />
-      <span>{m.settings.glossary.cardTitle}</span>
-    </button>
+    <div class="grid grid-cols-2 gap-2">
+      <button
+        type="button"
+        data-testid="mobile-onboarding-shortcut"
+        onclick={() => {
+          onOpenChange(false);
+          if (onOpenOnboarding) {
+            onOpenOnboarding();
+          } else {
+            onboardingStore.openChecklist();
+          }
+        }}
+        class="studio-btn-secondary studio-focus-ring flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-full border border-[var(--studio-card-border)] bg-studio-surface px-3 text-xs font-medium text-studio-ink"
+      >
+        <Compass class="h-3.5 w-3.5 shrink-0 text-accent-cyan" aria-hidden="true" />
+        <span class="truncate">{m.onboarding.hub.mobileShortcutLabel}</span>
+      </button>
+
+      <button
+        type="button"
+        data-testid="mobile-glossary-shortcut"
+        onclick={() => {
+          onOpenChange(false);
+          onOpenGlossary();
+        }}
+        class="studio-btn-secondary studio-focus-ring flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-full border border-[var(--studio-card-border)] bg-studio-surface px-3 text-xs font-medium text-studio-ink"
+      >
+        <BookOpen class="h-3.5 w-3.5 shrink-0 text-accent-cyan" aria-hidden="true" />
+        <span class="truncate">{m.settings.glossary.shortcutLabel}</span>
+      </button>
+    </div>
   </div>
 </MobileBottomSheet>

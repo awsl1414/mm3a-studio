@@ -776,6 +776,7 @@ const CONSUMER_NAMESPACES = [
   'automation',
   'ai',
   'settings',
+  'onboarding',
   'errors',
   'easterEggs',
 ] as const;

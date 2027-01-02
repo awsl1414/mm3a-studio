@@ -6,6 +6,7 @@ import {
   nativeIosTabBarStore,
 } from '../../lib/stores/native-ios-tabbar.svelte';
 import type { StudioLocale } from '../../lib/types';
+import MobileDockScrubHint from '../onboarding/MobileDockScrubHint.svelte';
 import MobileBottomDock, { type MobileBottomDockTab } from './MobileBottomDock.svelte';
 import MobileHeader, { type MobileTrackTone } from './MobileHeader.svelte';
 
@@ -117,6 +118,10 @@ let nativeTabBarClearance = $derived(
         {@render subbar()}
       </div>
     </div>
+  {/if}
+
+  {#if !dock}
+    <MobileDockScrubHint {nativeTabBarActive} {dockLocked} />
   {/if}
 
   {#if dock}

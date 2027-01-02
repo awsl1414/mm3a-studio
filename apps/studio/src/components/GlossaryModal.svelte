@@ -9,7 +9,7 @@ import {
   type GlossaryCategoryId,
   getGlossaryTermCopy,
 } from '../lib/glossary/terms';
-import { deviceStore, i18nStore } from '../lib/stores';
+import { deviceStore, i18nStore, onboardingStore } from '../lib/stores';
 import { glossaryStore } from '../lib/stores/glossary.svelte';
 import { nativeIosTabBarStore } from '../lib/stores/native-ios-tabbar.svelte';
 import LiquidGlassSegment from './ui/LiquidGlassSegment.svelte';
@@ -211,9 +211,24 @@ function handleWindowKeydown(event: KeyboardEvent): void {
 
 {#snippet glossaryCountBar()}
   <span class="truncate font-medium text-studio-ink">{copy.categories[activeCategory]}</span>
-  <span class="shrink-0 font-mono tabular-nums">
-    {copy.termCountBadge(localizedEntries.length, totalInCategory)}
-  </span>
+  <div class="flex shrink-0 items-center gap-2.5">
+    {#if searchQuery.length === 0}
+      <button
+        type="button"
+        data-testid="glossary-open-onboarding-link"
+        onclick={() => {
+          glossaryStore.close();
+          onboardingStore.openChecklist();
+        }}
+        class="studio-focus-ring cursor-pointer rounded-full px-1.5 py-0.5 text-[11px] font-medium text-accent-cyan transition-colors hover:bg-accent-cyan/10"
+      >
+        {i18nStore.m.onboarding.hub.glossaryFooterOnboardingLink}
+      </button>
+    {/if}
+    <span class="shrink-0 font-mono tabular-nums">
+      {copy.termCountBadge(localizedEntries.length, totalInCategory)}
+    </span>
+  </div>
 {/snippet}
 
 {#if glossaryStore.open}

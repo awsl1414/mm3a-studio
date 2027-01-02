@@ -1,7 +1,5 @@
 <script lang="ts">
 import {
-  ArrowUpRight,
-  BookOpen,
   Cpu,
   Eye,
   EyeOff,
@@ -21,6 +19,9 @@ import BrandMark from './components/BrandMark.svelte';
 import ConsoleView from './components/ConsoleView.svelte';
 import FirmwareBadge from './components/FirmwareBadge.svelte';
 import GlossaryModal from './components/GlossaryModal.svelte';
+import OnboardingChecklistModal from './components/onboarding/OnboardingChecklistModal.svelte';
+import SidebarHelpBar from './components/onboarding/SidebarHelpBar.svelte';
+import WelcomeSheet from './components/onboarding/WelcomeSheet.svelte';
 import KeepAliveViewPanel from './components/ui/KeepAliveViewPanel.svelte';
 import LiquidGlassSegment from './components/ui/LiquidGlassSegment.svelte';
 import ToastStack from './components/ui/ToastStack.svelte';
@@ -32,6 +33,7 @@ import {
   deviceStore,
   i18nStore,
   mascotStore,
+  onboardingStore,
   themeStore,
   updaterStore,
 } from './lib/stores';
@@ -114,6 +116,14 @@ onMount(() => {
   const wrappedAndroidBack = () => {
     // 非阻断只读浮层（术语百科、状态详情 Sheet、可关闭弹窗）在 OTA 锁定态仍应可被返回手势关闭，
     // 仅阻断离开固件页的导航切换与退后台行为。
+    if (onboardingStore.welcomeOpen) {
+      void onboardingStore.dismissWelcome();
+      return 'consumed' as const;
+    }
+    if (onboardingStore.checklistOpen) {
+      onboardingStore.closeChecklist();
+      return 'consumed' as const;
+    }
     if (glossaryStore.open) {
       glossaryStore.close();
       return 'consumed' as const;
@@ -182,6 +192,7 @@ $effect(() => {
 
 $effect(() => {
   shell.syncActiveSectionState(deviceStore.activeSection);
+  onboardingStore.markSectionVisited(deviceStore.activeSection);
 });
 
 $effect(() => {
@@ -328,6 +339,7 @@ $effect(() => {
       onNavigateFirmware={() => shell.handleDeviceHubSubpageChange('firmware')}
       onNavigateEq={() => shell.handleMobileTabChange('eq_community')}
       onOpenGlossary={() => glossaryStore.openModal()}
+      onOpenOnboarding={() => onboardingStore.openChecklist()}
     />
   {/if}
 {:else if !__MM3A_MOBILE_BUILD__}
@@ -567,29 +579,7 @@ $effect(() => {
             </div>
           {/if}
 
-          <button
-            type="button"
-            data-testid="sidebar-glossary-shortcut"
-            onclick={() => glossaryStore.openModal()}
-            title={m.settings.glossary.shortcutTooltip}
-            aria-label={m.settings.glossary.shortcutTooltip}
-            class="group studio-focus-ring flex h-8 w-full shrink-0 cursor-pointer items-center gap-2.5 rounded-xl border border-[var(--studio-card-border-soft)] bg-studio-bg/55 px-3 text-left transition-colors duration-150 hover:border-accent-cyan/35 hover:bg-studio-elevated/55 active:scale-[0.985]"
-          >
-            <span
-              class="flex h-4 w-4 shrink-0 items-center justify-center text-accent-cyan/85 transition-colors group-hover:text-accent-cyan"
-            >
-              <BookOpen class="h-3.5 w-3.5" aria-hidden="true" />
-            </span>
-            <span
-              class="min-w-0 flex-1 truncate text-[12px] font-medium text-studio-muted transition-colors group-hover:text-studio-ink"
-            >
-              {m.settings.glossary.shortcutLabel}
-            </span>
-            <ArrowUpRight
-              class="h-3.5 w-3.5 shrink-0 text-studio-subtle/75 transition-[color,transform] duration-150 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-accent-cyan"
-              aria-hidden="true"
-            />
-          </button>
+          <SidebarHelpBar />
 
           {#if shell.resolvedPlatform.supportsDesktopMascot}
             <div data-testid="studio-assistant-slot-shell" class="shrink-0" style={`height:${shell.assistantSlotHeightPx}px;`}>
@@ -785,3 +775,5 @@ $effect(() => {
 {/if}
 
 <GlossaryModal />
+<WelcomeSheet />
+<OnboardingChecklistModal />

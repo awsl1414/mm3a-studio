@@ -1,5 +1,7 @@
 import { type I18nStore, isStudioLocale, type StudioLocale, type StudioWindowKind } from '../i18n';
 import { MockStudioTransport } from '../mock-transport';
+import type { OnboardingStore } from '../onboarding/store.svelte';
+import type { OnboardingPersistedState } from '../onboarding/types';
 import { type ExtendedPlatformCapabilities, parsePreviewPlatformQuery } from '../platform-registry';
 import type { AutomationStore } from '../stores/automation.svelte';
 import type { DeviceStore } from '../stores/device.svelte';
@@ -102,6 +104,7 @@ export interface StudioDevHarnessContext {
   glassStore?: GlassStore;
   mascotStore?: MascotStore;
   eqWorkbenchStore?: EqWorkbenchStore;
+  onboardingStore?: OnboardingStore;
   querySearch?: string;
 }
 
@@ -145,6 +148,9 @@ export interface StudioDevHarnessApi {
     ota: OtaStatusDto;
     revision: number;
   };
+  setOnboardingState?(
+    patch: Partial<OnboardingPersistedState> & { openWelcome?: boolean },
+  ): Promise<boolean>;
   inspectDom(): DomInspectionResult;
 }
 
@@ -750,6 +756,10 @@ export function installStudioDevHarness(context: StudioDevHarnessContext): Studi
         ota: { ...otaStore.otaProgress },
         revision: deviceStore.snapshot.revision,
       };
+    },
+
+    async setOnboardingState(patch) {
+      return context.onboardingStore ? context.onboardingStore.applyDevState(patch) : false;
     },
 
     inspectDom(): DomInspectionResult {

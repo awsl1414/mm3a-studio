@@ -46,14 +46,8 @@ import StudioSwitch from './StudioSwitch.svelte';
 import AppUpdateCard from './settings/AppUpdateCard.svelte';
 import GlassAndMotionCard from './settings/GlassAndMotionCard.svelte';
 import GlossaryEntryCard from './settings/GlossaryEntryCard.svelte';
-import {
-  AppModal,
-  LiquidCardSelector,
-  LiquidGlassSegment,
-  PageContainer,
-  SectionCard,
-  SettingRow,
-} from './ui';
+import OnboardingEntryCard from './settings/OnboardingEntryCard.svelte';
+import { AppModal, LiquidCardSelector, LiquidGlassSegment, PageContainer, SectionCard, SettingRow } from './ui';
 
 let activeTab = $state<SettingsTabId>(rememberedSettingsTab);
 let editorOpen = $state(false);
@@ -817,6 +811,7 @@ function handleImportTheme(): void {
     </div>
   {/if}
 
+  <OnboardingEntryCard />
   <GlossaryEntryCard />
 </PageContainer>
 

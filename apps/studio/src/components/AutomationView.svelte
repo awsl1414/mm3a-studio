@@ -5,6 +5,7 @@ import { getVolumeStepDeltas, resolveMasterVolumeMax } from '../lib/constants';
 import { automationStore, deviceStore } from '../lib/stores';
 import type { HotkeyActionKey } from '../lib/types';
 import { useViewI18n } from '../lib/view-active-context';
+import ContextualGuideSlot from './onboarding/ContextualGuideSlot.svelte';
 import StudioSwitch from './StudioSwitch.svelte';
 import {
   DisclosureSection,
@@ -168,6 +169,8 @@ async function handleSimulateForeground(): Promise<void> {
       </span>
     </div>
   {/if}
+
+  <ContextualGuideSlot view="automation" />
 
   <div class="grid grid-cols-1 gap-4 lg:grid-cols-12 lg:items-start">
     <SectionCard headingLevel="h2" title={m.automation.hotkeys.title} class="lg:col-span-7">

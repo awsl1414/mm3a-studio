@@ -25,7 +25,7 @@ import {
   IDENTITY_TRACK_RUBBER_TRANSFORM,
   type TrackRubberTransform,
 } from '../../lib/spring-physics';
-import { glassStore, i18nStore } from '../../lib/stores';
+import { glassStore, i18nStore, onboardingStore } from '../../lib/stores';
 import { motionStore } from '../../lib/stores/motion.svelte';
 import type { StudioLocale } from '../../lib/types';
 import { LiquidGlassSegment } from '../ui';
@@ -101,7 +101,52 @@ const dockMotion = createDockMotionDriver({
   },
 });
 
-onMount(() => () => dockMotion.destroy());
+let scrubTrackCleanup: (() => void) | null = null;
+
+function stopScrubTracker(): void {
+  if (scrubTrackCleanup) {
+    scrubTrackCleanup();
+    scrubTrackCleanup = null;
+  }
+}
+
+function trackDockScrubHintCompletion(event: PointerEvent): void {
+  if (typeof window === 'undefined' || onboardingStore.mobileDockScrubLearned) return;
+  stopScrubTracker();
+  const pointerId = event.pointerId;
+  const startX = event.clientX;
+  let movedFarEnough = false;
+  const onMove = (e: PointerEvent) => {
+    if (e.pointerId !== pointerId) return;
+    if (Math.abs(e.clientX - startX) >= 16) {
+      movedFarEnough = true;
+    }
+  };
+  const onEnd = (e: PointerEvent) => {
+    if (e.pointerId !== pointerId) return;
+    const learned = e.type === 'pointerup' && movedFarEnough;
+    stopScrubTracker();
+    if (learned) {
+      void onboardingStore.markMobileDockScrubLearned();
+    }
+  };
+  const onBlur = () => stopScrubTracker();
+  window.addEventListener('pointermove', onMove, { passive: true });
+  window.addEventListener('pointerup', onEnd);
+  window.addEventListener('pointercancel', onEnd);
+  window.addEventListener('blur', onBlur);
+  scrubTrackCleanup = () => {
+    window.removeEventListener('pointermove', onMove);
+    window.removeEventListener('pointerup', onEnd);
+    window.removeEventListener('pointercancel', onEnd);
+    window.removeEventListener('blur', onBlur);
+  };
+}
+
+onMount(() => () => {
+  stopScrubTracker();
+  dockMotion.destroy();
+});
 
 $effect(() => {
   const isBlocked =
@@ -130,6 +175,9 @@ function handleDockPointerDown(event: PointerEvent): void {
   if (locked) {
     onLockedAttempt?.();
     return;
+  }
+  if (event.button === 0) {
+    trackDockScrubHintCompletion(event);
   }
   dockMotion.handlePointerDown(event);
 }

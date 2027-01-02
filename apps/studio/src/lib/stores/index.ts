@@ -1,4 +1,5 @@
 import { i18nStore, type StudioWindowKind } from '../i18n';
+import { OnboardingStore } from '../onboarding/store.svelte';
 import { normalizeCommandError } from '../transport';
 import { AiStore, aiStore } from './ai.svelte';
 import { AmbientStore } from './ambient.svelte';
@@ -53,6 +54,7 @@ export {
   type MotionStyleId,
   motionStore,
   NotificationsStore,
+  OnboardingStore,
   OtaStore,
   QuickPeqStore,
   StorageBackupStore,
@@ -70,6 +72,10 @@ export const otaStore = new OtaStore({
 });
 export const storageBackupStore = new StorageBackupStore();
 export const notificationsStore = new NotificationsStore();
+export const onboardingStore = new OnboardingStore({
+  logs: logsStore,
+  isOtaLocked: () => otaStore.isOtaLocked || deviceStore.isOtaLocked,
+});
 export const updaterStore = new AppUpdaterStore({
   isOtaInProgress: () => otaStore.isOtaLocked,
   onPreferencesSynced: (prefs) => {
@@ -138,7 +144,12 @@ export const themeStore = new ThemeStore({
     !__MM3A_MOBILE_BUILD__ && deviceStore.extendedPlatform.formFactor !== 'mobile',
   onNotice: (notice) => deviceStore.notify(notice),
   onSecretQuote: (index) => toastStore.pushSecretQuote(index),
-  onThemeApplied: (immediate, source) => glassStore.notifyThemeChanged(immediate, source),
+  onThemeApplied: (immediate, source) => {
+    glassStore.notifyThemeChanged(immediate, source);
+    if (source === 'local') {
+      onboardingStore.markAppearanceCustomized();
+    }
+  },
   onGlassPreferencesSynced: (mode, intensity) => glassStore.applyFromPreferences(mode, intensity),
   onKonamiUnlocked: () => ambientStore.triggerCelebrationBurst(undefined, undefined, 'overdrive'),
   onSecretKeyword: (keyword) => ambientStore.handleSecretKeyword(keyword),
@@ -215,6 +226,7 @@ export const deviceStore = new DeviceStore({
   },
   onOtaStatusSynced: (ota) => {
     otaStore.syncOtaStatus(ota);
+    onboardingStore.syncOtaLocked(otaStore.isOtaLocked);
   },
   onSnapshotSynced: (snap) => {
     otaStore.syncDeviceLinkState(buildOtaLinkKey(snap, deviceStore.isPreviewMode));
@@ -287,7 +299,10 @@ export async function mountStudioStores(windowKind: StudioWindowKind = 'main'): 
       criticalTasks.push(mascotStore.attachTransport(transport));
     }
     if (windowKind === 'main' || windowKind === 'popover') {
-      criticalTasks.push(quickPeqStore.attachTransport(transport));
+      criticalTasks.push(
+        quickPeqStore.attachTransport(transport),
+        onboardingStore.attachTransport(transport, windowKind),
+      );
     }
 
     await Promise.all(criticalTasks);
@@ -363,6 +378,7 @@ export async function mountStudioStores(windowKind: StudioWindowKind = 'main'): 
             glassStore,
             mascotStore,
             eqWorkbenchStore,
+            onboardingStore,
           });
           devHarnessCleanup = () => handle.destroy();
           await handle.api.ready();
@@ -393,6 +409,7 @@ export function unmountStudioStores(): void {
   otaStore.destroy();
   storageBackupStore.destroy();
   notificationsStore.destroy();
+  onboardingStore.destroy();
   toastStore.destroy();
   quickPeqStore.destroy();
   eqWorkbenchStore.destroy();

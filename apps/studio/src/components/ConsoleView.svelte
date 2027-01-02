@@ -24,6 +24,7 @@ import { createActiveGate, useViewActive, useViewI18n } from '../lib/view-active
 import ConsoleFirmwareUpdateStrip from './console/ConsoleFirmwareUpdateStrip.svelte';
 import ConsoleMobileOfflineBanner from './console/ConsoleMobileOfflineBanner.svelte';
 import ConsoleQuickPeqSection from './console/ConsoleQuickPeqSection.svelte';
+import ContextualGuideSlot from './onboarding/ContextualGuideSlot.svelte';
 import PersistencePolicyControl from './PersistencePolicyControl.svelte';
 import QuickPeqManagerModal from './QuickPeqManagerModal.svelte';
 import StudioSwitch from './StudioSwitch.svelte';
@@ -247,6 +248,8 @@ let formattedVolumeDeltaNotice = $derived.by<string | null>(() => {
       onRetryConnect={() => void deviceStore.refreshSnapshot()}
     />
   {/if}
+
+  <ContextualGuideSlot view="console" />
 
   <SectionCard headingLevel="h2" title={m.console.inputMatrix.title}>
     {#snippet titleBadge()}

@@ -38,6 +38,7 @@ import EqFrequencyChart from './eq/EqFrequencyChart.svelte';
 import EqTargetLibraryPanel from './eq/EqTargetLibraryPanel.svelte';
 import Mm3aPresetDrawer from './eq/Mm3aPresetDrawer.svelte';
 import MobilePeqWorkbench from './eq/MobilePeqWorkbench.svelte';
+import ContextualGuideSlot from './onboarding/ContextualGuideSlot.svelte';
 import { InfoTip, LiquidGlassSegment, PageContainer } from './ui';
 
 let workbenchEl: HTMLElement | null = $state(null);
@@ -221,6 +222,7 @@ async function handleOpenPresets(): Promise<void> {
 <svelte:window bind:innerWidth={viewportWidth} onkeydown={handleWorkbenchKeydown} />
 
 <PageContainer>
+  <ContextualGuideSlot view="eq_community" />
   {#if isMobileFormFactor}
     <MobilePeqWorkbench
       onOpenAutoEq={() => openAutoEqModal('autoeq')}

@@ -22,6 +22,7 @@ import {
 } from '@lucide/svelte';
 import { onMount } from 'svelte';
 import BrandMark from './components/BrandMark.svelte';
+import TrayFirstUseHint from './components/onboarding/TrayFirstUseHint.svelte';
 import { LiquidGlassSegment, StudioSlider } from './components/ui';
 import VolumeStepControls from './components/VolumeStepControls.svelte';
 import {
@@ -39,6 +40,7 @@ import {
   deviceStore,
   i18nStore,
   mountStudioStores,
+  onboardingStore,
   quickPeqStore,
   themeStore,
   unmountStudioStores,
@@ -207,7 +209,11 @@ async function applyQuickPeqProfile(profile: QuickPeqProfile): Promise<void> {
         <button
           type="button"
           data-tauri-drag-region="false"
-          onclick={() => themeStore.setPopoverPinned(!themeStore.popoverPinned)}
+          onclick={() => {
+            themeStore.setPopoverPinned(!themeStore.popoverPinned);
+            onboardingStore.markDesktopExtrasUsed();
+            void onboardingStore.markTrayHintDismissed();
+          }}
           title={themeStore.popoverPinned ? m.common.tray.pinTooltip : m.common.tray.unpinTooltip}
           aria-label={themeStore.popoverPinned
             ? m.common.tray.pinTooltip
@@ -271,6 +277,7 @@ async function applyQuickPeqProfile(profile: QuickPeqProfile): Promise<void> {
     {/if}
 
     <div class="min-h-0 flex-1 space-y-3 overflow-x-hidden overflow-y-auto py-3 pr-0.5">
+      <TrayFirstUseHint />
       <section>
         <div class="mb-1.5 flex items-center justify-between gap-2 text-[10.5px] text-studio-subtle">
           <span class="shrink-0 font-medium">{m.common.tray.inputSwitchTitle}</span>
