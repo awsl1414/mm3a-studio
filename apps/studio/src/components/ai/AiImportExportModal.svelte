@@ -35,6 +35,7 @@ $effect(() => {
   if (key === lastOpenModeKey) return;
   lastOpenModeKey = key;
   untrack(() => {
+    store.clearError();
     copiedNotice = false;
     localError = null;
     importSummary = null;
@@ -92,6 +93,7 @@ async function handleFileChange(event: Event): Promise<void> {
 }
 
 async function handleImport(): Promise<void> {
+  if (store.saving) return;
   localError = null;
   importSummary = null;
   const trimmed = jsonText.trim();

@@ -78,6 +78,7 @@ export const lightSleep = {
     multipointAckRiskLabel: '已知晓一拖二为实验功能，切源可能略增延迟',
     multipointDisableLdacLabel: '允许自动关闭 Sony LDAC 以保持稳定',
     multipointConfirmEnable: '确认开启',
+    multipointEnabling: '开启中…',
     multipointCancel: '取消',
     multipointActiveBadge: '已开启 · LDAC 已关闭（双设备待机监听中，单设备建议关闭）',
     advisories: {
@@ -109,10 +110,12 @@ export const lightSleep = {
     btClearPdlModalBody: '将立即断开当前蓝牙连接并清除音箱保存的全部已配对设备记录。',
     btClearPdlModalHint: '清空后需在手机或电脑端重新搜索并配对音箱，有线 USB 输入不受影响。',
     btClearPdlConfirmAction: '确认清空列表',
+    btClearPdlClearing: '清空中…',
     btResetPowerOffButton: '重置并关机',
     btResetModalTitle: '确认清除蓝牙配对并关机',
     btResetModalBody: '将清空全部蓝牙配对记录并立即关闭音箱电源，后续需重新通电并手动配对。',
     btResetConfirmCheckbox: '我已了解将清空蓝牙配对记录并关闭电源',
     btResetConfirmExecute: '确认清除并关机',
+    btResetExecuting: '执行中…',
   },
 } as const;

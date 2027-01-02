@@ -78,6 +78,7 @@ export class AiProfileFormController {
     editingProfile: AiModelProfileSummaryDto | null,
     initialPreset: AiProviderPresetDto | null,
   ): void {
+    this.options.getStore().clearError();
     this.validationErrorCode = null;
     this.draftTestResult = null;
     this.discoveredModels = [];
@@ -205,13 +206,14 @@ export class AiProfileFormController {
   }
 
   async fetchModels(): Promise<boolean> {
+    const store = this.options.getStore();
+    if (store.fetchingModels || store.saving) return false;
     this.validationErrorCode = null;
     const trimmedUrl = this.baseUrl.trim();
     if (!trimmedUrl.startsWith('http://') && !trimmedUrl.startsWith('https://')) {
       this.validationErrorCode = 'url_required';
       return false;
     }
-    const store = this.options.getStore();
     const result = await store.fetchProviderModels({
       profileId: this.profileId,
       providerKind: this.providerKind,
@@ -230,6 +232,8 @@ export class AiProfileFormController {
   }
 
   async testDraft(): Promise<AiConnectionTestResultDto | null> {
+    const store = this.options.getStore();
+    if (store.testing || store.saving) return null;
     this.validationErrorCode = null;
     this.draftTestResult = null;
     const trimmedUrl = this.baseUrl.trim();
@@ -242,7 +246,6 @@ export class AiProfileFormController {
       this.validationErrorCode = 'model_required';
       return null;
     }
-    const store = this.options.getStore();
     const res = await store.testConnection({
       draft: {
         providerKind: this.providerKind,
@@ -262,6 +265,8 @@ export class AiProfileFormController {
   }
 
   async submit(setActive: boolean): Promise<boolean> {
+    const store = this.options.getStore();
+    if (store.saving) return false;
     this.validationErrorCode = null;
     const trimmedName = this.name.trim();
     const trimmedUrl = this.baseUrl.trim();
@@ -280,7 +285,6 @@ export class AiProfileFormController {
     }
 
     const finalModels = Array.from(new Set([activeModel, ...this.availableModels].filter(Boolean)));
-    const store = this.options.getStore();
     const updated = await store.upsertProfile({
       id: this.profileId,
       name: trimmedName,

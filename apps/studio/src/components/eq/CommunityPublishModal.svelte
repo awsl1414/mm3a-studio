@@ -1,9 +1,17 @@
 <script lang="ts">
-import { AlertTriangle, Info, Send } from '@lucide/svelte';
+import { AlertCircle, AlertTriangle, Info, Loader2, Send } from '@lucide/svelte';
 import { PEQ_LIMITS } from '../../lib/constants';
+import { formatCommandError } from '../../lib/i18n';
 import { deviceStore, eqWorkbenchStore, i18nStore } from '../../lib/stores';
+import type { CommandError } from '../../lib/types';
 import { AppModal } from '../ui';
 import MiniCurveSparkline from './MiniCurveSparkline.svelte';
+
+const FALLBACK_PUBLISH_ERROR: CommandError = {
+  code: 'INTERNAL_ERROR',
+  message: '',
+  recoverable: true,
+};
 
 interface Props {
   open: boolean;
@@ -17,6 +25,7 @@ let title = $state('');
 let tag = $state('');
 let summary = $state('');
 let submitting = $state(false);
+let publishError = $state<string | null>(null);
 
 let m = $derived(i18nStore.m);
 let suggestedTags = $derived(deviceStore.communityTags.slice(0, 6));
@@ -26,42 +35,73 @@ let hasOmittedInactiveSlots = $derived(
   !exceedsCommunityLimit && eqWorkbenchStore.bands.length > PEQ_LIMITS.BAND_COUNT,
 );
 
+$effect(() => {
+  if (!open) {
+    publishError = null;
+  }
+});
+
+function closeModal(): void {
+  publishError = null;
+  onOpenChange(false);
+}
+
+function handleOpenChange(nextOpen: boolean): void {
+  if (submitting && !nextOpen) return;
+  if (!nextOpen) {
+    closeModal();
+    return;
+  }
+  publishError = null;
+  onOpenChange(nextOpen);
+}
+
 async function handleSubmit(): Promise<void> {
   if (submitting || !title.trim() || exceedsCommunityLimit || !communityPayload.ok) return;
   if (!deviceStore.communitySession.signedIn) {
-    onOpenChange(false);
+    closeModal();
     onRequireSignIn?.();
     return;
   }
   submitting = true;
+  publishError = null;
+  let published = false;
   try {
-    const published = await deviceStore.publishCurrentPeqToCommunity(
-      {
-        title: title.trim(),
-        summary: summary.trim(),
-        tag: tag.trim(),
-        region: deviceStore.communitySession.region,
-      },
-      {
-        bands: communityPayload.bands,
-        preGainDb: communityPayload.preGainDb,
-      },
-    );
-    if (published) {
-      title = '';
-      tag = '';
-      summary = '';
-      onOpenChange(false);
+    published =
+      (await deviceStore.publishCurrentPeqToCommunity(
+        {
+          title: title.trim(),
+          summary: summary.trim(),
+          tag: tag.trim(),
+          region: deviceStore.communitySession.region,
+        },
+        {
+          bands: communityPayload.bands,
+          preGainDb: communityPayload.preGainDb,
+        },
+      )) !== null;
+    if (!published) {
+      publishError = formatCommandError(
+        deviceStore.lastError ?? FALLBACK_PUBLISH_ERROR,
+        m,
+        i18nStore.locale,
+      );
     }
   } finally {
     submitting = false;
+  }
+  if (published) {
+    title = '';
+    tag = '';
+    summary = '';
+    closeModal();
   }
 }
 </script>
 
 <AppModal
   {open}
-  {onOpenChange}
+  onOpenChange={handleOpenChange}
   title={m.eq.community.modalTitlePublish}
   maxWidth="md"
   closeDisabled={submitting}
@@ -176,13 +216,30 @@ async function handleSubmit(): Promise<void> {
         ></textarea>
       </div>
 
+      {#if publishError}
+        <div
+          data-testid="community-publish-modal-error"
+          role="alert"
+          class="flex items-start gap-2 rounded-[var(--studio-radius-control)] border border-accent-rose/55 bg-accent-rose/12 px-3 py-2 text-xs text-accent-rose"
+        >
+          <AlertCircle class="mt-0.5 h-4 w-4 shrink-0" />
+          <span>{publishError}</span>
+        </div>
+      {/if}
+
       <div class="flex justify-end">
         <button
           type="submit"
+          data-testid="community-publish-submit-btn"
+          aria-busy={submitting}
           disabled={submitting || !title.trim() || exceedsCommunityLimit}
           class="studio-focus-ring studio-disabled-accent inline-flex items-center gap-1.5 rounded-full border border-transparent bg-accent-cyan px-4 py-2 text-xs font-semibold text-studio-on-accent hover:opacity-92"
         >
-          <Send class="h-3.5 w-3.5" />
+          {#if submitting}
+            <Loader2 class="h-3.5 w-3.5 animate-spin" />
+          {:else}
+            <Send class="h-3.5 w-3.5" />
+          {/if}
           <span>{m.eq.community.publishSubmitButton}</span>
         </button>
       </div>

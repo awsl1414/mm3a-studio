@@ -4,6 +4,7 @@ import {
   ExternalLink,
   Eye,
   EyeOff,
+  Loader2,
   LogOut,
   Mail,
   Send,
@@ -360,10 +361,14 @@ onMount(() => () => form.destroy());
 
         <button
           type="submit"
+          aria-busy={busy}
           disabled={!form.canSubmitLogin}
-          class="studio-focus-ring studio-disabled-accent w-full rounded-full border border-transparent bg-accent-amber px-4 py-2 text-xs font-semibold text-studio-on-accent hover:opacity-92"
+          class="studio-focus-ring studio-disabled-accent inline-flex w-full items-center justify-center gap-1.5 rounded-full border border-transparent bg-accent-amber px-4 py-2 text-xs font-semibold text-studio-on-accent hover:opacity-92"
         >
-          {m.eq.community.submitLoginButton}
+          {#if busy}
+            <Loader2 class="h-3.5 w-3.5 animate-spin" />
+          {/if}
+          <span>{m.eq.community.submitLoginButton}</span>
         </button>
       </form>
     {:else}

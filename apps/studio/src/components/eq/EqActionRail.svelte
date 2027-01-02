@@ -179,7 +179,10 @@ function handleSaveStash(): void {
 <!-- 暂存槽位管理弹窗 -->
 <AppModal
   open={stashModalOpen}
-  onOpenChange={(open) => (stashModalOpen = open)}
+  onOpenChange={(open) => {
+    stashModalOpen = open;
+    if (!open) stashNameInput = '';
+  }}
   title={m.eq.rail.stashTitle}
   maxWidth="md"
 >

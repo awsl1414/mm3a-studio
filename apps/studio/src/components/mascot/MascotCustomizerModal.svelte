@@ -70,7 +70,10 @@ function handleFileChange(event: Event): void {
 
 <AppModal
   open={mascotStore.customizerOpen}
-  onOpenChange={(open) => mascotStore.setCustomizerOpen(open)}
+  onOpenChange={(open) => {
+    if (!open) mascotStore.setAvatarErrorCode(null);
+    mascotStore.setCustomizerOpen(open);
+  }}
   title={copy.title}
   subtitle={copy.subtitle}
   maxWidth="lg"

@@ -91,6 +91,7 @@ function handleMultipointToggle(nextEnabled: boolean): void {
     void deviceStore.setMultipointLabs(false, true, false);
     return;
   }
+  if (lightState.multipointEnabled) return;
   showMultipointModal = true;
 }
 const isViewActive = useViewActive();

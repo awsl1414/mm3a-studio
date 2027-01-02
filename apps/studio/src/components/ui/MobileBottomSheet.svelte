@@ -264,7 +264,8 @@ function finishDragGesture(event: PointerEvent, cancelled: boolean): void {
 </script>
 
 {#if open}
-<Dialog.Root {open} onOpenChange={handleOpenChange}>
+<!-- 使用函数绑定严格受控 Dialog.Root，防止 closeDisabled 阻断关闭时内部 $bindable(open) 脱钩 -->
+<Dialog.Root bind:open={() => open, handleOpenChange}>
   <Dialog.Portal>
     <Dialog.Overlay
       data-testid={`${testId}-overlay`}

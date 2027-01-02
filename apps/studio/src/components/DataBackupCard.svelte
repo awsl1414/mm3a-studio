@@ -1,9 +1,11 @@
 <script lang="ts">
 import {
+  AlertCircle,
   Check,
   DatabaseBackup,
   Download,
   FileUp,
+  Loader2,
   RefreshCw,
   ShieldAlert,
   Sparkles,
@@ -27,6 +29,8 @@ let pasteText = $state('');
 let fileInput: HTMLInputElement | null = null;
 let localFileError = $state<CommandError | null>(null);
 let pendingReplaceImport = $state<{ fileName: string; rawJson: string } | null>(null);
+let replaceSubmitting = $state(false);
+let replaceModalError = $state<string | null>(null);
 
 const viewI18n = useViewI18n();
 let m = $derived(viewI18n.m);
@@ -150,13 +154,15 @@ async function handleExport(): Promise<void> {
   await storageBackupStore.exportBundle();
 }
 
-async function runImport(rawJson: string): Promise<void> {
+async function runImport(rawJson: string): Promise<boolean> {
   localFileError = null;
   const report = await storageBackupStore.importBundle(rawJson, importMode);
   if (report) {
     pasteText = '';
     pasteOpen = false;
+    return true;
   }
+  return false;
 }
 
 async function handleRunMaintenance(): Promise<void> {
@@ -172,6 +178,7 @@ async function handleBackupFileChange(event: Event): Promise<void> {
     if (!file) return;
     const text = await file.text();
     if (importMode === 'replace_all') {
+      replaceModalError = null;
       pendingReplaceImport = { fileName: file.name, rawJson: text };
       return;
     }
@@ -191,9 +198,28 @@ async function handleBackupFileChange(event: Event): Promise<void> {
 
 async function confirmPendingReplaceImport(): Promise<void> {
   const pending = pendingReplaceImport;
-  if (!pending || busyImport) return;
-  await runImport(pending.rawJson);
-  pendingReplaceImport = null;
+  if (!pending || busyImport || replaceSubmitting) return;
+  replaceSubmitting = true;
+  replaceModalError = null;
+  let succeeded = false;
+  try {
+    succeeded = await runImport(pending.rawJson);
+    if (!succeeded) {
+      replaceModalError =
+        errorMessage ??
+        formatCommandError(
+          { code: 'INTERNAL_ERROR', message: '', recoverable: true },
+          m,
+          viewI18n.locale,
+        );
+    }
+  } finally {
+    replaceSubmitting = false;
+  }
+  if (succeeded) {
+    replaceModalError = null;
+    pendingReplaceImport = null;
+  }
 }
 </script>
 
@@ -443,12 +469,15 @@ async function confirmPendingReplaceImport(): Promise<void> {
 <AppModal
   open={pendingReplaceImport !== null}
   onOpenChange={(next) => {
-    if (!next && !busyImport) pendingReplaceImport = null;
+    if (!next && !busyImport && !replaceSubmitting) {
+      pendingReplaceImport = null;
+      replaceModalError = null;
+    }
   }}
   title={copy.modes.replace_all.label}
   subtitle={copy.replaceAllWarning}
   tone="danger"
-  closeDisabled={busyImport}
+  closeDisabled={busyImport || replaceSubmitting}
   testId="backup-replace-confirm-modal"
 >
   {#snippet icon()}
@@ -461,12 +490,26 @@ async function confirmPendingReplaceImport(): Promise<void> {
     </div>
   {/if}
 
+  {#if replaceModalError}
+    <div
+      data-testid="backup-replace-modal-error"
+      role="alert"
+      class="flex items-start gap-2 rounded-[var(--studio-radius-inner)] border border-accent-rose/55 bg-accent-rose/12 px-3 py-2 text-xs text-accent-rose"
+    >
+      <AlertCircle class="mt-0.5 h-4 w-4 shrink-0" />
+      <span>{replaceModalError}</span>
+    </div>
+  {/if}
+
   {#snippet footer()}
     <button
       type="button"
       data-testid="backup-replace-cancel-btn"
-      disabled={busyImport}
-      onclick={() => (pendingReplaceImport = null)}
+      disabled={busyImport || replaceSubmitting}
+      onclick={() => {
+        pendingReplaceImport = null;
+        replaceModalError = null;
+      }}
       class="studio-btn-secondary studio-focus-ring studio-disabled-surface min-h-[44px] rounded-full border border-[var(--studio-card-border)] bg-studio-surface px-4 py-1.5 text-xs font-medium text-studio-muted hover:text-studio-ink sm:min-h-[32px]"
     >
       {copy.cancelButton}
@@ -474,11 +517,15 @@ async function confirmPendingReplaceImport(): Promise<void> {
     <button
       type="button"
       data-testid="backup-replace-confirm-btn"
-      disabled={busyImport}
+      aria-busy={busyImport || replaceSubmitting}
+      disabled={busyImport || replaceSubmitting}
       onclick={() => void confirmPendingReplaceImport()}
-      class="studio-btn-primary studio-focus-ring studio-disabled-accent min-h-[44px] rounded-full bg-accent-amber px-4 py-1.5 text-xs font-semibold text-studio-on-accent sm:min-h-[32px]"
+      class="studio-btn-primary studio-focus-ring studio-disabled-accent inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-full bg-accent-amber px-4 py-1.5 text-xs font-semibold text-studio-on-accent sm:min-h-[32px]"
     >
-      {busyImport ? copy.importingButton : copy.importConfirmButton}
+      {#if busyImport || replaceSubmitting}
+        <Loader2 class="h-3.5 w-3.5 animate-spin" />
+      {/if}
+      <span>{busyImport || replaceSubmitting ? copy.importingButton : copy.importConfirmButton}</span>
     </button>
   {/snippet}
 </AppModal>

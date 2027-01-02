@@ -1,8 +1,15 @@
 <script lang="ts">
-import { AlertCircle, PowerOff, ShieldAlert } from '@lucide/svelte';
+import { AlertCircle, Loader2, PowerOff, ShieldAlert } from '@lucide/svelte';
 import { formatCommandError } from '../lib/i18n';
 import { deviceStore, i18nStore } from '../lib/stores';
+import type { CommandError } from '../lib/types';
 import { AppModal } from './ui';
+
+const FALLBACK_COMMAND_ERROR: CommandError = {
+  code: 'INTERNAL_ERROR',
+  message: '',
+  recoverable: true,
+};
 
 interface Props {
   open: boolean;
@@ -26,11 +33,17 @@ $effect(() => {
   }
 });
 
+function closeModal(): void {
+  riskChecked = false;
+  modalError = null;
+  onOpenChange(false);
+}
+
 function handleOpenChange(nextOpen: boolean): void {
   if (submitting) return;
   if (!nextOpen) {
-    riskChecked = false;
-    modalError = null;
+    closeModal();
+    return;
   }
   onOpenChange(nextOpen);
 }
@@ -39,16 +52,21 @@ async function confirmClearBtAndPowerOff(): Promise<void> {
   if (!riskChecked || submitting || !canConfirmDanger) return;
   submitting = true;
   modalError = null;
+  let succeeded = false;
   try {
-    const ok = await deviceStore.clearBtPairAndPowerOff(true);
-    if (ok) {
-      riskChecked = false;
-      onOpenChange(false);
-    } else if (deviceStore.lastError) {
-      modalError = formatCommandError(deviceStore.lastError, m, i18nStore.locale);
+    succeeded = await deviceStore.clearBtPairAndPowerOff(true);
+    if (!succeeded) {
+      modalError = formatCommandError(
+        deviceStore.lastError ?? FALLBACK_COMMAND_ERROR,
+        m,
+        i18nStore.locale,
+      );
     }
   } finally {
     submitting = false;
+  }
+  if (succeeded) {
+    closeModal();
   }
 }
 </script>
@@ -78,6 +96,7 @@ async function confirmClearBtAndPowerOff(): Promise<void> {
 
   {#if modalError}
     <div
+      data-testid="danger-poweroff-modal-error"
       role="alert"
       class="flex items-start gap-2 rounded-[var(--studio-radius-inner)] border border-accent-rose/55 bg-accent-rose/12 px-3 py-2 text-xs text-accent-rose"
     >
@@ -98,12 +117,18 @@ async function confirmClearBtAndPowerOff(): Promise<void> {
     <button
       type="button"
       data-testid="danger-poweroff-confirm-btn"
+      aria-busy={submitting}
       disabled={!riskChecked || submitting || !canConfirmDanger}
       onclick={() => void confirmClearBtAndPowerOff()}
       class="studio-btn-danger studio-focus-ring studio-disabled-accent inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-full border border-transparent bg-[#e11d48] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#be123c] sm:min-h-[32px]"
     >
-      <PowerOff class="h-3.5 w-3.5" />
-      <span>{m.lightSleep.sleepAndLabs.btResetConfirmExecute}</span>
+      {#if submitting}
+        <Loader2 class="h-3.5 w-3.5 animate-spin" />
+        <span>{m.lightSleep.sleepAndLabs.btResetExecuting}</span>
+      {:else}
+        <PowerOff class="h-3.5 w-3.5" />
+        <span>{m.lightSleep.sleepAndLabs.btResetConfirmExecute}</span>
+      {/if}
     </button>
   {/snippet}
 </AppModal>

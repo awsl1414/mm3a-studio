@@ -19,10 +19,12 @@ import type { I2cRegisterSnapshot } from '../lib/types';
 import { downloadTextFile } from '../lib/utils/file-download';
 import { parseStrictHexByte } from '../lib/validation';
 import { createActiveGate, useViewActive, useViewI18n } from '../lib/view-active-context';
+import DebugI2cWriteConfirmModal, {
+  type PendingI2cWriteConfirm,
+} from './DebugI2cWriteConfirmModal.svelte';
 import PersistencePolicyControl from './PersistencePolicyControl.svelte';
 import StudioSwitch from './StudioSwitch.svelte';
 import {
-  AppModal,
   InfoTip,
   KeyValueRow,
   LiquidGlassSegment,
@@ -64,16 +66,7 @@ let i2cPageHex = $state('');
 let i2cRegHex = $state('');
 let i2cValHex = $state('');
 let i2cValidationError = $state<string | null>(null);
-let pendingWriteConfirm = $state<{
-  bus: '0x58' | '0x5C';
-  page: number;
-  reg: number;
-  value: number;
-  pageHex: string;
-  regHex: string;
-  valueHex: string;
-} | null>(null);
-let writeSubmitting = $state(false);
+let pendingWriteConfirm = $state<PendingI2cWriteConfirm | null>(null);
 
 const isViewActive = useViewActive();
 const gate = createActiveGate(isViewActive);
@@ -167,29 +160,6 @@ function requestWriteI2c(): void {
     regHex: fmt(reg),
     valueHex: fmt(value),
   };
-}
-
-// 切离 v2-debug、USB 断连或进入 OTA 锁定时立即关闭已打开的原始 I2C 写入确认弹窗，杜绝过时确认触发硬件写入。
-$effect(() => {
-  if (!displayedCanUseUsbDebug && !writeSubmitting && pendingWriteConfirm !== null) {
-    pendingWriteConfirm = null;
-  }
-});
-
-async function confirmWriteI2c(): Promise<void> {
-  const req = pendingWriteConfirm;
-  if (!req || writeSubmitting) return;
-  if (!displayedCanUseUsbDebug || deviceStore.isOtaLocked) {
-    pendingWriteConfirm = null;
-    return;
-  }
-  writeSubmitting = true;
-  try {
-    await debugStore.writeAcmI2cRegister(req.bus, req.page, req.reg, req.value);
-    pendingWriteConfirm = null;
-  } finally {
-    writeSubmitting = false;
-  }
 }
 
 function handleExportLogs(): void {
@@ -725,46 +695,10 @@ function ringEventLabel(name: string): string {
   </SectionCard>
 </PageContainer>
 
-<AppModal
-  open={pendingWriteConfirm !== null}
-  onOpenChange={(next) => {
-    if (!next && !writeSubmitting) pendingWriteConfirm = null;
+<DebugI2cWriteConfirmModal
+  pending={pendingWriteConfirm}
+  canWrite={displayedCanUseUsbDebug}
+  onClose={() => {
+    pendingWriteConfirm = null;
   }}
-  title={m.debug.ampBus.writeConfirmTitle}
-  subtitle={m.debug.ampBus.writeConfirmSubtitle}
-  tone="danger"
-  closeDisabled={writeSubmitting}
->
-  {#snippet icon()}
-    <ShieldAlert class="h-5 w-5 text-accent-amber" />
-  {/snippet}
-
-  {#if pendingWriteConfirm}
-    <div class="space-y-1.5 rounded-[var(--studio-radius-inner)] border border-accent-amber/40 bg-accent-amber/8 p-3 font-mono text-xs text-studio-ink">
-      <KeyValueRow label={m.debug.ampBus.busLabel} value={pendingWriteConfirm.bus} tone="cyan" />
-      <KeyValueRow label={m.debug.ampBus.columns.page} value={pendingWriteConfirm.pageHex} />
-      <KeyValueRow label={m.debug.ampBus.columns.register} value={pendingWriteConfirm.regHex} tone="amber" />
-      <KeyValueRow label={m.debug.ampBus.columns.value} value={pendingWriteConfirm.valueHex} />
-    </div>
-  {/if}
-
-  {#snippet footer()}
-    <button
-      type="button"
-      disabled={writeSubmitting}
-      onclick={() => (pendingWriteConfirm = null)}
-      class="studio-btn-secondary studio-focus-ring studio-disabled-surface rounded-full border border-[var(--studio-card-border)] bg-studio-surface px-4 py-1.5 text-xs font-medium text-studio-muted hover:text-studio-ink"
-    >
-      {m.lightSleep.sleepAndLabs.multipointCancel}
-    </button>
-    <button
-      type="button"
-      data-testid="debug-i2c-write-confirm-btn"
-      disabled={writeSubmitting || !displayedCanUseUsbDebug}
-      onclick={() => void confirmWriteI2c()}
-      class="studio-btn-primary studio-focus-ring studio-disabled-accent rounded-full border border-transparent bg-accent-amber px-4 py-1.5 text-xs font-semibold text-studio-on-accent"
-    >
-      {m.debug.ampBus.writeConfirmAction}
-    </button>
-  {/snippet}
-</AppModal>
+/>

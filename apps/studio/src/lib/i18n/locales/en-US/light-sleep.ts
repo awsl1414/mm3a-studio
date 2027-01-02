@@ -85,6 +85,7 @@ export const lightSleep = {
     multipointAckRiskLabel: 'I understand Multipoint is experimental and may add slight delay',
     multipointDisableLdacLabel: 'Allow disabling Sony LDAC automatically for stability',
     multipointConfirmEnable: 'Enable Multipoint',
+    multipointEnabling: 'Enabling…',
     multipointCancel: 'Cancel',
     multipointActiveBadge:
       'Active · LDAC Off (dual standby active; turn off for single-device use)',
@@ -120,6 +121,7 @@ export const lightSleep = {
     btClearPdlModalHint:
       'You will need to re-pair phones or computers afterward. Wired USB audio is unaffected.',
     btClearPdlConfirmAction: 'Clear Pairing List',
+    btClearPdlClearing: 'Clearing…',
     btResetPowerOffButton: 'Reset & Power Off',
     btResetModalTitle: 'Clear Bluetooth Pairings & Power Off',
     btResetModalBody:
@@ -127,5 +129,6 @@ export const lightSleep = {
     btResetConfirmCheckbox:
       'I understand this clears Bluetooth pairings and powers off the speaker',
     btResetConfirmExecute: 'Clear & Power Off',
+    btResetExecuting: 'Powering Off…',
   },
 } satisfies Messages['lightSleep'];

@@ -1,10 +1,17 @@
 <script lang="ts">
-import { AlertCircle, AlertTriangle, ShieldAlert, Trash2 } from '@lucide/svelte';
+import { AlertCircle, AlertTriangle, Loader2, ShieldAlert, Trash2 } from '@lucide/svelte';
 import { isBtStandbyInUsbMode } from '../lib/bluetooth-feature-advisories';
 import { formatCommandError } from '../lib/i18n';
 import { deviceStore } from '../lib/stores';
+import type { CommandError } from '../lib/types';
 import { useViewI18n } from '../lib/view-active-context';
 import { AppModal } from './ui';
+
+const FALLBACK_COMMAND_ERROR: CommandError = {
+  code: 'INTERNAL_ERROR',
+  message: '',
+  recoverable: true,
+};
 
 interface Props {
   showMultipointModal: boolean;
@@ -46,38 +53,60 @@ let canConfirmBtAction = $derived(
 
 $effect(() => {
   const isOpen = showMultipointModal;
-  if (isOpen && !prevMultipointOpen) {
-    multipointAckRisk = false;
-    multipointDisableLdac = false;
-    multipointModalError = null;
+  if (!isOpen || !prevMultipointOpen) {
+    resetMultipointState();
   }
   prevMultipointOpen = isOpen;
 });
 
+// 设备侧快照已同步开启一拖二时，若确认弹窗仍处于空闲打开态则自动收起，防止过时弹窗滞留
+$effect(() => {
+  if (showMultipointModal && !multipointSubmitting && deviceStore.snapshot.multipointEnabled) {
+    closeMultipointModal();
+  }
+});
+
 $effect(() => {
   const isOpen = showClearPdlModal;
-  if (isOpen && !prevClearPdlOpen) {
+  if (!isOpen || !prevClearPdlOpen) {
     clearPdlModalError = null;
   }
   prevClearPdlOpen = isOpen;
 });
 
+function resetMultipointState(): void {
+  multipointAckRisk = false;
+  multipointDisableLdac = false;
+  multipointModalError = null;
+}
+
+// 编程式关闭与用户手动关闭分离：命令成功后的关闭绝不受 submitting 锁拦截
+function closeMultipointModal(): void {
+  resetMultipointState();
+  onMultipointOpenChange(false);
+}
+
+function closeClearPdlModal(): void {
+  clearPdlModalError = null;
+  onClearPdlOpenChange(false);
+}
+
 function handleMultipointOpenChange(open: boolean): void {
   if (multipointSubmitting) return;
-  onMultipointOpenChange(open);
   if (!open) {
-    multipointAckRisk = false;
-    multipointDisableLdac = false;
-    multipointModalError = null;
+    closeMultipointModal();
+    return;
   }
+  onMultipointOpenChange(open);
 }
 
 function handleClearPdlOpenChange(open: boolean): void {
   if (clearPdlSubmitting) return;
-  onClearPdlOpenChange(open);
   if (!open) {
-    clearPdlModalError = null;
+    closeClearPdlModal();
+    return;
   }
+  onClearPdlOpenChange(open);
 }
 
 async function confirmEnableMultipointLabs(): Promise<void> {
@@ -88,14 +117,18 @@ async function confirmEnableMultipointLabs(): Promise<void> {
   let succeeded = false;
   try {
     succeeded = await deviceStore.setMultipointLabs(true, true, true);
-    if (!succeeded && deviceStore.lastError) {
-      multipointModalError = formatCommandError(deviceStore.lastError, m, viewI18n.locale);
+    if (!succeeded) {
+      multipointModalError = formatCommandError(
+        deviceStore.lastError ?? FALLBACK_COMMAND_ERROR,
+        m,
+        viewI18n.locale,
+      );
     }
   } finally {
     multipointSubmitting = false;
   }
   if (succeeded) {
-    handleMultipointOpenChange(false);
+    closeMultipointModal();
   }
 }
 
@@ -106,14 +139,18 @@ async function confirmClearBtPdl(): Promise<void> {
   let succeeded = false;
   try {
     succeeded = await deviceStore.btClearPdl();
-    if (!succeeded && deviceStore.lastError) {
-      clearPdlModalError = formatCommandError(deviceStore.lastError, m, viewI18n.locale);
+    if (!succeeded) {
+      clearPdlModalError = formatCommandError(
+        deviceStore.lastError ?? FALLBACK_COMMAND_ERROR,
+        m,
+        viewI18n.locale,
+      );
     }
   } finally {
     clearPdlSubmitting = false;
   }
   if (succeeded) {
-    handleClearPdlOpenChange(false);
+    closeClearPdlModal();
   }
 }
 </script>
@@ -175,6 +212,7 @@ async function confirmClearBtPdl(): Promise<void> {
 
   {#if multipointModalError}
     <div
+      data-testid="multipoint-modal-error"
       role="alert"
       class="flex items-start gap-2 rounded-[var(--studio-radius-inner)] border border-accent-rose/55 bg-accent-rose/12 px-3 py-2 text-xs text-accent-rose"
     >
@@ -197,13 +235,19 @@ async function confirmClearBtPdl(): Promise<void> {
     <button
       type="button"
       data-testid="multipoint-confirm-enable-btn"
+      aria-busy={multipointSubmitting}
       disabled={!multipointAckRisk || !multipointDisableLdac || multipointSubmitting || !canConfirmBtAction}
       onclick={() => void confirmEnableMultipointLabs()}
-      class={`studio-btn-primary studio-focus-ring studio-disabled-accent rounded-full border border-transparent bg-accent-amber px-4 text-xs font-semibold text-studio-on-accent ${
+      class={`studio-btn-primary studio-focus-ring studio-disabled-accent inline-flex items-center justify-center gap-1.5 rounded-full border border-transparent bg-accent-amber px-4 text-xs font-semibold text-studio-on-accent ${
         isMobileFormFactor ? 'min-h-[44px] py-2' : 'py-1.5'
       }`}
     >
-      {m.lightSleep.sleepAndLabs.multipointConfirmEnable}
+      {#if multipointSubmitting}
+        <Loader2 class="h-3.5 w-3.5 animate-spin" />
+        <span>{m.lightSleep.sleepAndLabs.multipointEnabling}</span>
+      {:else}
+        <span>{m.lightSleep.sleepAndLabs.multipointConfirmEnable}</span>
+      {/if}
     </button>
   {/snippet}
 </AppModal>
@@ -249,14 +293,20 @@ async function confirmClearBtPdl(): Promise<void> {
     <button
       type="button"
       data-testid="device-bt-clear-pdl-confirm-btn"
+      aria-busy={clearPdlSubmitting}
       disabled={clearPdlSubmitting || !canConfirmBtAction}
       onclick={() => void confirmClearBtPdl()}
       class={`studio-btn-danger studio-focus-ring studio-disabled-accent inline-flex items-center gap-1.5 rounded-full border border-transparent bg-[#e11d48] px-4 text-xs font-semibold text-white hover:bg-[#be123c] ${
         isMobileFormFactor ? 'min-h-[44px] py-2' : 'py-1.5'
       }`}
     >
-      <Trash2 class="h-3.5 w-3.5" />
-      <span>{m.lightSleep.sleepAndLabs.btClearPdlConfirmAction}</span>
+      {#if clearPdlSubmitting}
+        <Loader2 class="h-3.5 w-3.5 animate-spin" />
+        <span>{m.lightSleep.sleepAndLabs.btClearPdlClearing}</span>
+      {:else}
+        <Trash2 class="h-3.5 w-3.5" />
+        <span>{m.lightSleep.sleepAndLabs.btClearPdlConfirmAction}</span>
+      {/if}
     </button>
   {/snippet}
 </AppModal>

@@ -92,7 +92,8 @@ function handleOpenChange(nextOpen: boolean): void {
       {footer}
     />
   {:else}
-    <Dialog.Root {open} onOpenChange={handleOpenChange}>
+    <!-- 使用函数绑定严格受控 Dialog.Root，避免 closeDisabled 拦截关闭时 bits-ui 内部 $bindable(open) 与父状态失同步 -->
+    <Dialog.Root bind:open={() => open, handleOpenChange}>
       <Dialog.Portal>
         <Dialog.Overlay class="studio-modal-overlay fixed inset-0 z-50 bg-black/55 backdrop-blur-sm" />
         <Dialog.Content

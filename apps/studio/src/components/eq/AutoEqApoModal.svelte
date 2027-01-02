@@ -39,16 +39,10 @@ import RoomSweepPanel from '../RoomSweepPanel.svelte';
 import { AppModal, LiquidGlassSegment, StudioSlider } from '../ui';
 import MiniCurveSparkline from './MiniCurveSparkline.svelte';
 
-const MODAL_TABS: ReadonlyArray<{ id: 'autoeq' | 'apo' }> = [{ id: 'autoeq' }, { id: 'apo' }];
+const MODAL_TABS = [{ id: 'autoeq' }, { id: 'apo' }] as const;
 type TargetCurveOptionId = AutoEqTargetCurve | '__workbench__';
 type AutoEqFreqRangeId = 'full' | 'bass_only' | 'mid_bass';
-
-const FREQ_RANGE_ITEMS: ReadonlyArray<{ id: AutoEqFreqRangeId }> = [
-  { id: 'full' },
-  { id: 'bass_only' },
-  { id: 'mid_bass' },
-];
-
+const FREQ_RANGE_ITEMS = [{ id: 'full' }, { id: 'bass_only' }, { id: 'mid_bass' }] as const;
 const FREQ_RANGE_BOUNDS: Readonly<
   Record<AutoEqFreqRangeId, { minFreqHz?: number; maxFreqHz?: number }>
 > = {
@@ -57,13 +51,15 @@ const FREQ_RANGE_BOUNDS: Readonly<
   mid_bass: { minFreqHz: 20, maxFreqHz: 2_000 },
 };
 
-interface Props {
+let {
+  open,
+  initialTab = 'autoeq',
+  onOpenChange,
+}: {
   open: boolean;
   initialTab?: 'autoeq' | 'apo';
   onOpenChange: (open: boolean) => void;
-}
-
-let { open, initialTab = 'autoeq', onOpenChange }: Props = $props();
+} = $props();
 
 let activeTab = $state<'autoeq' | 'apo'>('autoeq');
 
@@ -95,6 +91,7 @@ let apoCopied = $state(false);
 let apoCopyTimer: ReturnType<typeof setTimeout> | null = null;
 let modalError = $state<CommandError | null>(null);
 let applying = $state(false);
+let apoImporting = $state(false);
 let prevOpen = false;
 let hardwareBandLimit = $derived(eqWorkbenchStore.hardwareBandLimit);
 
@@ -166,15 +163,13 @@ let formattedModalError = $derived(
   modalError ? formatCommandError(modalError, m, i18nStore.locale) : null,
 );
 
-function getFreqRangeLabel(id: AutoEqFreqRangeId): string {
-  if (id === 'bass_only') return m.eq.autoeq.rangeBassOnly;
-  if (id === 'mid_bass') return m.eq.autoeq.rangeMidBass;
-  return m.eq.autoeq.rangeFull;
-}
-
-function openFrFilePicker(): void {
-  frFileInput?.click();
-}
+const getFreqRangeLabel = (id: AutoEqFreqRangeId): string =>
+  id === 'bass_only'
+    ? m.eq.autoeq.rangeBassOnly
+    : id === 'mid_bass'
+      ? m.eq.autoeq.rangeMidBass
+      : m.eq.autoeq.rangeFull;
+const openFrFilePicker = (): void => frFileInput?.click();
 
 async function handleFrFileSelected(event: Event): Promise<void> {
   const input = event.currentTarget as HTMLInputElement;
@@ -196,6 +191,7 @@ function handleRoomSweepMeasured(result: RoomSweepAnalysisResult): void {
 }
 
 async function handleSolveAutoEq(): Promise<void> {
+  if (autoEqSolving) return;
   autoEqSolving = true;
   modalError = null;
   try {
@@ -213,14 +209,14 @@ async function handleSolveAutoEq(): Promise<void> {
       autoEqSolution = result;
       await tick();
       autoEqResultEl?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-    } else if (deviceStore.lastError) modalError = deviceStore.lastError;
+    } else modalError = deviceStore.lastError ?? toInternalError(null, 'AutoEQ solve failed');
   } finally {
     autoEqSolving = false;
   }
 }
 
 function loadAutoEqIntoWorkbench(): void {
-  if (!autoEqSolution) return;
+  if (!autoEqSolution || applying) return;
   eqWorkbenchStore.loadExternalPreset(
     autoEqSolution.bands,
     autoEqSolution.recommendedPreGainDb,
@@ -236,8 +232,10 @@ async function applyToHardwareAndClose(
   if (applying) return;
   applying = true;
   modalError = null;
+  let succeeded = false;
   try {
-    if (!(await op())) {
+    succeeded = await op();
+    if (!succeeded) {
       modalError = deviceStore.lastError ?? toInternalError(null, fallbackMessage);
       return;
     }
@@ -246,40 +244,47 @@ async function applyToHardwareAndClose(
       deviceStore.snapshot.preGainDb,
       true,
     );
-    onOpenChange(false);
   } finally {
     applying = false;
   }
+  if (succeeded) onOpenChange(false);
 }
 
-async function handleApplyAutoEq(): Promise<void> {
+function handleApplyAutoEq(): Promise<void> {
   if (applying || !autoEqSolution || !deviceStore.canWritePeqHardware || otaStore.isOtaLocked)
-    return;
+    return Promise.resolve();
   const sol = autoEqSolution;
-  await applyToHardwareAndClose(
+  return applyToHardwareAndClose(
     () => deviceStore.applyAutoEqSolution(sol),
     'Failed to apply AutoEQ solution',
   );
 }
 
 async function handleImportApo(): Promise<void> {
+  if (apoImporting || !apoText.trim()) return;
+  apoImporting = true;
   modalError = null;
-  const result = await deviceStore.importApoText(apoText);
-  if (result) apoPreview = result;
-  else if (deviceStore.lastError) modalError = deviceStore.lastError;
+  try {
+    const result = await deviceStore.importApoText(apoText);
+    if (result) apoPreview = result;
+    else modalError = deviceStore.lastError ?? toInternalError(null, 'APO import failed');
+  } finally {
+    apoImporting = false;
+  }
 }
 
 function loadApoIntoWorkbench(): void {
-  if (!apoPreview) return;
+  if (!apoPreview || applying) return;
   eqWorkbenchStore.loadExternalPreset(apoPreview.bands, apoPreview.safePreGainDb, 'APO');
   onOpenChange(false);
 }
 
-async function handleApplyApoPreview(): Promise<void> {
-  if (applying || !apoPreview || !deviceStore.canWritePeqHardware || otaStore.isOtaLocked) return;
+function handleApplyApoPreview(): Promise<void> {
+  if (applying || !apoPreview || !deviceStore.canWritePeqHardware || otaStore.isOtaLocked)
+    return Promise.resolve();
   const preview = apoPreview;
   const persist = deviceStore.getSwitchPersistenceMode('peq_profile') === 'persistent';
-  await applyToHardwareAndClose(
+  return applyToHardwareAndClose(
     () => deviceStore.applyPeqBands(preview.bands, preview.safePreGainDb, persist),
     'Failed to apply APO preview',
   );
@@ -290,15 +295,10 @@ async function handleExportApo(): Promise<void> {
   modalError = null;
   const payload = eqWorkbenchStore.buildHardwarePayload();
   const exported = await deviceStore.exportApoText(payload.bands, payload.preGainDb);
-  if (exported !== null) {
-    apoText = exported;
-    return;
-  }
-  if (deviceStore.isPreviewMode) {
+  if (exported !== null) apoText = exported;
+  else if (deviceStore.isPreviewMode)
     apoText = serializeBandsToApoText(eqWorkbenchStore.bands, eqWorkbenchStore.preGainDb);
-  } else if (deviceStore.lastError) {
-    modalError = deviceStore.lastError;
-  }
+  else if (deviceStore.lastError) modalError = deviceStore.lastError;
 }
 
 async function handleCopyApoText(): Promise<void> {
@@ -324,7 +324,7 @@ async function handleCopyApoText(): Promise<void> {
   title={activeTab === 'autoeq' ? m.eq.autoeq.title : m.eq.apo.title}
   subtitle={activeTab === 'autoeq' ? m.eq.autoeq.subtitle : m.eq.apo.subtitle}
   maxWidth="xl"
-  closeDisabled={applying || autoEqSolving}
+  closeDisabled={applying || autoEqSolving || apoImporting}
 >
   {#snippet icon()}
     {#if activeTab === 'autoeq'}
@@ -778,7 +778,7 @@ async function handleCopyApoText(): Promise<void> {
     {:else}
       <button
         type="button"
-        disabled={!apoText.trim()}
+        disabled={apoImporting || !apoText.trim()}
         onclick={() => void handleImportApo()}
         class="studio-focus-ring studio-disabled-accent inline-flex items-center gap-1.5 rounded-full border border-transparent bg-accent-amber px-4 py-2 text-xs font-semibold text-studio-on-accent transition-opacity hover:opacity-90"
       >
