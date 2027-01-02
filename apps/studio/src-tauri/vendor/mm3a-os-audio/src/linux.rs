@@ -2,20 +2,110 @@
 
 #![forbid(unsafe_code)]
 
-use std::process::Command;
+use std::io::Read;
+use std::process::{Command, ExitStatus, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use crate::linux_parse::{
-    find_pactl_mm3a_usb_sink, matches_wpctl_inspect_mm3a_usb, parse_amixer_sget,
+    cubic_scalar_to_db, db_to_cubic_scalar, db_to_pa_volume, find_pactl_mm3a_usb_sink,
+    matches_wpctl_inspect_mm3a_usb, parse_amixer_sget, parse_amixer_sget_db_range,
     parse_proc_asound_mm3a_card, parse_wpctl_get_volume, parse_wpctl_status_sinks,
+    prioritize_wpctl_sink_candidates, should_skip_cubic_scalar_write_for_max,
 };
 use crate::{
-    MASTER_VOL_MAX_DB, MASTER_VOL_MIN_DB, OsAudioError, OsAudioSyncOutcome, OsAudioSyncTarget,
-    UsbAudioEndpointProbe, db_to_linear_scalar, should_skip_scalar_write_for_max,
-    should_skip_volume_write_for_max, step_to_target_db_for_max, volume_min_db_for_max,
+    OsAudioError, OsAudioSyncOutcome, OsAudioSyncTarget, UsbAudioEndpointProbe,
+    should_skip_volume_write_for_max, step_to_target_db_for_max,
 };
 
+/// 单次 Linux 音频 CLI 子进程最大阻塞时长，防止 `PipeWire` / `PulseAudio` 守护进程挂起导致同步队列永久死锁。
+const CMD_TIMEOUT: Duration = Duration::from_secs(3);
+/// 单个子进程管道最大读取字节数（4 MiB），防止异常输出耗尽内存。
+const MAX_CMD_OUTPUT_BYTES: u64 = 4 * 1024 * 1024;
+
+struct CmdOutput {
+    status: ExitStatus,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+}
+
+fn spawn_pipe_reader<R: Read + Send + 'static>(pipe: Option<R>) -> thread::JoinHandle<Vec<u8>> {
+    thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(reader) = pipe {
+            let _ = reader.take(MAX_CMD_OUTPUT_BYTES).read_to_end(&mut buf);
+        }
+        buf
+    })
+}
+
+fn run_cmd_with_timeout(program: &str, args: &[&str]) -> Result<CmdOutput, OsAudioError> {
+    run_cmd_with_timeout_duration(program, args, CMD_TIMEOUT)
+}
+
+fn run_cmd_with_timeout_duration(
+    program: &str,
+    args: &[&str],
+    timeout: Duration,
+) -> Result<CmdOutput, OsAudioError> {
+    let mut child = Command::new(program)
+        .args(args)
+        // 强制 C locale，避免 `pactl` 等工具在非英语 locale（如 `zh_CN.UTF-8`）输出本地化字段导致解析失效。
+        .env("LC_ALL", "C")
+        .env("LANG", "C")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|err| OsAudioError::PlatformCallFailed(format!("执行 `{program}` 失败：{err}")))?;
+
+    let stdout_handle = spawn_pipe_reader(child.stdout.take());
+    let stderr_handle = spawn_pipe_reader(child.stderr.take());
+
+    let deadline = Instant::now() + timeout;
+    let mut sleep_ms = 5_u64;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                let now = Instant::now();
+                if now >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = stdout_handle.join();
+                    let _ = stderr_handle.join();
+                    return Err(OsAudioError::PlatformCallFailed(format!(
+                        "执行 `{program}` 超时（>{}ms）",
+                        timeout.as_millis()
+                    )));
+                }
+                let remaining = deadline.saturating_duration_since(now);
+                thread::sleep(Duration::from_millis(sleep_ms).min(remaining));
+                sleep_ms = (sleep_ms * 2).min(20);
+            }
+            Err(err) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = stdout_handle.join();
+                let _ = stderr_handle.join();
+                return Err(OsAudioError::PlatformCallFailed(format!(
+                    "等待 `{program}` 退出失败：{err}"
+                )));
+            }
+        }
+    };
+
+    let stdout = stdout_handle.join().unwrap_or_default();
+    let stderr = stderr_handle.join().unwrap_or_default();
+    Ok(CmdOutput {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
 fn run_cmd_stdout(program: &str, args: &[&str]) -> Option<String> {
-    let output = Command::new(program).args(args).output().ok()?;
+    let output = run_cmd_with_timeout(program, args).ok()?;
     if !output.status.success() {
         return None;
     }
@@ -23,10 +113,7 @@ fn run_cmd_stdout(program: &str, args: &[&str]) -> Option<String> {
 }
 
 fn run_cmd_status(program: &str, args: &[&str]) -> Result<(), OsAudioError> {
-    let output = Command::new(program)
-        .args(args)
-        .output()
-        .map_err(|err| OsAudioError::PlatformCallFailed(format!("执行 `{program}` 失败：{err}")))?;
+    let output = run_cmd_with_timeout(program, args)?;
     if output.status.success() {
         Ok(())
     } else {
@@ -40,12 +127,8 @@ fn run_cmd_status(program: &str, args: &[&str]) -> Result<(), OsAudioError> {
 
 fn find_wpctl_mm3a_usb_sink() -> Option<(String, String)> {
     let status = run_cmd_stdout("wpctl", &["status"])?;
-    for entry in parse_wpctl_status_sinks(&status) {
-        let lower = entry.label.to_ascii_lowercase();
-        if !lower.contains("mm3a") && !lower.contains("moondrop") && !lower.contains("35d8") {
-            continue;
-        }
-        if let Some(inspect) = run_cmd_stdout("wpctl", &["inspect", &entry.id])
+    for entry in prioritize_wpctl_sink_candidates(parse_wpctl_status_sinks(&status)) {
+        if let Some(inspect) = run_cmd_stdout("wpctl", &["inspect", "--", &entry.id])
             && matches_wpctl_inspect_mm3a_usb(&inspect, &entry.label)
         {
             return Some((entry.id, entry.label));
@@ -58,20 +141,19 @@ fn sync_via_wpctl(
     sink_id: &str,
     target: OsAudioSyncTarget,
 ) -> Result<OsAudioSyncOutcome, OsAudioError> {
-    let current = run_cmd_stdout("wpctl", &["get-volume", sink_id])
+    let current = run_cmd_stdout("wpctl", &["get-volume", "--", sink_id])
         .and_then(|out| parse_wpctl_get_volume(&out));
     let mut outcome = OsAudioSyncOutcome::default();
 
     if let Some(step) = target.volume_step {
-        let min_db = volume_min_db_for_max(target.max_vol);
         let target_db = step_to_target_db_for_max(step, target.max_vol);
-        let target_scalar = db_to_linear_scalar(target_db, min_db, MASTER_VOL_MAX_DB);
+        let target_scalar = db_to_cubic_scalar(target_db);
         let skip = current.is_some_and(|(cur_scalar, _)| {
-            should_skip_scalar_write_for_max(cur_scalar, target_scalar, target.max_vol)
+            should_skip_cubic_scalar_write_for_max(cur_scalar, target_db, target.max_vol)
         });
         if !skip {
-            let scalar_arg = format!("{target_scalar:.3}");
-            run_cmd_status("wpctl", &["set-volume", sink_id, &scalar_arg])?;
+            let scalar_arg = format!("{target_scalar:.4}");
+            run_cmd_status("wpctl", &["set-volume", "--", sink_id, &scalar_arg])?;
             outcome.volume_updated = true;
         }
     }
@@ -80,7 +162,7 @@ fn sync_via_wpctl(
         let skip = current.is_some_and(|(_, cur_muted)| cur_muted == muted);
         if !skip {
             let flag = if muted { "1" } else { "0" };
-            run_cmd_status("wpctl", &["set-mute", sink_id, flag])?;
+            run_cmd_status("wpctl", &["set-mute", "--", sink_id, flag])?;
             outcome.mute_updated = true;
         }
     }
@@ -94,22 +176,19 @@ fn sync_via_pactl(target: OsAudioSyncTarget) -> Option<Result<OsAudioSyncOutcome
     let mut outcome = OsAudioSyncOutcome::default();
 
     if let Some(step) = target.volume_step {
-        let min_db = volume_min_db_for_max(target.max_vol);
         let target_db = step_to_target_db_for_max(step, target.max_vol);
-        let target_scalar = db_to_linear_scalar(target_db, min_db, MASTER_VOL_MAX_DB);
-        let skip = sink.volume_db.map_or_else(
-            || {
-                sink.volume_scalar.is_some_and(|s| {
-                    should_skip_scalar_write_for_max(s, target_scalar, target.max_vol)
-                })
-            },
-            |cur_db| should_skip_volume_write_for_max(cur_db, target_db, target.max_vol),
-        );
+        let current_db = sink
+            .volume_db
+            .or_else(|| sink.volume_scalar.and_then(cubic_scalar_to_db));
+        let skip = current_db
+            .is_some_and(|cur_db| should_skip_volume_write_for_max(cur_db, target_db, target.max_vol));
         if !skip {
-            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            let pct = (target_scalar * 100.0).round().clamp(0.0, 100.0) as u8;
-            let pct_arg = format!("{pct}%");
-            if let Err(err) = run_cmd_status("pactl", &["set-sink-volume", &sink.name, &pct_arg]) {
+            // 使用精确的无符号 `pa_volume_t`（`0..=65536`）并加 `--` 选项终止符，
+            // 既满足三次方音量律（误差 < 0.01 dB），又避免 `-XdB` 被 `pactl` 误解析为相对减益或 CLI 选项。
+            let pa_vol_arg = db_to_pa_volume(target_db).to_string();
+            if let Err(err) =
+                run_cmd_status("pactl", &["set-sink-volume", "--", &sink.name, &pa_vol_arg])
+            {
                 return Some(Err(err));
             }
             outcome.volume_updated = true;
@@ -120,7 +199,7 @@ fn sync_via_pactl(target: OsAudioSyncTarget) -> Option<Result<OsAudioSyncOutcome
         && sink.muted != Some(muted)
     {
         let flag = if muted { "1" } else { "0" };
-        if let Err(err) = run_cmd_status("pactl", &["set-sink-mute", &sink.name, flag]) {
+        if let Err(err) = run_cmd_status("pactl", &["set-sink-mute", "--", &sink.name, flag]) {
             return Some(Err(err));
         }
         outcome.mute_updated = true;
@@ -190,15 +269,16 @@ pub(crate) fn sync_mm3a_usb_audio(
 
 pub(crate) fn probe_mm3a_usb_audio() -> Result<UsbAudioEndpointProbe, OsAudioError> {
     if let Some((sink_id, label)) = find_wpctl_mm3a_usb_sink() {
-        let current = run_cmd_stdout("wpctl", &["get-volume", &sink_id])
+        let current = run_cmd_stdout("wpctl", &["get-volume", "--", &sink_id])
             .and_then(|out| parse_wpctl_get_volume(&out));
+        let volume_scalar = current.map(|(s, _)| s);
         return Ok(UsbAudioEndpointProbe {
             id: sink_id,
             name: label,
             uid: "pipewire-wpctl".to_owned(),
-            volume_db: None,
-            volume_scalar: current.map(|(s, _)| s),
-            volume_db_range: Some((MASTER_VOL_MIN_DB, MASTER_VOL_MAX_DB)),
+            volume_db: volume_scalar.and_then(cubic_scalar_to_db),
+            volume_scalar,
+            volume_db_range: None,
             muted: current.map(|(_, m)| m),
             volume_db_settable: false,
             volume_scalar_settable: true,
@@ -214,7 +294,7 @@ pub(crate) fn probe_mm3a_usb_audio() -> Result<UsbAudioEndpointProbe, OsAudioErr
             uid: sink.name,
             volume_db: sink.volume_db,
             volume_scalar: sink.volume_scalar,
-            volume_db_range: Some((MASTER_VOL_MIN_DB, MASTER_VOL_MAX_DB)),
+            volume_db_range: None,
             muted: sink.muted,
             volume_db_settable: false,
             volume_scalar_settable: true,
@@ -224,15 +304,20 @@ pub(crate) fn probe_mm3a_usb_audio() -> Result<UsbAudioEndpointProbe, OsAudioErr
     if let Ok(proc_cards) = std::fs::read_to_string("/proc/asound/cards")
         && let Some((card_id, desc)) = parse_proc_asound_mm3a_card(&proc_cards)
     {
-        let (volume_db, muted) =
-            find_amixer_control(&card_id).map_or((None, None), |(_, out)| parse_amixer_sget(&out));
+        let control_out = find_amixer_control(&card_id);
+        let (volume_db, muted) = control_out
+            .as_ref()
+            .map_or((None, None), |(_, out)| parse_amixer_sget(out));
+        let volume_db_range = control_out
+            .as_ref()
+            .and_then(|(_, out)| parse_amixer_sget_db_range(out));
         return Ok(UsbAudioEndpointProbe {
             id: card_id,
             name: desc,
             uid: "alsa-amixer".to_owned(),
             volume_db,
             volume_scalar: None,
-            volume_db_range: Some((MASTER_VOL_MIN_DB, MASTER_VOL_MAX_DB)),
+            volume_db_range,
             muted,
             volume_db_settable: true,
             volume_scalar_settable: false,
@@ -240,4 +325,30 @@ pub(crate) fn probe_mm3a_usb_audio() -> Result<UsbAudioEndpointProbe, OsAudioErr
         });
     }
     Err(OsAudioError::EndpointNotFound)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn command_runner_enforces_c_locale_and_bounded_timeout() {
+        let out = run_cmd_with_timeout_duration(
+            "sh",
+            &["-c", "printf '%s|%s' \"$LC_ALL\" \"$LANG\""],
+            Duration::from_secs(2),
+        )
+        .expect("应正常执行短命令");
+        assert!(out.status.success());
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "C|C");
+
+        let started = Instant::now();
+        let err = run_cmd_with_timeout_duration("sleep", &["10"], Duration::from_millis(120))
+            .expect_err("卡死子进程必须在超时后被强杀返回错误");
+        assert!(
+            matches!(err, OsAudioError::PlatformCallFailed(ref msg) if msg.contains("超时")),
+            "unexpected error: {err:?}"
+        );
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
 }

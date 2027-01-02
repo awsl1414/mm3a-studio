@@ -18,7 +18,7 @@ android {
     compileSdk = 37
     namespace = "com.mm3a.studio"
     defaultConfig {
-        manifestPlaceholders["usesCleartextTraffic"] = "true"
+        manifestPlaceholders["usesCleartextTraffic"] = "false"
         applicationId = "com.mm3a.studio"
         minSdk = 24
         targetSdk = 37
@@ -39,14 +39,16 @@ android {
             }
         }
         getByName("release") {
+            manifestPlaceholders["usesCleartextTraffic"] = "false"
             optimization {
-               enable = true
+                enable = true
             }
             proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
                 *fileTree(".") {
-                  include("**/*.pro")
-                  exclude("build/**")
-                }.files.toTypedArray()
+                    include("**/*.pro")
+                    exclude("build/**")
+                }.files.toTypedArray(),
             )
         }
     }

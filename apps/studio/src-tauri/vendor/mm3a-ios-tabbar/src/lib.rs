@@ -85,8 +85,13 @@ impl<R: Runtime> IosTabBarHandle<R> {
         F: Fn(models::NativeTabSelectedEvent) + Send + Sync + 'static,
     {
         self.register_listener("tabSelected", move |json| {
-            if let Ok(evt) = serde_json::from_str::<models::NativeTabSelectedEvent>(&json) {
-                handler(evt);
+            match serde_json::from_str::<models::NativeTabSelectedEvent>(&json) {
+                Ok(evt) => handler(evt),
+                Err(err) => {
+                    eprintln!(
+                        "[mm3a-ios-tabbar] failed to decode tabSelected event: {err}; payload={json}"
+                    );
+                }
             }
         })
     }
@@ -96,8 +101,13 @@ impl<R: Runtime> IosTabBarHandle<R> {
         F: Fn(models::NativeTabLockedAttemptEvent) + Send + Sync + 'static,
     {
         self.register_listener("lockedAttempt", move |json| {
-            if let Ok(evt) = serde_json::from_str::<models::NativeTabLockedAttemptEvent>(&json) {
-                handler(evt);
+            match serde_json::from_str::<models::NativeTabLockedAttemptEvent>(&json) {
+                Ok(evt) => handler(evt),
+                Err(err) => {
+                    eprintln!(
+                        "[mm3a-ios-tabbar] failed to decode lockedAttempt event: {err}; payload={json}"
+                    );
+                }
             }
         })
     }
@@ -113,8 +123,14 @@ impl<R: Runtime> IosTabBarHandle<R> {
         }
 
         let channel = IpcChannel::new(move |body| {
-            if let InvokeResponseBody::Json(payload) = body {
-                callback(payload);
+            match body {
+                InvokeResponseBody::Json(payload) => callback(payload),
+                InvokeResponseBody::Raw(bytes) => {
+                    eprintln!(
+                        "[mm3a-ios-tabbar] unexpected raw payload ({} bytes) for event {event}",
+                        bytes.len()
+                    );
+                }
             }
             Ok(())
         });

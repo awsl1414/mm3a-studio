@@ -1,6 +1,71 @@
 //! Linux 音频工具（`wpctl` / `pactl` / `amixer`）纯文本输出解析器（零 `unsafe`、跨平台可单测）。
 
-use crate::is_mm3a_usb_audio_device;
+use crate::{is_mm3a_usb_audio_device, should_skip_volume_write_for_max};
+
+/// `PulseAudio` / `PipeWire-Pulse` `PA_VOLUME_NORM` 标称满幅整数值（`0 dB` 对应 `65536`）。
+pub const PA_VOLUME_NORM: u32 = 65_536;
+
+/// 按 `PipeWire` (`wpctl`) / `PulseAudio` (`pactl`) 三次方音量律将分贝值映射为 `0.0..=1.0` 标量：
+/// `scalar = 10^(dB / 60.0)`（与 `pa_sw_volume_from_dB` 完全一致）。
+pub fn db_to_cubic_scalar(db: f32) -> f32 {
+    if !db.is_finite() {
+        return 0.0;
+    }
+    if db >= 0.0 {
+        return 1.0;
+    }
+    10_f32.powf(db / 60.0).clamp(0.0, 1.0)
+}
+
+/// 将 `PipeWire` (`wpctl`) / `PulseAudio` (`pactl`) 三次方音量标量反算为分贝值：
+/// `dB = 60.0 * log10(scalar)`；当 `scalar <= 0` 或非有限值时返回 `None`。
+pub fn cubic_scalar_to_db(scalar: f32) -> Option<f32> {
+    if !scalar.is_finite() || scalar <= 0.0 {
+        return None;
+    }
+    let db = 60.0 * scalar.log10();
+    db.is_finite().then_some(db)
+}
+
+/// 将分贝值转换为精确的 `PulseAudio` 无符号 `pa_volume_t` 整数（`0..=65536`）。
+///
+/// 相比 `pactl` 负号 dB 字符串（`-22.50dB` 会被 `pactl` 当作相对衰减而非绝对值）及整数百分比
+/// （低音量区间 1% 步长误差高达 ~1.8 dB），无符号 `pa_volume_t` 始终为绝对设定且精度达 `0.003 dB`。
+pub fn db_to_pa_volume(db: f32) -> u32 {
+    let scalar = db_to_cubic_scalar(db);
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_precision_loss
+    )]
+    {
+        (scalar * (PA_VOLUME_NORM as f32))
+            .round()
+            .clamp(0.0, PA_VOLUME_NORM as f32) as u32
+    }
+}
+
+/// `PipeWire` `wpctl` 三次方标量防回环判定：先将当前标量反算至 dB 域再与目标分贝比对容差。
+pub fn should_skip_cubic_scalar_write_for_max(
+    current_scalar: f32,
+    target_db: f32,
+    max_vol: u8,
+) -> bool {
+    cubic_scalar_to_db(current_scalar)
+        .is_some_and(|cur_db| should_skip_volume_write_for_max(cur_db, target_db, max_vol))
+}
+
+/// 将 `wpctl status` 枚举出的所有 Audio Sinks 按命中概率排序：
+/// 名称含 `mm3a`/`moondrop`/`35d8` 的条目优先检查，其余通用名称（如 `USB Audio Device`）保留在后段
+/// 以便通过 `wpctl inspect` 读取 `device.vendor.id`/`device.product.id` 完成 VID/PID 识别。
+pub fn prioritize_wpctl_sink_candidates(sinks: Vec<WpctlSinkEntry>) -> Vec<WpctlSinkEntry> {
+    let (mut hinted, mut others): (Vec<_>, Vec<_>) = sinks.into_iter().partition(|entry| {
+        let lower = entry.label.to_ascii_lowercase();
+        lower.contains("mm3a") || lower.contains("moondrop") || lower.contains("35d8")
+    });
+    hinted.append(&mut others);
+    hinted
+}
 
 /// `wpctl status` 中提取的候选 Sink 条目。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -255,15 +320,32 @@ pub fn parse_proc_asound_mm3a_card(proc_cards: &str) -> Option<(String, String)>
     None
 }
 
-/// 解析 `amixer -c <card> sget <control>` 输出中的当前分贝值与静音状态。
+/// 解析 `amixer -c <card> sget <control>` 输出中的当前播放（Playback）分贝值与静音状态。
+///
+/// 仅消费含 `Playback` 的通道行，排除纯 `Capture` 录音通道行；若同行同时包含 `Playback` 与 `Capture`，
+/// 仅截取 `Playback` 段，避免把麦克风/录音增益误判为扬声器输出音量。
 pub fn parse_amixer_sget(output: &str) -> (Option<f32>, Option<bool>) {
     let mut volume_db = None;
     let mut muted = None;
     for line in output.lines() {
-        if !line.contains('[') {
+        let trimmed = line.trim_start();
+        if !trimmed.contains('[')
+            || trimmed.starts_with("Capabilities:")
+            || trimmed.starts_with("Limits:")
+            || trimmed.starts_with("Playback channels:")
+            || trimmed.starts_with("Capture channels:")
+        {
             continue;
         }
-        for segment in line.split('[') {
+        let Some(playback_pos) = trimmed.find("Playback") else {
+            continue;
+        };
+        let playback_slice = &trimmed[playback_pos..];
+        let playback_segment = match playback_slice.find("Capture") {
+            Some(cap_pos) => &playback_slice[..cap_pos],
+            None => playback_slice,
+        };
+        for segment in playback_segment.split('[') {
             let Some((inside, _)) = segment.split_once(']') else {
                 continue;
             };
@@ -285,6 +367,40 @@ pub fn parse_amixer_sget(output: &str) -> (Option<f32>, Option<bool>) {
         }
     }
     (volume_db, muted)
+}
+
+/// 尝试从 `amixer sget` 输出的 `Limits:` 行解析硬件 Playback 分贝范围（若输出未包含 dB 范围则返回 `None`）。
+pub fn parse_amixer_sget_db_range(output: &str) -> Option<(f32, f32)> {
+    for line in output.lines() {
+        let trimmed = line.trim_start();
+        if !trimmed.starts_with("Limits:") || !trimmed.contains("Playback") {
+            continue;
+        }
+        let playback_slice = trimmed.split_once("Playback")?.1;
+        let playback_segment = match playback_slice.find("Capture") {
+            Some(cap_pos) => &playback_slice[..cap_pos],
+            None => playback_slice,
+        };
+        let mut dbs = Vec::new();
+        for segment in playback_segment.split('[') {
+            let Some((inside, _)) = segment.split_once(']') else {
+                continue;
+            };
+            for part in inside.split(" - ") {
+                let token = part.trim();
+                if let Some(db_str) = token.strip_suffix("dB")
+                    && let Ok(val) = db_str.trim().parse::<f32>()
+                    && val.is_finite()
+                {
+                    dbs.push(val);
+                }
+            }
+        }
+        if dbs.len() >= 2 && dbs[1] > dbs[0] {
+            return Some((dbs[0], dbs[1]));
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -396,5 +512,100 @@ Sink #2
         let (db, muted) = parse_amixer_sget(sget);
         assert!((db.expect("应解析 amixer dB") - (-22.5)).abs() < 1e-4);
         assert_eq!(muted, Some(false));
+        assert_eq!(parse_amixer_sget_db_range(sget), None);
+    }
+
+    #[test]
+    fn amixer_sget_ignores_capture_lines_and_parses_optional_db_limits() {
+        let mixed = r"Simple mixer control 'Headset',0
+  Capabilities: pvolume cvolume pswitch cswitch
+  Playback channels: Front Left - Front Right
+  Capture channels: Mono
+  Limits: Playback 0 - 100 [-50.00dB - 0.00dB] Capture 0 - 30 [-12.00dB - 18.00dB]
+  Mono: Capture 20 [67%] [8.00dB] [off]
+  Front Left: Playback 50 [50%] [-25.00dB] [on]
+  Front Right: Playback 50 [50%] [-25.00dB] [on]
+";
+        let (db, muted) = parse_amixer_sget(mixed);
+        assert!((db.expect("应读取 Playback dB 而非 Capture") - (-25.0)).abs() < 1e-4);
+        assert_eq!(muted, Some(false));
+        assert_eq!(parse_amixer_sget_db_range(mixed), Some((-50.0, 0.0)));
+
+        let capture_only = r"Simple mixer control 'Mic',0
+  Capabilities: cvolume cswitch
+  Capture channels: Mono
+  Mono: Capture 10 [50%] [6.00dB] [off]
+";
+        assert_eq!(parse_amixer_sget(capture_only), (None, None));
+    }
+
+    #[test]
+    fn cubic_volume_curve_and_pa_volume_roundtrip_match_pipewire_and_pulseaudio() {
+        use crate::{MASTER_VOL_MAX, MASTER_VOL_MAX_FINE, step_to_target_db_for_max};
+
+        // PulseAudio 50% (32768 / 65536) == -18.0618 dB
+        assert!((cubic_scalar_to_db(0.50).expect("有效 dB") - (-18.0618)).abs() < 1e-3);
+        assert!((db_to_cubic_scalar(-18.0618) - 0.50).abs() < 1e-4);
+        assert_eq!(db_to_pa_volume(0.0), PA_VOLUME_NORM);
+        assert_eq!(db_to_pa_volume(-18.0618), 32_768);
+        assert_eq!(db_to_cubic_scalar(f32::NAN), 0.0);
+        assert_eq!(cubic_scalar_to_db(0.0), None);
+        assert_eq!(cubic_scalar_to_db(-0.5), None);
+
+        // 覆盖 16 档与 100 档全部档位：写入 pa_volume_t 后反算 dB 误差 < 0.01 dB，防回环精准命中
+        for max_vol in [MASTER_VOL_MAX, MASTER_VOL_MAX_FINE] {
+            for step in 0..=max_vol {
+                let target_db = step_to_target_db_for_max(step, max_vol);
+                let pa_vol = db_to_pa_volume(target_db);
+                assert!(pa_vol > 0, "最低档位 -45/-50 dB 不得被压成 0 静音");
+                #[allow(clippy::cast_precision_loss)]
+                let roundtrip_scalar = (pa_vol as f32) / (PA_VOLUME_NORM as f32);
+                let roundtrip_db = cubic_scalar_to_db(roundtrip_scalar).expect("有效反算 dB");
+                assert!(
+                    (roundtrip_db - target_db).abs() < 0.01,
+                    "max_vol={max_vol} step={step}: target={target_db} roundtrip={roundtrip_db}"
+                );
+                assert!(should_skip_cubic_scalar_write_for_max(
+                    roundtrip_scalar,
+                    target_db,
+                    max_vol
+                ));
+            }
+        }
+
+        // 错误线性值 0.50（-18.06 dB）与 -22.5 dB / -25.0 dB 明显偏差，防回环必须判定需要重写
+        assert!(!should_skip_cubic_scalar_write_for_max(
+            0.50,
+            -22.5,
+            MASTER_VOL_MAX
+        ));
+        assert!(!should_skip_cubic_scalar_write_for_max(
+            0.50,
+            -25.0,
+            MASTER_VOL_MAX_FINE
+        ));
+    }
+
+    #[test]
+    fn wpctl_sink_prioritization_retains_generic_labels_for_vid_pid_inspection() {
+        let sinks = vec![
+            WpctlSinkEntry {
+                id: "40".to_owned(),
+                label: "USB Audio Device".to_owned(),
+            },
+            WpctlSinkEntry {
+                id: "58".to_owned(),
+                label: "MOONDROP MM3A Analog Stereo".to_owned(),
+            },
+            WpctlSinkEntry {
+                id: "65".to_owned(),
+                label: "Built-in Audio".to_owned(),
+            },
+        ];
+        let ordered = prioritize_wpctl_sink_candidates(sinks);
+        assert_eq!(ordered.len(), 3);
+        assert_eq!(ordered[0].id, "58");
+        assert_eq!(ordered[1].id, "40");
+        assert_eq!(ordered[2].id, "65");
     }
 }

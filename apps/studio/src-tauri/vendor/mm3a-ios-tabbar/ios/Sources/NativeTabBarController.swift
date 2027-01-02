@@ -40,7 +40,8 @@ final class MM3APassthroughTabHostView: UIView {
     }
 
     if let shield = lockShieldView, !shield.isHidden, shield.isUserInteractionEnabled {
-      return shield
+      // 锁定态仅拦截严格位于 tabBar 边界内的点击，绝不吞噬上方 24pt 区域的 WebView 控件事件
+      return tabFrameInSelf.contains(point) ? shield : nil
     }
 
     let pointInBar = convert(point, to: tabBar)
@@ -83,15 +84,11 @@ final class MM3ANativeTabBarController: UITabBarController, UITabBarControllerDe
     // 仅调整强调色与明暗模式，绝不覆写 UITabBarAppearance 背景/阴影/模糊，避免破坏系统液态玻璃管线
     self.tabBar.tintColor = tintColor
 
-    let builtTabs: [UITab] = items.map { entry in
-      let image = UIImage(systemName: entry.sfSymbol)
-      let tab = UITab(title: entry.title, image: image, identifier: entry.id) { _ in
-        MM3ATransparentTabPlaceholderVC()
-      }
-      tab.preferredPlacement = .fixed
-      return tab
-    }
-    self.tabLookup = Dictionary(uniqueKeysWithValues: builtTabs.map { ($0.identifier, $0) })
+    let builtTabs = makeTabs(from: items)
+    self.tabLookup = Dictionary(
+      builtTabs.map { ($0.identifier, $0) },
+      uniquingKeysWith: { _, latest in latest }
+    )
 
     isProgrammaticSync = true
     self.tabs = builtTabs
@@ -161,16 +158,74 @@ final class MM3ANativeTabBarController: UITabBarController, UITabBarControllerDe
     isProgrammaticSync = false
   }
 
-  func updateTabTitles(_ items: [(id: String, title: String, sfSymbol: String)]) {
-    // 同步主线程更新避免引用 iOS 27 专属的 performBatchUpdates，兼容 Xcode 26 SDK 编译
-    for item in items {
-      if let tab = self.tabLookup[item.id] {
-        tab.title = item.title
-        if let image = UIImage(systemName: item.sfSymbol) {
-          tab.image = image
+  private func makeTabs(from items: [(id: String, title: String, sfSymbol: String)]) -> [UITab] {
+    var seen = Set<String>()
+    var built: [UITab] = []
+    built.reserveCapacity(items.count)
+    for entry in items {
+      guard seen.insert(entry.id).inserted else { continue }
+      let image = UIImage(systemName: entry.sfSymbol)
+      let tab = UITab(title: entry.title, image: image, identifier: entry.id) { _ in
+        MM3ATransparentTabPlaceholderVC()
+      }
+      tab.preferredPlacement = .fixed
+      built.append(tab)
+    }
+    return built
+  }
+
+  func updateTabs(_ items: [(id: String, title: String, sfSymbol: String)]) {
+    let deduped: [(id: String, title: String, sfSymbol: String)] = {
+      var seen = Set<String>()
+      return items.filter { seen.insert($0.id).inserted }
+    }()
+    guard !deduped.isEmpty else { return }
+
+    let currentIds = self.tabs.map(\.identifier)
+    let newIds = deduped.map(\.id)
+
+    if currentIds == newIds {
+      // 仅标题/图标变更时原地更新，避免引用 iOS 27 专属 performBatchUpdates 并消除重排闪烁
+      for item in deduped {
+        if let tab = self.tabLookup[item.id] {
+          tab.title = item.title
+          if let image = UIImage(systemName: item.sfSymbol) {
+            tab.image = image
+          }
         }
       }
+      return
     }
+
+    let previousSelectedId = self.selectedTab?.identifier
+    let rebuiltTabs: [UITab] = deduped.map { item in
+      if let existing = self.tabLookup[item.id] {
+        existing.title = item.title
+        if let image = UIImage(systemName: item.sfSymbol) {
+          existing.image = image
+        }
+        return existing
+      }
+      let image = UIImage(systemName: item.sfSymbol)
+      let tab = UITab(title: item.title, image: image, identifier: item.id) { _ in
+        MM3ATransparentTabPlaceholderVC()
+      }
+      tab.preferredPlacement = .fixed
+      return tab
+    }
+
+    self.tabLookup = Dictionary(
+      rebuiltTabs.map { ($0.identifier, $0) },
+      uniquingKeysWith: { _, latest in latest }
+    )
+    isProgrammaticSync = true
+    self.tabs = rebuiltTabs
+    if let previousSelectedId, let target = self.tabLookup[previousSelectedId] {
+      self.selectedTab = target
+    } else if let first = rebuiltTabs.first {
+      self.selectedTab = first
+    }
+    isProgrammaticSync = false
   }
 
   func setAppearance(style: UIUserInterfaceStyle, tintColor: UIColor?) {

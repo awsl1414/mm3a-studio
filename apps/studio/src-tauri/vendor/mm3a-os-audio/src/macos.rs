@@ -171,9 +171,10 @@ fn get_property_data<T: Copy>(
     mut value: T,
 ) -> Result<T, OSStatus> {
     let addr = prop_addr(selector, scope, element);
-    let Ok(mut size) = u32::try_from(size_of::<T>()) else {
+    let Ok(expected_size) = u32::try_from(size_of::<T>()) else {
         return Err(-1);
     };
+    let mut size = expected_size;
     // SAFETY: `value` 大小与 `size` 精确匹配，输出缓冲区对齐且可写。
     let status = unsafe {
         AudioObjectGetPropertyData(
@@ -185,8 +186,10 @@ fn get_property_data<T: Copy>(
             (&raw mut value).cast::<c_void>(),
         )
     };
-    if status == NO_ERR {
+    if status == NO_ERR && size == expected_size {
         Ok(value)
+    } else if status == NO_ERR {
+        Err(-1)
     } else {
         Err(status)
     }
@@ -245,6 +248,9 @@ fn get_cf_string_property(
     }
     // SAFETY: 查询 UTF-8 编码所需最大字节数并加 1 容纳 NUL 终止符。
     let max_size = unsafe { CFStringGetMaximumSizeForEncoding(len, K_CF_STRING_ENCODING_UTF8) };
+    if max_size < 0 {
+        return None;
+    }
     let buf_len = usize::try_from(max_size.checked_add(1)?).ok()?;
     let mut buf = vec![0_u8; buf_len];
     let buf_cf_len = CFIndex::try_from(buf.len()).ok()?;
@@ -278,54 +284,100 @@ fn has_output_streams(device_id: AudioDeviceID) -> bool {
     status == NO_ERR && size > 0
 }
 
+/// 将 `CoreAudio` 返回的原始字节长度向下对齐为 `AudioDeviceID` 元素个数与对应字节容量，
+/// 确保传入 `AudioObjectGetPropertyData` 的 `io_size` 绝不超过已分配缓冲区字节长度。
+fn aligned_device_buffer_capacity(raw_size: u32) -> Result<(usize, u32), OsAudioError> {
+    let elem_size = size_of::<AudioDeviceID>();
+    let count = (raw_size as usize) / elem_size;
+    let byte_len = count.checked_mul(elem_size).ok_or_else(|| {
+        OsAudioError::PlatformCallFailed("CoreAudio 设备缓冲区字节长度溢出".to_owned())
+    })?;
+    let capacity_bytes = u32::try_from(byte_len).map_err(|_| {
+        OsAudioError::PlatformCallFailed("CoreAudio 设备缓冲区字节长度超出 u32 上限".to_owned())
+    })?;
+    Ok((count, capacity_bytes))
+}
+
+fn clamped_actual_device_count(io_size: u32, allocated_len: usize) -> usize {
+    let elem_size = size_of::<AudioDeviceID>();
+    ((io_size as usize) / elem_size).min(allocated_len)
+}
+
 fn enumerate_audio_devices() -> Result<Vec<AudioDeviceID>, OsAudioError> {
     let addr = prop_addr(
         K_AUDIO_HARDWARE_PROPERTY_DEVICES,
         K_AUDIO_OBJECT_PROPERTY_SCOPE_GLOBAL,
         K_AUDIO_OBJECT_PROPERTY_ELEMENT_MAIN,
     );
-    let mut size: u32 = 0;
-    // SAFETY: 查询系统音频设备列表所需缓冲区字节长度。
-    let status = unsafe {
-        AudioObjectGetPropertyDataSize(
-            K_AUDIO_OBJECT_SYSTEM_OBJECT,
-            &raw const addr,
-            0,
-            ptr::null(),
-            &raw mut size,
-        )
-    };
-    if status != NO_ERR {
-        return Err(OsAudioError::PlatformCallFailed(format!(
-            "CoreAudio 查询设备数量失败 (OSStatus={status})"
-        )));
+
+    // USB 热插拔可能在 `GetPropertyDataSize` 与 `GetPropertyData` 之间新增设备（TOCTOU），
+    // 若返回的 `io_size` 写满缓冲区且再次探测字节数更大，则重试一次以避免截断新接入设备。
+    for attempt in 0..2 {
+        let mut raw_size: u32 = 0;
+        // SAFETY: 查询系统音频设备列表所需缓冲区字节长度。
+        let status = unsafe {
+            AudioObjectGetPropertyDataSize(
+                K_AUDIO_OBJECT_SYSTEM_OBJECT,
+                &raw const addr,
+                0,
+                ptr::null(),
+                &raw mut raw_size,
+            )
+        };
+        if status != NO_ERR {
+            return Err(OsAudioError::PlatformCallFailed(format!(
+                "CoreAudio 查询设备数量失败 (OSStatus={status})"
+            )));
+        }
+
+        let (count, capacity_bytes) = aligned_device_buffer_capacity(raw_size)?;
+        if count == 0 {
+            return Ok(Vec::new());
+        }
+
+        let mut devices = vec![0_u32; count];
+        let mut io_size = capacity_bytes;
+        // SAFETY: `io_size == count * size_of::<AudioDeviceID>()` 与 `devices` 已分配字节数精确相等，
+        // 对齐且可写，不存在因 `raw_size` 非 4 字节对齐导致的越界写风险。
+        let status = unsafe {
+            AudioObjectGetPropertyData(
+                K_AUDIO_OBJECT_SYSTEM_OBJECT,
+                &raw const addr,
+                0,
+                ptr::null(),
+                &raw mut io_size,
+                devices.as_mut_ptr().cast::<c_void>(),
+            )
+        };
+        if status != NO_ERR {
+            return Err(OsAudioError::PlatformCallFailed(format!(
+                "CoreAudio 枚举设备失败 (OSStatus={status})"
+            )));
+        }
+
+        if attempt == 0 && io_size >= capacity_bytes {
+            let mut latest_size: u32 = 0;
+            // SAFETY: 二次查询列表字节数以检测热插拔扩容。
+            let recheck_status = unsafe {
+                AudioObjectGetPropertyDataSize(
+                    K_AUDIO_OBJECT_SYSTEM_OBJECT,
+                    &raw const addr,
+                    0,
+                    ptr::null(),
+                    &raw mut latest_size,
+                )
+            };
+            if recheck_status == NO_ERR && latest_size > capacity_bytes {
+                continue;
+            }
+        }
+
+        let actual_count = clamped_actual_device_count(io_size, devices.len());
+        devices.truncate(actual_count);
+        return Ok(devices);
     }
-    let elem_size = size_of::<AudioDeviceID>();
-    let count = (size as usize) / elem_size;
-    if count == 0 {
-        return Ok(Vec::new());
-    }
-    let mut devices = vec![0_u32; count];
-    let mut io_size = size;
-    // SAFETY: `devices` 缓冲区字节数足以容纳 `io_size` 字节的 `AudioDeviceID` 数组。
-    let status = unsafe {
-        AudioObjectGetPropertyData(
-            K_AUDIO_OBJECT_SYSTEM_OBJECT,
-            &raw const addr,
-            0,
-            ptr::null(),
-            &raw mut io_size,
-            devices.as_mut_ptr().cast::<c_void>(),
-        )
-    };
-    if status != NO_ERR {
-        return Err(OsAudioError::PlatformCallFailed(format!(
-            "CoreAudio 枚举设备失败 (OSStatus={status})"
-        )));
-    }
-    let actual_count = (io_size as usize) / elem_size;
-    devices.truncate(actual_count);
-    Ok(devices)
+
+    Ok(Vec::new())
 }
 
 fn find_mm3a_usb_device() -> Result<(AudioDeviceID, String, String), OsAudioError> {
@@ -400,6 +452,53 @@ fn read_volume_db_range(
     }
 }
 
+fn all_channels_within_db_tolerance<F>(
+    channels: &[AudioObjectPropertyElement],
+    target_db: f32,
+    max_vol: u8,
+    mut read_db: F,
+) -> bool
+where
+    F: FnMut(AudioObjectPropertyElement) -> Option<f32>,
+{
+    !channels.is_empty()
+        && channels.iter().all(|&ch| {
+            read_db(ch)
+                .is_some_and(|cur_db| should_skip_volume_write_for_max(cur_db, target_db, max_vol))
+        })
+}
+
+fn all_channels_within_scalar_tolerance<F>(
+    channels: &[AudioObjectPropertyElement],
+    target_scalar: f32,
+    max_vol: u8,
+    mut read_scalar: F,
+) -> bool
+where
+    F: FnMut(AudioObjectPropertyElement) -> Option<f32>,
+{
+    !channels.is_empty()
+        && channels.iter().all(|&ch| {
+            read_scalar(ch).is_some_and(|cur_scalar| {
+                should_skip_scalar_write_for_max(cur_scalar, target_scalar, max_vol)
+            })
+        })
+}
+
+fn all_channels_match_mute<F>(
+    channels: &[AudioObjectPropertyElement],
+    target_muted: bool,
+    mut read_muted: F,
+) -> bool
+where
+    F: FnMut(AudioObjectPropertyElement) -> Option<bool>,
+{
+    !channels.is_empty()
+        && channels
+            .iter()
+            .all(|&ch| read_muted(ch) == Some(target_muted))
+}
+
 fn apply_volume_step(
     device_id: AudioDeviceID,
     step: u8,
@@ -415,14 +514,17 @@ fn apply_volume_step(
             .unwrap_or((fallback_min_db, MASTER_VOL_MAX_DB));
         let target_db = raw_target_db.clamp(min_db, max_db);
 
-        if let Ok(current_db) = get_property_data::<f32>(
-            device_id,
-            K_AUDIO_DEVICE_PROPERTY_VOLUME_DECIBELS,
-            K_AUDIO_DEVICE_PROPERTY_SCOPE_OUTPUT,
-            primary_ch,
-            0.0,
-        ) && should_skip_volume_write_for_max(current_db, target_db, max_vol)
-        {
+        // 多声道（如 L/R 独立通道 `[1, 2]`）必须全部满足容差才跳过写回，避免右声道偏移残留。
+        if all_channels_within_db_tolerance(&db_channels, target_db, max_vol, |ch| {
+            get_property_data::<f32>(
+                device_id,
+                K_AUDIO_DEVICE_PROPERTY_VOLUME_DECIBELS,
+                K_AUDIO_DEVICE_PROPERTY_SCOPE_OUTPUT,
+                ch,
+                0.0,
+            )
+            .ok()
+        }) {
             return Ok(false);
         }
 
@@ -467,14 +569,16 @@ fn apply_volume_step(
         |v| v.clamp(0.0, 1.0),
     );
 
-    if let Ok(current_scalar) = get_property_data::<f32>(
-        device_id,
-        K_AUDIO_DEVICE_PROPERTY_VOLUME_SCALAR,
-        K_AUDIO_DEVICE_PROPERTY_SCOPE_OUTPUT,
-        primary_ch,
-        0.0,
-    ) && should_skip_scalar_write_for_max(current_scalar, target_scalar, max_vol)
-    {
+    if all_channels_within_scalar_tolerance(&scalar_channels, target_scalar, max_vol, |ch| {
+        get_property_data::<f32>(
+            device_id,
+            K_AUDIO_DEVICE_PROPERTY_VOLUME_SCALAR,
+            K_AUDIO_DEVICE_PROPERTY_SCOPE_OUTPUT,
+            ch,
+            0.0,
+        )
+        .ok()
+    }) {
         return Ok(false);
     }
 
@@ -497,18 +601,21 @@ fn apply_volume_step(
 
 fn apply_mute(device_id: AudioDeviceID, target_muted: bool) -> Result<bool, OsAudioError> {
     let mute_channels = resolve_settable_channels(device_id, K_AUDIO_DEVICE_PROPERTY_MUTE);
-    let Some(&primary_ch) = mute_channels.first() else {
+    if mute_channels.is_empty() {
         return Ok(false);
-    };
+    }
 
-    if let Ok(current_raw) = get_property_data::<u32>(
-        device_id,
-        K_AUDIO_DEVICE_PROPERTY_MUTE,
-        K_AUDIO_DEVICE_PROPERTY_SCOPE_OUTPUT,
-        primary_ch,
-        0,
-    ) && (current_raw != 0) == target_muted
-    {
+    if all_channels_match_mute(&mute_channels, target_muted, |ch| {
+        get_property_data::<u32>(
+            device_id,
+            K_AUDIO_DEVICE_PROPERTY_MUTE,
+            K_AUDIO_DEVICE_PROPERTY_SCOPE_OUTPUT,
+            ch,
+            0,
+        )
+        .ok()
+        .map(|raw| raw != 0)
+    }) {
         return Ok(false);
     }
 
@@ -597,4 +704,69 @@ pub(crate) fn probe_mm3a_usb_audio() -> Result<UsbAudioEndpointProbe, OsAudioErr
         volume_scalar_settable: !scalar_channels.is_empty(),
         mute_settable: !mute_channels.is_empty(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{MASTER_VOL_MAX, MASTER_VOL_MAX_FINE};
+
+    #[test]
+    fn aligned_device_buffer_truncates_unaligned_size_and_clamps_actual_count() {
+        // 非 4 字节对齐的原始大小必须向下对齐，避免 io_size 超出 Vec<u32> 字节容量
+        assert_eq!(aligned_device_buffer_capacity(0), Ok((0, 0)));
+        assert_eq!(aligned_device_buffer_capacity(3), Ok((0, 0)));
+        assert_eq!(aligned_device_buffer_capacity(11), Ok((2, 8)));
+        assert_eq!(aligned_device_buffer_capacity(12), Ok((3, 12)));
+
+        // 返回 io_size 超过已分配长度时也必须封顶至 allocated_len
+        assert_eq!(clamped_actual_device_count(8, 2), 2);
+        assert_eq!(clamped_actual_device_count(16, 2), 2);
+        assert_eq!(clamped_actual_device_count(7, 2), 1);
+    }
+
+    #[test]
+    fn multi_channel_anti_loop_requires_all_channels_to_match() {
+        let stereo = [1_u32, 2_u32];
+
+        // 声道 1 命中目标但声道 2 存在左右平衡偏移：不得跳过写回
+        assert!(!all_channels_within_db_tolerance(
+            &stereo,
+            -22.5,
+            MASTER_VOL_MAX,
+            |ch| if ch == 1 { Some(-22.5) } else { Some(-18.0) },
+        ));
+        assert!(all_channels_within_db_tolerance(
+            &stereo,
+            -22.5,
+            MASTER_VOL_MAX,
+            |_| Some(-22.3),
+        ));
+        // 任一通道读取失败时不得跳过
+        assert!(!all_channels_within_db_tolerance(
+            &stereo,
+            -25.0,
+            MASTER_VOL_MAX_FINE,
+            |ch| if ch == 1 { Some(-25.0) } else { None },
+        ));
+
+        // 标量域多声道一致性
+        assert!(!all_channels_within_scalar_tolerance(
+            &stereo,
+            0.50,
+            MASTER_VOL_MAX,
+            |ch| if ch == 1 { Some(0.50) } else { Some(0.40) },
+        ));
+        assert!(all_channels_within_scalar_tolerance(
+            &stereo,
+            0.50,
+            MASTER_VOL_MAX,
+            |_| Some(0.51),
+        ));
+
+        // 静音态多声道一致性
+        assert!(!all_channels_match_mute(&stereo, true, |ch| Some(ch == 1)));
+        assert!(all_channels_match_mute(&stereo, true, |_| Some(true)));
+        assert!(!all_channels_match_mute(&[], true, |_| Some(true)));
+    }
 }

@@ -11,7 +11,8 @@ use windows::Win32::Devices::FunctionDiscovery::{
 use windows::Win32::Foundation::{PROPERTYKEY, RPC_E_CHANGED_MODE, S_FALSE, S_OK};
 use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
 use windows::Win32::Media::Audio::{
-    DEVICE_STATE_ACTIVE, IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator, eRender,
+    DEVICE_STATE_ACTIVE, ENDPOINT_HARDWARE_SUPPORT_MUTE, ENDPOINT_HARDWARE_SUPPORT_VOLUME,
+    IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator, eRender,
 };
 use windows::Win32::System::Com::StructuredStorage::{
     PROPVARIANT, PropVariantClear, PropVariantToStringAlloc,
@@ -24,10 +25,10 @@ use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
 use windows::core::PWSTR;
 
 use crate::{
-    MASTER_VOL_MAX_DB, MASTER_VOL_MIN_DB, OsAudioError, OsAudioSyncOutcome, OsAudioSyncTarget,
-    UsbAudioEndpointProbe, classify_windows_usb_audio, db_to_linear_scalar,
-    is_mm3a_usb_audio_device, should_skip_scalar_write_for_max, should_skip_volume_write_for_max,
-    step_to_target_db_for_max, volume_min_db_for_max,
+    MASTER_VOL_MAX_DB, OsAudioError, OsAudioSyncOutcome, OsAudioSyncTarget, UsbAudioEndpointProbe,
+    classify_windows_usb_audio, db_to_linear_scalar, is_mm3a_usb_audio_device,
+    should_skip_scalar_write_for_max, should_skip_volume_write_for_max, step_to_target_db_for_max,
+    volume_min_db_for_max,
 };
 
 struct ComGuard {
@@ -158,17 +159,16 @@ fn activate_endpoint_volume(device: &IMMDevice) -> Result<IAudioEndpointVolume, 
     })
 }
 
-fn read_volume_range(ep: &IAudioEndpointVolume, fallback_min_db: f32) -> (f32, f32) {
-    let mut min_db = fallback_min_db;
-    let mut max_db = MASTER_VOL_MAX_DB;
+fn read_volume_range_opt(ep: &IAudioEndpointVolume) -> Option<(f32, f32)> {
+    let mut min_db = 0.0_f32;
+    let mut max_db = 0.0_f32;
     let mut inc_db = 0.0_f32;
     // SAFETY: 三个输出指针均指向有效栈变量。
-    let ok =
-        unsafe { ep.GetVolumeRange(&raw mut min_db, &raw mut max_db, &raw mut inc_db) }.is_ok();
-    if ok && min_db.is_finite() && max_db.is_finite() && max_db > min_db {
-        (min_db, max_db)
+    unsafe { ep.GetVolumeRange(&raw mut min_db, &raw mut max_db, &raw mut inc_db) }.ok()?;
+    if min_db.is_finite() && max_db.is_finite() && max_db > min_db {
+        Some((min_db, max_db))
     } else {
-        (fallback_min_db, MASTER_VOL_MAX_DB)
+        None
     }
 }
 
@@ -177,7 +177,8 @@ fn apply_volume_step(
     step: u8,
     max_vol: u8,
 ) -> Result<bool, OsAudioError> {
-    let (min_db, max_db) = read_volume_range(ep, volume_min_db_for_max(max_vol));
+    let (min_db, max_db) =
+        read_volume_range_opt(ep).unwrap_or((volume_min_db_for_max(max_vol), MASTER_VOL_MAX_DB));
     let target_db = step_to_target_db_for_max(step, max_vol).clamp(min_db, max_db);
 
     // SAFETY: 读取当前端点主音量（dB）。
@@ -239,7 +240,11 @@ pub(crate) fn probe_mm3a_usb_audio() -> Result<UsbAudioEndpointProbe, OsAudioErr
     let _com = ComGuard::initialize()?;
     let (device, id, name, uid) = find_mm3a_usb_endpoint()?;
     let ep = activate_endpoint_volume(&device)?;
-    let range = read_volume_range(&ep, MASTER_VOL_MIN_DB);
+    let volume_db_range = read_volume_range_opt(&ep);
+    // SAFETY: 只读查询端点硬件音量与静音能力位掩码。
+    let hw_support = unsafe { ep.QueryHardwareSupport() }.ok();
+    let hw_volume = hw_support.is_some_and(|mask| (mask & ENDPOINT_HARDWARE_SUPPORT_VOLUME) != 0);
+    let hw_mute = hw_support.is_some_and(|mask| (mask & ENDPOINT_HARDWARE_SUPPORT_MUTE) != 0);
     // SAFETY: 只读查询端点当前音量与静音状态。
     let volume_db = unsafe { ep.GetMasterVolumeLevel() }.ok();
     // SAFETY: 只读查询端点当前标量音量。
@@ -255,10 +260,10 @@ pub(crate) fn probe_mm3a_usb_audio() -> Result<UsbAudioEndpointProbe, OsAudioErr
         uid,
         volume_db,
         volume_scalar,
-        volume_db_range: Some(range),
+        volume_db_range,
         muted,
-        volume_db_settable: true,
-        volume_scalar_settable: true,
-        mute_settable: true,
+        volume_db_settable: hw_volume && volume_db_range.is_some(),
+        volume_scalar_settable: hw_volume,
+        mute_settable: hw_mute,
     })
 }

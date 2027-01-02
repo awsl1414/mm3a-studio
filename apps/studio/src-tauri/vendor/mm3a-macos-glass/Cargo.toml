@@ -7,7 +7,7 @@ description = "Isolated modern objc2 bridge for macOS 26/27 NSGlassEffectView an
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"
-objc2 = "0.6"
+objc2 = { version = "0.6", features = ["exception"] }
 objc2-app-kit = { version = "0.3", default-features = false, features = [
     "NSColor",
     "NSGraphics",

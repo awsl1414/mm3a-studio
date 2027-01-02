@@ -1,7 +1,6 @@
 import SwiftRs
 import Tauri
 import UIKit
-import WebKit
 
 private struct TabItemArg: Decodable {
   let id: String
@@ -49,12 +48,8 @@ private struct CapabilitiesPayload: Encodable {
 }
 
 final class IosTabBarPlugin: Plugin {
-  private weak var webview: WKWebView?
+  @MainActor
   private var controllerBox: AnyObject?
-
-  @objc public override func load(webview: WKWebView) {
-    self.webview = webview
-  }
 
   private func parseStyle(_ raw: String) -> UIUserInterfaceStyle {
     switch raw {
@@ -81,6 +76,17 @@ final class IosTabBarPlugin: Plugin {
       blue: CGFloat(rgb & 0xFF) / 255.0,
       alpha: 1.0
     )
+  }
+
+  private func hasUniqueIds(_ items: [TabItemArg]) -> Bool {
+    var seen = Set<String>()
+    seen.reserveCapacity(items.count)
+    for item in items {
+      if !seen.insert(item.id).inserted {
+        return false
+      }
+    }
+    return true
   }
 
   @MainActor
@@ -114,7 +120,9 @@ final class IosTabBarPlugin: Plugin {
 
   @objc public func getCapabilities(_ invoke: Invoke) {
     DispatchQueue.main.async {
-      invoke.resolve(self.currentCapabilities())
+      MainActor.assumeIsolated {
+        invoke.resolve(self.currentCapabilities())
+      }
     }
   }
 
@@ -124,70 +132,93 @@ final class IosTabBarPlugin: Plugin {
       invoke.reject("configure requires at least one tab item")
       return
     }
+    guard hasUniqueIds(args.items) else {
+      invoke.reject("configure requires unique tab item ids")
+      return
+    }
     DispatchQueue.main.async {
-      guard self.isSupportedRuntime(), #available(iOS 26.0, *) else {
-        invoke.resolve(self.currentCapabilities())
-        return
-      }
-      guard let hostVC = self.manager.viewController else {
-        invoke.reject("TaoUIViewController is not ready yet")
-        return
-      }
-
-      let tuples = args.items.map { ($0.id, $0.title, $0.sfSymbol) }
-      let style = self.parseStyle(args.userInterfaceStyle)
-      let tint = self.parseHexColor(args.tintHex)
-
-      if let existing = self.controllerBox as? MM3ANativeTabBarController {
-        existing.updateTabTitles(tuples)
-        existing.setActiveTab(id: args.activeTab)
-        existing.setAppearance(style: style, tintColor: tint)
-        existing.setLocked(args.locked)
-        existing.setModalHidden(args.hidden, animated: false)
-      } else {
-        let ctrl = MM3ANativeTabBarController()
-        ctrl.onTabSelected = { [weak self] tabId in
-          self?.trigger("tabSelected", data: ["tabId": tabId])
+      MainActor.assumeIsolated {
+        guard self.isSupportedRuntime(), #available(iOS 26.0, *) else {
+          invoke.resolve(self.currentCapabilities())
+          return
         }
-        ctrl.onLockedAttempt = { [weak self] attemptedId in
-          var data: JSObject = [:]
-          if let attemptedId {
-            data["attemptedTabId"] = attemptedId
+        guard let hostVC = self.manager.viewController else {
+          invoke.reject("TaoUIViewController is not ready yet")
+          return
+        }
+
+        let tuples = args.items.map { ($0.id, $0.title, $0.sfSymbol) }
+        let style = self.parseStyle(args.userInterfaceStyle)
+        let tint = self.parseHexColor(args.tintHex)
+
+        if let existing = self.controllerBox as? MM3ANativeTabBarController {
+          existing.updateTabs(tuples)
+          existing.setActiveTab(id: args.activeTab)
+          existing.setAppearance(style: style, tintColor: tint)
+          existing.setLocked(args.locked)
+          existing.setModalHidden(args.hidden, animated: false)
+          hostVC.view.layoutIfNeeded()
+          existing.view.layoutIfNeeded()
+        } else {
+          let ctrl = MM3ANativeTabBarController()
+          ctrl.onTabSelected = { [weak self] tabId in
+            self?.trigger("tabSelected", data: ["tabId": tabId])
           }
-          self?.trigger("lockedAttempt", data: data)
+          ctrl.onLockedAttempt = { [weak self] attemptedId in
+            var data: JSObject = [:]
+            if let attemptedId {
+              data["attemptedTabId"] = attemptedId
+            }
+            self?.trigger("lockedAttempt", data: data)
+          }
+          _ = ctrl.installAsChild(of: hostVC)
+          ctrl.configureInitial(
+            items: tuples,
+            activeTabId: args.activeTab,
+            style: style,
+            tintColor: tint,
+            locked: args.locked,
+            hidden: args.hidden
+          )
+          // 触发首帧 AutoLayout，确保 configure 返回的 measuredHeightPt 为真实布局高度而非 62pt 兜底值
+          hostVC.view.layoutIfNeeded()
+          ctrl.view.layoutIfNeeded()
+          self.controllerBox = ctrl
         }
-        _ = ctrl.installAsChild(of: hostVC)
-        ctrl.configureInitial(
-          items: tuples,
-          activeTabId: args.activeTab,
-          style: style,
-          tintColor: tint,
-          locked: args.locked,
-          hidden: args.hidden
-        )
-        self.controllerBox = ctrl
+        invoke.resolve(self.currentCapabilities())
       }
-      invoke.resolve(self.currentCapabilities())
     }
   }
 
   @objc public func setActiveTab(_ invoke: Invoke) throws {
     let args = try invoke.parseArgs(SetActiveTabArgs.self)
     DispatchQueue.main.async {
-      if #available(iOS 26.0, *), let ctrl = self.controllerBox as? MM3ANativeTabBarController {
-        ctrl.setActiveTab(id: args.tabId)
+      MainActor.assumeIsolated {
+        if #available(iOS 26.0, *), let ctrl = self.controllerBox as? MM3ANativeTabBarController {
+          ctrl.setActiveTab(id: args.tabId)
+        }
+        invoke.resolve()
       }
-      invoke.resolve()
     }
   }
 
   @objc public func updateTabs(_ invoke: Invoke) throws {
     let args = try invoke.parseArgs(UpdateTabsArgs.self)
+    guard !args.items.isEmpty else {
+      invoke.reject("updateTabs requires at least one tab item")
+      return
+    }
+    guard hasUniqueIds(args.items) else {
+      invoke.reject("updateTabs requires unique tab item ids")
+      return
+    }
     DispatchQueue.main.async {
-      if #available(iOS 26.0, *), let ctrl = self.controllerBox as? MM3ANativeTabBarController {
-        ctrl.updateTabTitles(args.items.map { ($0.id, $0.title, $0.sfSymbol) })
+      MainActor.assumeIsolated {
+        if #available(iOS 26.0, *), let ctrl = self.controllerBox as? MM3ANativeTabBarController {
+          ctrl.updateTabs(args.items.map { ($0.id, $0.title, $0.sfSymbol) })
+        }
+        invoke.resolve()
       }
-      invoke.resolve()
     }
   }
 
@@ -198,33 +229,39 @@ final class IosTabBarPlugin: Plugin {
   @objc public func setAppearance(_ invoke: Invoke) throws {
     let args = try invoke.parseArgs(SetAppearanceArgs.self)
     DispatchQueue.main.async {
-      if #available(iOS 26.0, *), let ctrl = self.controllerBox as? MM3ANativeTabBarController {
-        ctrl.setAppearance(
-          style: self.parseStyle(args.userInterfaceStyle),
-          tintColor: self.parseHexColor(args.tintHex)
-        )
+      MainActor.assumeIsolated {
+        if #available(iOS 26.0, *), let ctrl = self.controllerBox as? MM3ANativeTabBarController {
+          ctrl.setAppearance(
+            style: self.parseStyle(args.userInterfaceStyle),
+            tintColor: self.parseHexColor(args.tintHex)
+          )
+        }
+        invoke.resolve()
       }
-      invoke.resolve()
     }
   }
 
   @objc public func setLocked(_ invoke: Invoke) throws {
     let args = try invoke.parseArgs(SetLockedArgs.self)
     DispatchQueue.main.async {
-      if #available(iOS 26.0, *), let ctrl = self.controllerBox as? MM3ANativeTabBarController {
-        ctrl.setLocked(args.locked)
+      MainActor.assumeIsolated {
+        if #available(iOS 26.0, *), let ctrl = self.controllerBox as? MM3ANativeTabBarController {
+          ctrl.setLocked(args.locked)
+        }
+        invoke.resolve()
       }
-      invoke.resolve()
     }
   }
 
   @objc public func setHidden(_ invoke: Invoke) throws {
     let args = try invoke.parseArgs(SetHiddenArgs.self)
     DispatchQueue.main.async {
-      if #available(iOS 26.0, *), let ctrl = self.controllerBox as? MM3ANativeTabBarController {
-        ctrl.setModalHidden(args.hidden, animated: args.animated)
+      MainActor.assumeIsolated {
+        if #available(iOS 26.0, *), let ctrl = self.controllerBox as? MM3ANativeTabBarController {
+          ctrl.setModalHidden(args.hidden, animated: args.animated)
+        }
+        invoke.resolve()
       }
-      invoke.resolve()
     }
   }
 }
