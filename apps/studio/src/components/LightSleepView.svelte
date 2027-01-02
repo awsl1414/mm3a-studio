@@ -827,7 +827,7 @@ async function handleOffTimerToggle(checked: boolean): Promise<void> {
               <Bluetooth class="h-3.5 w-3.5 shrink-0 text-led-bt" />
               <span>{m.lightSleep.sleepAndLabs.btEnterPairingButton}</span>
             </button>
-            <span id="device-bt-pairing-desc" class="sr-only">
+            <span id="device-bt-pairing-desc" hidden>
               {lightState.multipointEnabled
                 ? m.lightSleep.sleepAndLabs.btEnterPairingTooltipMultipoint
                 : m.lightSleep.sleepAndLabs.btEnterPairingTooltipSingle}
