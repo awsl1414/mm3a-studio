@@ -81,11 +81,11 @@ function replaceCargoWorkspaceVersion(content, nextVersion) {
   if (!versionMatch) {
     throw new Error('Cargo.toml [workspace.package] missing version field');
   }
-  const updatedBody = body.replace(versionRe, `$1"${nextVersion}"`);
+  const updatedBody = body.replace(versionRe, (_m, prefix) => `${prefix}"${nextVersion}"`);
   return {
     previous: versionMatch[2].trim(),
     next: nextVersion,
-    content: content.replace(sectionRe, `$1${updatedBody}`),
+    content: content.replace(sectionRe, (_m, header) => `${header}${updatedBody}`),
   };
 }
 
@@ -99,14 +99,22 @@ function readJsonTopLevelVersion(content, relPath) {
 
 function replaceJsonTopLevelVersion(content, relPath, nextVersion) {
   const previous = readJsonTopLevelVersion(content, relPath);
-  const topVersionRe = /^([ \t]*"version"[ \t]*:[ \t]*)"([^"]+)"/m;
-  if (!topVersionRe.test(content)) {
+  // 优先匹配顶层（2 空格或 1 Tab 缩进）"version" 字段，避免误改嵌套对象内的同名键
+  const anchoredRe = /^((?: {2}|\t)"version"[ \t]*:[ \t]*)"([^"]+)"/m;
+  const fallbackRe = /^([ \t]*"version"[ \t]*:[ \t]*)"([^"]+)"/m;
+  const matchRe = anchoredRe.test(content) ? anchoredRe : fallbackRe;
+  if (!matchRe.test(content)) {
     throw new Error(`${relPath} could not locate top-level "version" field`);
+  }
+  const updated = content.replace(matchRe, (_m, prefix) => `${prefix}"${nextVersion}"`);
+  const parsedAfter = JSON.parse(updated);
+  if (parsedAfter.version !== nextVersion) {
+    throw new Error(`${relPath} replacement did not update top-level "version" field`);
   }
   return {
     previous,
     next: nextVersion,
-    content: content.replace(topVersionRe, `$1"${nextVersion}"`),
+    content: updated,
   };
 }
 

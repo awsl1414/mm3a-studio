@@ -405,8 +405,10 @@ export function auditSvelteTemplateAndCss({
 
   const localClassTransformRules = new Map();
   const styleBlocks = extractSvelteStyleBlocks(source);
+  const parsedStyleRules = [];
   for (const blk of styleBlocks) {
     const { rules, keyframes } = parseCssRules(blk.content, blk.baseLineOffset);
+    parsedStyleRules.push(rules);
     const localMap = auditCssRules({
       rules,
       keyframes,
@@ -425,8 +427,7 @@ export function auditSvelteTemplateAndCss({
   const { tags, masked } = scanSvelteOpenTags(source);
 
   const hiddenSvgClasses = new Set();
-  for (const blk of styleBlocks) {
-    const { rules } = parseCssRules(blk.content, blk.baseLineOffset);
+  for (const rules of parsedStyleRules) {
     for (const rule of rules) {
       let hasZeroOpacity = false;
       let hasDisplayNone = false;

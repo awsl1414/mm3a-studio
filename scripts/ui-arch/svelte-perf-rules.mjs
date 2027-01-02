@@ -202,7 +202,13 @@ export function auditDirectTauriApiUsage({ rootDir, record }) {
 
   for (const fullPath of candidates) {
     const source = readFileSync(fullPath, 'utf8');
-    if (!source.includes('@tauri-apps/api') && !source.includes('__TAURI_INTERNALS__')) continue;
+    if (
+      !source.includes('@tauri-apps/api') &&
+      !source.includes('@tauri-apps/plugin-') &&
+      !source.includes('__TAURI_INTERNALS__')
+    ) {
+      continue;
+    }
     const relFile = toPosix(relative(rootDir, fullPath));
     const lines = source.split('\n');
     const suppressions = parseSuppressions(source);
@@ -214,7 +220,7 @@ export function auditDirectTauriApiUsage({ rootDir, record }) {
       (rawChunk, baseLineOffset) => {
         const noComments = stripJsCommentsAndLiterals(rawChunk, { stripLiterals: false });
         for (const m of noComments.matchAll(
-          /(?:\b(?:from|import)\s+|\b(?:import|require)\s*\(\s*)['"](@tauri-apps\/api(?:\/[^'"]*)?)['"]/g,
+          /(?:\b(?:from|import)\s+|\b(?:import|require)\s*\(\s*)['"](@tauri-apps\/(?:api|plugin-[a-z0-9-]+)(?:\/[^'"]*)?)['"]/g,
         )) {
           const line = baseLineOffset + lineNumberAt(noComments, m.index);
           record({
@@ -420,7 +426,7 @@ export function auditGlSyncStalls({ rootDir, record }) {
 }
 
 const LAYOUT_FORCING_READ_PATTERN =
-  /(?:\.\s*(getBoundingClientRect)\s*\(|\b(getComputedStyle)\s*\(|\.\s*(offsetWidth|scrollWidth)\b)/g;
+  /(?:\.\s*(getBoundingClientRect)\s*\(|\b(getComputedStyle)\s*\(|\.\s*(offsetWidth|offsetHeight|scrollWidth|scrollHeight|clientWidth|clientHeight)\b)/g;
 
 function maskSafeSubregionsInsideEffect(body) {
   const chars = [...body];
@@ -531,7 +537,7 @@ export function auditSvelteDecouplingAndPerf({
           reason: `组件 \`<script>\` 共 ${totalScriptLines} 行，超出存量只减不增上限 ${ratchetLimit} 行（硬上限 ${COMPONENT_SCRIPT_ERROR_MAX_LINES} 行）`,
           fixHint:
             '请勿继续向该组件 `<script>` 堆叠状态与逻辑；将业务逻辑、状态机或渲染控制抽离至 `lib/controllers/*.svelte.ts` / `lib/ui-engines/`。',
-          suppressions,
+          suppressions: new Map(),
         });
       }
     } else if (totalScriptLines > COMPONENT_SCRIPT_ERROR_MAX_LINES) {
@@ -544,7 +550,7 @@ export function auditSvelteDecouplingAndPerf({
         reason: `组件 \`<script>\` 共 ${totalScriptLines} 行，超出硬上限 ${COMPONENT_SCRIPT_ERROR_MAX_LINES} 行`,
         fixHint:
           '将非视图状态编排、表单校验或手势/动画引擎下沉至 `lib/controllers/*.svelte.ts`、领域 Store 或纯 TS Service。',
-        suppressions,
+        suppressions: new Map(),
       });
     } else if (totalScriptLines > COMPONENT_SCRIPT_WARN_MAX_LINES) {
       record({

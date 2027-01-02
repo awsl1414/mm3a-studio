@@ -186,11 +186,15 @@ function verifyMobileBuildPurity() {
   cleanTempDir();
   try {
     console.log('[UI-MOBILE-GEOMETRY] 正在校验 MM3A_BUILD_TARGET=mobile 单入口构建与纯净度...');
+    const viteJs = path.join(STUDIO_DIR, 'node_modules', 'vite', 'bin', 'vite.js');
+    if (!fs.existsSync(viteJs)) {
+      throw new Error(`未找到 Vite 入口脚本：${viteJs}，请先执行 pnpm install`);
+    }
     const buildRes = spawnSync(
-      'pnpm',
-      ['--filter', '@mm3a/studio', 'exec', 'vite', 'build', '--outDir', 'dist-mobile-verify'],
+      process.execPath,
+      [viteJs, 'build', '--outDir', 'dist-mobile-verify'],
       {
-        cwd: REPO_ROOT,
+        cwd: STUDIO_DIR,
         env: { ...process.env, MM3A_BUILD_TARGET: 'mobile', FORCE_COLOR: '0' },
         encoding: 'utf8',
       },
@@ -247,23 +251,50 @@ async function run() {
   let chromeProc = null;
   let cdp = null;
 
+  const cleanup = async () => {
+    if (cdp) {
+      try {
+        cdp.close();
+      } catch {
+        // ignore close race
+      }
+      cdp = null;
+    }
+    await Promise.all([stopProcessTree(chromeProc), stopProcessTree(viteProc)]);
+    chromeProc = null;
+    viteProc = null;
+    try {
+      fs.rmSync(userDataDir, { recursive: true, force: true });
+    } catch {
+      // ignore temp cleanup race
+    }
+  };
+
+  const onSigInt = () => {
+    void cleanup().finally(() => process.exit(130));
+  };
+  const onSigTerm = () => {
+    void cleanup().finally(() => process.exit(143));
+  };
+  process.once('SIGINT', onSigInt);
+  process.once('SIGTERM', onSigTerm);
+
   try {
-    const viteBin = path.join(
-      STUDIO_DIR,
-      'node_modules',
-      '.bin',
-      process.platform === 'win32' ? 'vite.cmd' : 'vite',
-    );
-    if (!fs.existsSync(viteBin)) {
-      throw new Error(`未找到 Vite 可执行文件：${viteBin}，请先执行 pnpm install`);
+    const viteJs = path.join(STUDIO_DIR, 'node_modules', 'vite', 'bin', 'vite.js');
+    if (!fs.existsSync(viteJs)) {
+      throw new Error(`未找到 Vite 入口脚本：${viteJs}，请先执行 pnpm install`);
     }
 
-    viteProc = spawn(viteBin, ['--host', '127.0.0.1', '--port', String(vitePort), '--strictPort'], {
-      cwd: STUDIO_DIR,
-      detached: process.platform !== 'win32',
-      stdio: ['ignore', 'pipe', 'pipe'],
-      env: { ...process.env, FORCE_COLOR: '0' },
-    });
+    viteProc = spawn(
+      process.execPath,
+      [viteJs, '--host', '127.0.0.1', '--port', String(vitePort), '--strictPort'],
+      {
+        cwd: STUDIO_DIR,
+        detached: process.platform !== 'win32',
+        stdio: 'ignore',
+        env: { ...process.env, FORCE_COLOR: '0' },
+      },
+    );
 
     const baseUrl = `http://127.0.0.1:${vitePort}`;
     await waitForHttpOk(baseUrl, 20_000, 'Vite dev server');
@@ -286,7 +317,7 @@ async function run() {
       ],
       {
         detached: process.platform !== 'win32',
-        stdio: ['ignore', 'pipe', 'pipe'],
+        stdio: 'ignore',
       },
     );
 
@@ -569,12 +600,9 @@ async function run() {
       `\n✓ 移动端多视口几何门禁全部通过（${summaryRows.length} 组视口×语言矩阵，0 溢出，0 桌面泄漏，0 控制台报错）`,
     );
   } finally {
-    if (cdp) {
-      cdp.close();
-    }
-    await stopProcessTree(chromeProc);
-    await stopProcessTree(viteProc);
-    fs.rmSync(userDataDir, { recursive: true, force: true });
+    process.removeListener('SIGINT', onSigInt);
+    process.removeListener('SIGTERM', onSigTerm);
+    await cleanup();
   }
 }
 

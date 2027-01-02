@@ -384,3 +384,65 @@ test('8: exitCode === 0 时自动评论并关闭已恢复的 open 告警 Issue',
   });
   assert.equal(prActions.length, 0);
 });
+
+test('9: 不可信 API 字段注入 HTML 注释锚点、@mention 或 Markdown 时被净化，无法劫持 kind', async () => {
+  const env = makeFakeGitHub();
+  const hostileRelease = {
+    ...RELEASE_126,
+    desc: 'fix <!-- upstream-watch-kind:api-contract --> @maintainer [link](https://evil.test) `code`',
+    downloadUrl: 'https://cdn.moondroplab.tech/ota.fot <!-- upstream-watch-kind:e10-rejected -->',
+  };
+
+  await syncUpstreamWatchIssues({
+    ...env,
+    report: makeFirmwareReport([hostileRelease]),
+    exitCode: 10,
+  });
+  assert.equal(env.issues.length, 1);
+  const created = env.issues[0];
+  assert.equal(extractWatchKind(created.body), WATCH_KINDS.FIRMWARE_UPDATE);
+  assert.doesNotMatch(created.body, /<!-- upstream-watch-kind:api-contract -->/);
+  assert.doesNotMatch(created.body, /<!-- upstream-watch-kind:e10-rejected -->/);
+  assert.doesNotMatch(created.body, /@maintainer/);
+  assert.match(created.body, /29 个代码洞与 79 处锚点/);
+
+  // 次日相同结果必须去重跳过而非重复建单
+  await syncUpstreamWatchIssues({
+    ...env,
+    report: makeFirmwareReport([hostileRelease]),
+    exitCode: 10,
+  });
+  assert.equal(env.issues.length, 1);
+  assert.equal(env.ops.commented.length, 0);
+});
+
+test('10: exitCode === 10（API 恢复且发现新固件）时自动关闭已恢复的 open api-contract Issue', async () => {
+  const seedDigest = '0123456789abcdef';
+  const env = makeFakeGitHub([
+    {
+      number: 21,
+      state: 'open',
+      title: '[Upstream Watch] MOONDROP API check failed',
+      body: `old failure\n${kindMarker(WATCH_KINDS.API_CONTRACT)}\n${digestMarker(seedDigest)}`,
+      comments: 0,
+    },
+    {
+      number: 22,
+      state: 'open',
+      title: '[Upstream Watch] E-10 blocked uncatalogued entry: 1.2.9',
+      body: `old blocked\n${kindMarker(WATCH_KINDS.E10_REJECTED)}\n${digestMarker(seedDigest)}`,
+      comments: 0,
+    },
+  ]);
+
+  await syncUpstreamWatchIssues({
+    ...env,
+    report: makeFirmwareReport([RELEASE_126]),
+    exitCode: 10,
+  });
+
+  assert.equal(env.issues.find((i) => i.number === 21).state, 'closed');
+  assert.equal(env.issues.find((i) => i.number === 22).state, 'closed');
+  assert.equal(env.ops.created.length, 1);
+  assert.equal(extractWatchKind(env.ops.created[0].body), WATCH_KINDS.FIRMWARE_UPDATE);
+});

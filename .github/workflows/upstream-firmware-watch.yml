@@ -17,7 +17,6 @@ concurrency:
 env:
   PYTHONUTF8: "1"
   PYTHONIOENCODING: utf-8
-  REPORT_PATH: /tmp/upstream-firmware-report.json
 
 jobs:
   watch:
@@ -37,12 +36,9 @@ jobs:
         shell: bash
         run: |
           set +e
-          python3 firmware/tools/check_upstream_firmware.py \
-            --fetch-catalog \
-            --timeout 25 \
-            --retries 3 \
-            --retry-backoff 3 \
-            --json-out "${REPORT_PATH}"
+          REPORT_PATH="${RUNNER_TEMP}/upstream-firmware-report.json"
+          echo "REPORT_PATH=${REPORT_PATH}" >> "${GITHUB_ENV}"
+          python3 firmware/tools/check_upstream_firmware.py --fetch-catalog --timeout 25 --retries 3 --retry-backoff 3 --json-out "${REPORT_PATH}"
           rc=$?
           retried=false
 
@@ -50,12 +46,7 @@ jobs:
             echo "::warning::First check returned exit code 2; waiting 30s and retrying once for overseas CDN/network resilience..."
             sleep 30
             retried=true
-            python3 firmware/tools/check_upstream_firmware.py \
-              --fetch-catalog \
-              --timeout 25 \
-              --retries 3 \
-              --retry-backoff 3 \
-              --json-out "${REPORT_PATH}"
+            python3 firmware/tools/check_upstream_firmware.py --fetch-catalog --timeout 25 --retries 3 --retry-backoff 3 --json-out "${REPORT_PATH}"
             rc=$?
           fi
 
@@ -63,7 +54,7 @@ jobs:
           echo "retried=${retried}" >> "${GITHUB_OUTPUT}"
 
           if [ -f "${REPORT_PATH}" ]; then
-            err_kind="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1], encoding="utf-8")); print(d.get("errorKind") or "")' "${REPORT_PATH}")"
+            err_kind="$(python3 -c 'import json,sys; p=sys.argv[1]; exec("try:\n d=json.load(open(p,encoding=\"utf-8\"))\n print((d.get(\"errorKind\") or \"\") if isinstance(d,dict) else \"\")\nexcept (OSError,json.JSONDecodeError) as e:\n print(f\"::warning::Failed to parse upstream report JSON ({e})\",file=sys.stderr)")' "${REPORT_PATH}")"
           else
             err_kind=""
           fi
@@ -79,18 +70,13 @@ jobs:
           CHECK_ERROR_KIND: ${{ steps.check.outputs.error_kind }}
         run: |
           python3 - <<'PY' >> "${GITHUB_STEP_SUMMARY}"
-          import json
-          import os
+          import json, os
           from pathlib import Path
 
-          rc = os.environ.get("CHECK_EXIT_CODE", "")
-          retried = os.environ.get("CHECK_RETRIED", "false")
-          err_kind = os.environ.get("CHECK_ERROR_KIND", "")
+          rc, retried, err_kind = os.environ.get("CHECK_EXIT_CODE", ""), os.environ.get("CHECK_RETRIED", "false"), os.environ.get("CHECK_ERROR_KIND", "")
           report_path = Path(os.environ["REPORT_PATH"])
 
-          print("## MOONDROP MM3A Official Firmware Watch")
-          print(f"- **Exit code**: `{rc}`")
-          print(f"- **Workflow retry**: `{retried}`")
+          print(f"## MOONDROP MM3A Official Firmware Watch\n- **Exit code**: `{rc}`\n- **Workflow retry**: `{retried}`")
           if err_kind:
               print(f"- **Error classification**: `{err_kind}`")
 
@@ -98,11 +84,14 @@ jobs:
               print("\n> Report JSON file was not produced.")
               raise SystemExit(0)
 
-          report = json.loads(report_path.read_text(encoding="utf-8"))
+          try:
+              report = json.loads(report_path.read_text(encoding="utf-8"))
+          except (OSError, json.JSONDecodeError) as exc:
+              print(f"\n> Report JSON is unreadable or malformed: `{exc}`")
+              raise SystemExit(0)
+
           stats = report.get("catalogStats", {})
-          print(f"- **Status**: `{report.get('status')}`")
-          print(f"- **Baseline version**: `{report.get('baselineVersion')}`")
-          print(f"- **Checked at (UTC)**: `{report.get('checkedAt')}`")
+          print(f"- **Status**: `{report.get('status')}` | **Baseline**: `{report.get('baselineVersion')}` | **Checked (UTC)**: `{report.get('checkedAt')}`")
           print(
               f"- **Catalog stats**: products={stats.get('totalProducts', 0)}, "
               f"otaConfigs={stats.get('totalOtaConfigs', 0)}, "
@@ -155,7 +144,13 @@ jobs:
               core.warning(`Report file missing at ${reportPath}; skipping issue sync.`);
               return;
             }
-            const report = JSON.parse(fs.readFileSync(reportPath, 'utf8'));
+            let report;
+            try {
+              report = JSON.parse(fs.readFileSync(reportPath, 'utf8'));
+            } catch (error) {
+              core.warning(`Report JSON at ${reportPath} is malformed (${error.message}); skipping issue sync.`);
+              return;
+            }
             const modulePath = path.resolve(
               process.env.GITHUB_WORKSPACE || process.cwd(),
               'scripts/sync_upstream_watch_issue.mjs',

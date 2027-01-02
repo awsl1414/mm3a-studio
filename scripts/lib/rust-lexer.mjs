@@ -53,12 +53,14 @@ export function stripRustCommentsAndLiterals(src, { stripLiterals = true } = {})
       continue;
     }
 
-    // 原始字符串 r#"..."# / br#"..."# / c"..." / cr#"..."#
+    // 原始字符串 r#"..."# / br#"..."# / cr#"..."#（须避免紧跟标识符尾部如 foo_r#"）
+    const prevIsIdent = i > 0 && /[A-Za-z0-9_]/.test(src[i - 1]);
     if (
+      !prevIsIdent &&
       (ch === 'r' || ch === 'b' || ch === 'c') &&
       (next === '"' || next === '#' || next === 'r')
     ) {
-      const rawMatch = src.slice(i).match(/^(?:[bc]?r|b|c)(#*)"/);
+      const rawMatch = src.slice(i).match(/^(?:[bc]?r)(#*)"/);
       if (rawMatch) {
         const prefixLen = rawMatch[0].length;
         const closing = `"${rawMatch[1]}`;
@@ -79,6 +81,31 @@ export function stripRustCommentsAndLiterals(src, { stripLiterals = true } = {})
           if (stripLiterals) pushBlank(src[i]);
           else out.push(src[i]);
           i += 1;
+        }
+        continue;
+      }
+
+      // 非原始字节串 b"..." 与 C 字符串 c"..."（支持反斜杠转义 \" 与 \\）
+      if ((ch === 'b' || ch === 'c') && next === '"') {
+        if (stripLiterals) out.push(' ', ' ');
+        else out.push(ch, next);
+        i += 2;
+        while (i < n) {
+          const c = src[i];
+          if (c === '\\' && i + 1 < n) {
+            if (stripLiterals) {
+              pushBlank(c);
+              pushBlank(src[i + 1]);
+            } else {
+              out.push(c, src[i + 1]);
+            }
+            i += 2;
+            continue;
+          }
+          if (stripLiterals) pushBlank(c);
+          else out.push(c);
+          i += 1;
+          if (c === '"') break;
         }
         continue;
       }
@@ -109,10 +136,10 @@ export function stripRustCommentsAndLiterals(src, { stripLiterals = true } = {})
       continue;
     }
 
-    // 字符字面量（如 '{', '}', '"', '\\', '\x7f', '\u{1F600}'），跳过生命周期 'a / 'static
+    // 字符字面量（如 '{', '}', '"', '\'', '\\', '\x7f', '\u{1F600}'），跳过生命周期 'a / 'static
     if (ch === "'") {
-      if (next === '\\') {
-        const endQuote = src.indexOf("'", i + 2);
+      if (next === '\\' && i + 2 < n) {
+        const endQuote = src.indexOf("'", i + 3);
         if (endQuote !== -1 && endQuote - i <= 12 && !src.slice(i, endQuote).includes('\n')) {
           for (let k = i; k <= endQuote; k += 1) {
             if (stripLiterals) pushBlank(src[k]);

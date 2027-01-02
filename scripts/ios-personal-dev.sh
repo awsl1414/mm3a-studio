@@ -51,15 +51,18 @@ while [[ $# -gt 0 ]]; do
     --build-only) BUILD_ONLY=1; shift ;;
     --open-xcode) OPEN_XCODE=1; shift ;;
     --team-id)
-      TEAM_ID="${2:-}"
+      if [[ $# -lt 2 || -z "${2:-}" ]]; then log_err "--team-id 缺少参数值"; exit 2; fi
+      TEAM_ID="$2"
       shift 2
       ;;
     --bundle-id)
-      BUNDLE_ID="${2:-}"
+      if [[ $# -lt 2 || -z "${2:-}" ]]; then log_err "--bundle-id 缺少参数值"; exit 2; fi
+      BUNDLE_ID="$2"
       shift 2
       ;;
     --device)
-      DEVICE_ID="${2:-}"
+      if [[ $# -lt 2 || -z "${2:-}" ]]; then log_err "--device 缺少参数值"; exit 2; fi
+      DEVICE_ID="$2"
       shift 2
       ;;
     -h|--help)

@@ -87,10 +87,17 @@ export function parseCliArgs(argv) {
 
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
+    const nextValue = () => {
+      if (i + 1 >= argv.length || argv[i + 1].startsWith('-')) {
+        throw new Error(`${arg} 缺少参数值`);
+      }
+      i += 1;
+      return argv[i];
+    };
     if (arg === '--help' || arg === '-h') {
       opts.help = true;
     } else if (arg === '--output-dir') {
-      opts.outputDir = argv[++i] ?? null;
+      opts.outputDir = nextValue();
     } else if (arg.startsWith('--output-dir=')) {
       opts.outputDir = arg.slice('--output-dir='.length);
     } else if (arg === '--reuse-running') {
@@ -100,19 +107,20 @@ export function parseCliArgs(argv) {
     } else if (arg === '--run-ai-judge') {
       opts.runAiJudge = true;
     } else if (arg === '--bridge-url') {
-      opts.bridgeUrl = argv[++i] ?? DEFAULT_BRIDGE_URL;
+      opts.bridgeUrl = nextValue();
     } else if (arg.startsWith('--bridge-url=')) {
       opts.bridgeUrl = arg.slice('--bridge-url='.length);
     } else if (arg === '--launch-timeout-ms' || arg.startsWith('--launch-timeout-ms=')) {
       const raw =
-        arg === '--launch-timeout-ms' ? argv[++i] : arg.slice('--launch-timeout-ms='.length);
+        arg === '--launch-timeout-ms' ? nextValue() : arg.slice('--launch-timeout-ms='.length);
       const parsed = Number(raw);
       if (!Number.isFinite(parsed) || parsed <= 0) {
         throw new Error(`--launch-timeout-ms 参数无效：${raw}`);
       }
       opts.launchTimeoutMs = parsed;
     } else if (arg === '--step-timeout-ms' || arg.startsWith('--step-timeout-ms=')) {
-      const raw = arg === '--step-timeout-ms' ? argv[++i] : arg.slice('--step-timeout-ms='.length);
+      const raw =
+        arg === '--step-timeout-ms' ? nextValue() : arg.slice('--step-timeout-ms='.length);
       const parsed = Number(raw);
       if (!Number.isFinite(parsed) || parsed <= 0) {
         throw new Error(`--step-timeout-ms 参数无效：${raw}`);

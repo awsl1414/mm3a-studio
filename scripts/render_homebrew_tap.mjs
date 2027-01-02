@@ -55,6 +55,7 @@ export function expectedAssetNames(version) {
     macosDmg: `MM3A-Studio-${tag}-aarch64.dmg`,
     cliMacosArm64: `mm3a-cli-${tag}-macos-aarch64.tar.gz`,
     cliLinuxX64: `mm3a-cli-${tag}-linux-x86_64.tar.gz`,
+    cliLinuxArm64: `mm3a-cli-${tag}-linux-aarch64.tar.gz`,
   };
 }
 
@@ -162,7 +163,13 @@ export function renderCask({ version, repo, macosDmgSha256, notarized = false })
 `;
 }
 
-export function renderFormula({ version, repo, cliMacosArm64Sha256, cliLinuxX64Sha256 }) {
+export function renderFormula({
+  version,
+  repo,
+  cliMacosArm64Sha256,
+  cliLinuxX64Sha256,
+  cliLinuxArm64Sha256,
+}) {
   const validVersion = validateVersion(version);
   const validRepo = validateRepo(repo);
 
@@ -187,6 +194,11 @@ export function renderFormula({ version, repo, cliMacosArm64Sha256, cliLinuxX64S
     on_intel do
       url "https://github.com/${validRepo}/releases/download/v${validVersion}/mm3a-cli-v${validVersion}-linux-x86_64.tar.gz"
       sha256 "${cliLinuxX64Sha256}"
+    end
+
+    on_arm do
+      url "https://github.com/${validRepo}/releases/download/v${validVersion}/mm3a-cli-v${validVersion}-linux-aarch64.tar.gz"
+      sha256 "${cliLinuxArm64Sha256}"
     end
   end
 
@@ -232,7 +244,7 @@ brew tap ${tapShort} && brew trust ${tapShort}
 brew install --cask ${tapShort}/mm3a-studio
 \`\`\`
 ${gatekeeperNote}
-### CLI & Local Daemon (macOS Apple Silicon & Linux x86_64) / CLI 与本地守护进程
+### CLI & Local Daemon (macOS Apple Silicon & Linux x86_64 / ARM64) / CLI 与本地守护进程
 
 \`\`\`bash
 brew install ${tapShort}/mm3a-cli
@@ -296,6 +308,7 @@ export function renderTapFiles({
       repo: validRepo,
       cliMacosArm64Sha256: resolved.cliMacosArm64.sha256,
       cliLinuxX64Sha256: resolved.cliLinuxX64.sha256,
+      cliLinuxArm64Sha256: resolved.cliLinuxArm64.sha256,
     }),
     'README.md': renderTapReadme({
       version: validVersion,
@@ -320,21 +333,28 @@ export function parseCliArgs(argv) {
 
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
+    const nextValue = () => {
+      if (index + 1 >= argv.length || argv[index + 1].startsWith('-')) {
+        throw new Error(`Missing value for option ${arg}`);
+      }
+      index += 1;
+      return argv[index];
+    };
     switch (arg) {
       case '--version':
-        options.version = argv[++index];
+        options.version = nextValue();
         break;
       case '--checksums':
-        options.checksums = argv[++index];
+        options.checksums = nextValue();
         break;
       case '--out-dir':
-        options.outDir = argv[++index];
+        options.outDir = nextValue();
         break;
       case '--repo':
-        options.repo = argv[++index];
+        options.repo = nextValue();
         break;
       case '--tap-repo':
-        options.tapRepo = argv[++index];
+        options.tapRepo = nextValue();
         break;
       case '--notarized':
         options.notarized = true;

@@ -151,7 +151,8 @@ export async function runMainWindowSuite({ cdp, baseUrl, options, record, saveSh
     'Main-1220',
     'CUJ-1 offline fail-closed disables console volume & source controls',
     offlineConsoleControls.volDisabled &&
-      (offlineConsoleControls.inputCount === 0 || offlineConsoleControls.allInputsDisabled),
+      offlineConsoleControls.inputCount >= 5 &&
+      offlineConsoleControls.allInputsDisabled,
     JSON.stringify(offlineConsoleControls),
   );
   await realClick(cdp, 'button[data-nav-id="light_sleep"]', { waitMs: 140 });

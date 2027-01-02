@@ -6,7 +6,16 @@ import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
 
 const VALID_ONLY_VALUES = ['all', 'agents', 'spec', 'api', 'rust', 'web', 'firmware'];
-const NO_DEFAULT_FEATURE_CRATES = ['mm3a-protocol', 'mm3a-fot', 'mm3a-transport', 'mm3a-community'];
+const NO_DEFAULT_FEATURE_CRATES = [
+  'mm3a-protocol',
+  'mm3a-fot',
+  'mm3a-transport',
+  'mm3a-community',
+  'mm3a-ai',
+  'mm3a-storage',
+  'mm3a-core',
+  'mm3a-daemon',
+];
 export const AGENTS_MD_MAX_BYTES = 6500;
 const PYTHON_DEPRECATION_ERROR_FLAGS = [
   '-W',
@@ -78,13 +87,32 @@ function parseArgs(argv) {
   return { onlyGroups };
 }
 
+const LOCAL_NODE_BIN_ENTRYPOINTS = new Map([
+  ['biome', ['node_modules', '@biomejs', 'biome', 'bin', 'biome']],
+  ['openspec', ['node_modules', '@fission-ai', 'openspec', 'bin', 'openspec.js']],
+  ['rulesync', ['node_modules', 'rulesync', 'dist', 'cli', 'index.js']],
+]);
+
 function resolveLocalBin(name) {
+  const jsParts = LOCAL_NODE_BIN_ENTRYPOINTS.get(name);
+  if (jsParts) {
+    const jsEntry = resolve(process.cwd(), ...jsParts);
+    if (existsSync(jsEntry)) {
+      return { cmd: process.execPath, prefixArgs: [jsEntry] };
+    }
+  }
   const binName = process.platform === 'win32' ? `${name}.cmd` : name;
   const candidate = resolve(process.cwd(), 'node_modules', '.bin', binName);
   if (existsSync(candidate)) {
     return { cmd: candidate, prefixArgs: [] };
   }
   return { cmd: 'pnpm', prefixArgs: ['exec', name] };
+}
+
+function quoteWinCmdArg(arg) {
+  const s = String(arg);
+  if (/^[A-Za-z0-9_./:=+-]+$/.test(s)) return s;
+  return `"${s.replace(/"/g, '""')}"`;
 }
 
 function tryRealpath(targetPath) {
@@ -339,16 +367,20 @@ function runCommand(cmd, args) {
 
     let child;
     try {
-      const needsWinShell =
+      const needsWinCmdWrapper =
         process.platform === 'win32' &&
         (cmd === 'pnpm' || cmd.endsWith('.cmd') || cmd.endsWith('.bat'));
-      child = spawn(cmd, args, {
+      const spawnCmd = needsWinCmdWrapper ? process.env.ComSpec || 'cmd.exe' : cmd;
+      const spawnArgs = needsWinCmdWrapper
+        ? ['/d', '/s', '/c', `"${[quoteWinCmdArg(cmd), ...args.map(quoteWinCmdArg)].join(' ')}"`]
+        : args;
+      child = spawn(spawnCmd, spawnArgs, {
         env: {
           ...process.env,
           PYTHONUTF8: '1',
           PYTHONIOENCODING: 'utf-8',
         },
-        shell: needsWinShell,
+        windowsVerbatimArguments: needsWinCmdWrapper,
         stdio: ['ignore', 'pipe', 'pipe'],
       });
     } catch (err) {

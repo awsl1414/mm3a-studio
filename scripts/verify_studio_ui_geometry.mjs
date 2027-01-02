@@ -263,19 +263,35 @@ async function run() {
   process.once('SIGTERM', () => handleSignal('SIGTERM'));
 
   try {
-    const viteBin = path.join(STUDIO_DIR, 'node_modules', '.bin', 'vite');
+    const viteJs = path.join(STUDIO_DIR, 'node_modules', 'vite', 'bin', 'vite.js');
+    if (!fs.existsSync(viteJs)) {
+      throw new Error(`未找到 Vite 入口脚本：${viteJs}，请先执行 pnpm install`);
+    }
+    const pushBoundedLog = (buf, chunk, maxEntries = 80) => {
+      buf.push(String(chunk));
+      if (buf.length > maxEntries) buf.splice(0, buf.length - maxEntries);
+    };
     const viteLogs = [];
-    viteProc = spawn(viteBin, ['--host', '127.0.0.1', '--port', String(vitePort), '--strictPort'], {
-      cwd: STUDIO_DIR,
-      detached: process.platform !== 'win32',
-      stdio: ['ignore', 'pipe', 'pipe'],
-      env: { ...process.env, FORCE_COLOR: '0' },
-    });
-    viteProc.stdout?.on('data', (chunk) => viteLogs.push(String(chunk)));
-    viteProc.stderr?.on('data', (chunk) => viteLogs.push(String(chunk)));
+    viteProc = spawn(
+      process.execPath,
+      [viteJs, '--host', '127.0.0.1', '--port', String(vitePort), '--strictPort'],
+      {
+        cwd: STUDIO_DIR,
+        detached: process.platform !== 'win32',
+        stdio: ['ignore', 'pipe', 'pipe'],
+        env: { ...process.env, FORCE_COLOR: '0' },
+      },
+    );
+    viteProc.stdout?.on('data', (chunk) => pushBoundedLog(viteLogs, chunk));
+    viteProc.stderr?.on('data', (chunk) => pushBoundedLog(viteLogs, chunk));
 
     const baseUrl = `http://127.0.0.1:${vitePort}`;
-    await waitForHttpOk(baseUrl, 20_000, 'Vite dev server');
+    try {
+      await waitForHttpOk(baseUrl, 20_000, 'Vite dev server');
+    } catch (err) {
+      const tail = viteLogs.join('').slice(-1500).trim();
+      throw new Error(`${err.message}${tail ? `\n[Vite tail]\n${tail}` : ''}`);
+    }
     console.log(`[UI-GEOMETRY] Vite 开发服务已就绪: ${baseUrl}`);
 
     const chromeLogs = [];
@@ -296,12 +312,18 @@ async function run() {
       ],
       {
         detached: process.platform !== 'win32',
-        stdio: ['ignore', 'pipe', 'pipe'],
+        stdio: ['ignore', 'ignore', 'pipe'],
       },
     );
-    chromeProc.stderr?.on('data', (chunk) => chromeLogs.push(String(chunk)));
+    chromeProc.stderr?.on('data', (chunk) => pushBoundedLog(chromeLogs, chunk));
 
-    const pageTarget = await waitForPageTarget(cdpPort, 15_000);
+    let pageTarget;
+    try {
+      pageTarget = await waitForPageTarget(cdpPort, 15_000);
+    } catch (err) {
+      const tail = chromeLogs.join('').slice(-1500).trim();
+      throw new Error(`${err.message}${tail ? `\n[Chrome tail]\n${tail}` : ''}`);
+    }
 
     cdp = new CdpClient(pageTarget.webSocketDebuggerUrl);
     await cdp.connect();

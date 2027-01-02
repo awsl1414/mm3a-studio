@@ -134,7 +134,19 @@ preflight_checks() {
 }
 
 refresh_existing_secrets() {
-  EXISTING_SECRETS_TABLE="$(gh secret list -R "${TARGET_REPO}" 2>/dev/null || true)"
+  local err_file
+  err_file="$(mktemp)"
+  if ! EXISTING_SECRETS_TABLE="$(gh secret list -R "${TARGET_REPO}" 2>"${err_file}")"; then
+    local err_msg
+    err_msg="$(cat "${err_file}")"
+    rm -f "${err_file}"
+    log_err "读取 ${TARGET_REPO} 的 GitHub Secrets 列表失败（请确认仓库名正确、网络连通且当前账号具备 repo admin 权限）："
+    if [ -n "${err_msg}" ]; then
+      printf '%s\n' "${err_msg}" >&2
+    fi
+    exit 1
+  fi
+  rm -f "${err_file}"
 }
 
 secret_updated_at() {

@@ -203,18 +203,22 @@ export async function realDrag(
 export async function captureScreenshot(cdp, options, filename, { transparent = false } = {}) {
   if (!options.saveScreenshots) return null;
   fs.mkdirSync(options.screenshotDir, { recursive: true });
+  let data;
   if (transparent) {
     await cdp.send('Emulation.setDefaultBackgroundColorOverride', {
       color: { r: 0, g: 0, b: 0, a: 0 },
     });
   }
-  await waitFrames(cdp, 3);
-  const { data } = await cdp.send('Page.captureScreenshot', {
-    format: 'png',
-    fromSurface: true,
-  });
-  if (transparent) {
-    await cdp.send('Emulation.setDefaultBackgroundColorOverride');
+  try {
+    await waitFrames(cdp, 3);
+    ({ data } = await cdp.send('Page.captureScreenshot', {
+      format: 'png',
+      fromSurface: true,
+    }));
+  } finally {
+    if (transparent) {
+      await cdp.send('Emulation.setDefaultBackgroundColorOverride');
+    }
   }
   const outPath = path.join(options.screenshotDir, filename);
   fs.writeFileSync(outPath, Buffer.from(data, 'base64'));

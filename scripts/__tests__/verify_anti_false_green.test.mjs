@@ -132,6 +132,34 @@ fn raise(win: &WebviewWindow) {
   );
 });
 
+test('stripRustCommentsAndLiterals 先于 stripRustTestItems: 测试内含未配对花括号字面量不影响生产代码扫描', () => {
+  withTempProject(
+    {
+      'apps/studio/src-tauri/src/tray.rs': `
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn unmatched_braces_in_literals() {
+        let _open = "{";
+        let _bytes = b"escaped \\" { quote";
+        let _quote = '\\'';
+    }
+}
+
+fn prod_after_test(window: &WebviewWindow, pinned: bool) {
+    let _ = window.set_always_on_top(pinned);
+}
+`,
+    },
+    (rootDir) => {
+      const res = runAntiFalseGreenAudit({ rootDir });
+      assert.equal(res.ok, false);
+      assert.equal(res.violations.length, 1);
+      assert.equal(res.violations[0].ruleId, 'no-silent-always-on-top');
+    },
+  );
+});
+
 test('no-site-copy-regression: 拦截 变砖/anti-brick/！/Wxx/PRP-xx，排除逻辑 ! 与注释及 URL', () => {
   withTempProject(
     {

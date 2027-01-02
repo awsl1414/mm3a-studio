@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -170,6 +170,32 @@ test('buildUpdaterManifest: 存在孤立 .sig、空签名、缺失必选平台�
       /Missing required updater signatures.*darwin-aarch64.*linux-aarch64/,
     );
   });
+
+  withTempDir((assetsDir) => {
+    writeFileSync(path.join(assetsDir, 'MM3A-Studio-v0.2.0-amd64.AppImage'), 'bin', 'utf8');
+    writeFileSync(
+      path.join(assetsDir, 'MM3A-Studio-v0.2.0-amd64.AppImage.sig'),
+      'not-base64!!!',
+      'utf8',
+    );
+    assert.throws(
+      () => buildUpdaterManifest({ version: '0.2.0', tag: 'v0.2.0', assetsDir }),
+      /not valid Base64/,
+    );
+  });
+
+  withTempDir((assetsDir) => {
+    writeFileSync(path.join(assetsDir, 'MM3A-Studio-v0.2.0-amd64.AppImage'), 'bin', 'utf8');
+    writeFileSync(
+      path.join(assetsDir, 'MM3A-Studio-v0.2.0-amd64.AppImage.sig'),
+      Buffer.from('plain text without minisign header', 'utf8').toString('base64'),
+      'utf8',
+    );
+    assert.throws(
+      () => buildUpdaterManifest({ version: '0.2.0', tag: 'v0.2.0', assetsDir }),
+      /valid Tauri Minisign envelope/,
+    );
+  });
 });
 
 test('CLI 模式: 读取 --notes-file 并输出 latest.json，无签名时 --allow-empty 零退出不落盘', () => {
@@ -181,8 +207,8 @@ test('CLI 模式: 读取 --notes-file 并输出 latest.json，无签名时 --all
 
     // 创建 assets 目录与单平台产物
     const spec = expectedPlatformArtifacts('v0.2.0-rc.1')[0];
-    const mk = spawnSync('mkdir', ['-p', assetsDir, emptyDir]);
-    assert.equal(mk.status, 0);
+    mkdirSync(assetsDir, { recursive: true });
+    mkdirSync(emptyDir, { recursive: true });
     writeFileSync(path.join(assetsDir, spec.bundleFile), 'tar-gz-bytes', 'utf8');
     writeFileSync(path.join(assetsDir, spec.sigFile), SAMPLE_SIG_MAC, 'utf8');
 

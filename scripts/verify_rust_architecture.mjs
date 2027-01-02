@@ -479,7 +479,10 @@ function auditLockAcrossBlockingIo({ prodCode, relFile, lines, suppressions, rec
  * 规则 3 & 4：扫描液态玻璃 Clear 直透与无 conditional guard 的 `set_theme(Some(...))`。
  */
 function auditRustGlassAndTheme({ prodCode, relFile, lines, suppressions, record }) {
-  const isGlassFile = relFile.endsWith('liquid_glass.rs') || relFile.includes('mm3a-macos-glass/');
+  const isGlassFile =
+    relFile.endsWith('liquid_glass.rs') ||
+    relFile.includes('/liquid_glass/') ||
+    relFile.includes('mm3a-macos-glass/');
   const isTauriSrc = relFile.startsWith('apps/studio/src-tauri/src/');
   const prodLines = prodCode.split('\n');
 
@@ -655,15 +658,49 @@ function findTomlSection(stripped, sectionName) {
   };
 }
 
-function parseTomlDefaultFeatures(stripped) {
+function parseTomlFeaturesGraph(stripped) {
   const features = findTomlSection(stripped, 'features');
   if (!features) return null;
-  const defaultRe = /^\s*default\s*=\s*\[([\s\S]*?)\]/m;
-  const match = defaultRe.exec(features.text);
-  if (!match) return null;
-  const items = [...match[1].matchAll(/["']([^"']+)["']/g)].map((m) => m[1]);
-  const line = features.startLine + lineNumberAt(features.text, match.index) - 1;
-  return { items, line };
+  const map = new Map();
+  const entryRe = /^\s*([A-Za-z0-9_-]+)\s*=\s*\[([\s\S]*?)\]/gm;
+  for (const match of features.text.matchAll(entryRe)) {
+    const name = match[1];
+    const items = [...match[2].matchAll(/["']([^"']+)["']/g)].map((m) => m[1]);
+    const line = features.startLine + lineNumberAt(features.text, match.index) - 1;
+    map.set(name, { items, line });
+  }
+  return map;
+}
+
+function resolveTransitiveFeatures(featuresMap, rootName) {
+  const resolved = new Set();
+  if (!featuresMap?.has(rootName)) return resolved;
+  const queue = [rootName];
+  const visited = new Set([rootName]);
+  while (queue.length > 0) {
+    const current = queue.shift();
+    const entry = featuresMap.get(current);
+    if (!entry) continue;
+    for (const token of entry.items) {
+      resolved.add(token);
+      if (featuresMap.has(token) && !visited.has(token)) {
+        visited.add(token);
+        queue.push(token);
+      }
+    }
+  }
+  return resolved;
+}
+
+function parseTomlDefaultFeatures(stripped) {
+  const graph = parseTomlFeaturesGraph(stripped);
+  if (!graph?.has('default')) return null;
+  const def = graph.get('default');
+  return {
+    items: def.items,
+    transitiveItems: [...resolveTransitiveFeatures(graph, 'default')],
+    line: def.line,
+  };
 }
 
 /**
@@ -760,8 +797,26 @@ export function auditProdBlockOn({
   return { scanned: prodRustFiles.length, totalHits };
 }
 
+const BANNED_DUAL_TLS_RE = /\b(?:rustls-tls(?:-[a-z0-9_-]+)?|native-tls|openssl-sys)\b/g;
+
+function auditBannedDualTls({ stripped, relFile, lines, record }) {
+  for (const match of stripped.matchAll(BANNED_DUAL_TLS_RE)) {
+    const line = lineNumberAt(stripped, match.index);
+    record({
+      ruleId: 'cargo-feature-isolation',
+      file: relFile,
+      line,
+      snippet: lineSnippet(lines, line),
+      reason: `\`${relFile}\` 启用了禁止的双 TLS 特性或依赖 \`${match[0]}\`，易引入多套 TLS 密码库并增大体积`,
+      fixHint:
+        '移除 `rustls-tls*` / `native-tls` / `openssl-sys`，统一复用工作区既定 `rustls`（aws-lc-rs）配置。',
+      suppressions: new Map(),
+    });
+  }
+}
+
 /**
- * 规则 8：解析校验 Cargo Feature 隔离（禁 `rustls-tls`、`clap` 保持可选、核心库 `default` 禁 `schemars`）。
+ * 规则 8：解析校验 Cargo Feature 隔离（禁双 TLS、`clap` 保持可选、核心库 `default` 传递禁含 `schemars`/`mock`/`clap`）。
  */
 export function auditCargoFeatureIsolation({ absRoot, record }) {
   let scanned = 0;
@@ -773,16 +828,24 @@ export function auditCargoFeatureIsolation({ absRoot, record }) {
     const raw = readFileSync(tauriCargoPath, 'utf8');
     const lines = raw.split('\n');
     const stripped = stripTomlComments(raw);
-    for (const match of stripped.matchAll(/\brustls-tls\b/g)) {
-      const line = lineNumberAt(stripped, match.index);
+    auditBannedDualTls({ stripped, relFile, lines, record });
+
+    // 确保桌面端依赖 mm3a-daemon 时显式关闭 default-features，防止 bin/clap 泄漏
+    const depsSection = findTomlSection(stripped, 'dependencies');
+    const daemonDepMatch = depsSection
+      ? /^\s*mm3a-daemon\s*=\s*(.+)$/m.exec(depsSection.text)
+      : null;
+    if (daemonDepMatch && !/\bdefault-features\s*=\s*false\b/.test(daemonDepMatch[1])) {
+      const line = depsSection.startLine + lineNumberAt(depsSection.text, daemonDepMatch.index) - 1;
       record({
         ruleId: 'cargo-feature-isolation',
         file: relFile,
         line,
         snippet: lineSnippet(lines, line),
         reason:
-          '桌面端 `src-tauri/Cargo.toml` 启用了 `rustls-tls`，易引入双 TLS 密码库（ring + aws-lc-rs）并增大体积',
-        fixHint: '移除 `rustls-tls` 特性，统一复用工作区既定 TLS 栈配置。',
+          '`src-tauri` 依赖 `mm3a-daemon` 时未设置 `default-features = false`，会传递拉入 `bin`/`clap`',
+        fixHint:
+          '改为 `mm3a-daemon = { workspace = true, default-features = false, features = [...] }`。',
         suppressions: new Map(),
       });
     }
@@ -795,6 +858,7 @@ export function auditCargoFeatureIsolation({ absRoot, record }) {
     const raw = readFileSync(daemonCargoPath, 'utf8');
     const lines = raw.split('\n');
     const stripped = stripTomlComments(raw);
+    auditBannedDualTls({ stripped, relFile, lines, record });
 
     const defaultFeatures = parseTomlDefaultFeatures(stripped);
     if (defaultFeatures?.items.some((item) => item === 'clap' || item === 'dep:clap')) {
@@ -806,6 +870,21 @@ export function auditCargoFeatureIsolation({ absRoot, record }) {
         reason:
           '`mm3a-daemon` 的 `[features].default` 直接包含了 `clap`，会导致作为库依赖时泄漏 CLI 参数解析器',
         fixHint: '将 `clap` 保持在 `bin = ["dep:clap"]` 特性门控下，不要直接写入 `default`。',
+        suppressions: new Map(),
+      });
+    }
+    if (
+      defaultFeatures?.transitiveItems.some(
+        (item) => item === 'mock' || item.endsWith('/mock') || /\bschemars\b/.test(item),
+      )
+    ) {
+      record({
+        ruleId: 'cargo-feature-isolation',
+        file: relFile,
+        line: defaultFeatures.line,
+        snippet: lineSnippet(lines, defaultFeatures.line),
+        reason: '`mm3a-daemon` 的 `[features].default` 传递包含了 `mock` 或 `schemars`',
+        fixHint: '将 `mock` / `schemars` 从默认特性链移除，仅保留显式特性门控。',
         suppressions: new Map(),
       });
     }
@@ -852,16 +931,41 @@ export function auditCargoFeatureIsolation({ absRoot, record }) {
     const raw = readFileSync(cargoPath, 'utf8');
     const lines = raw.split('\n');
     const stripped = stripTomlComments(raw);
+    auditBannedDualTls({ stripped, relFile, lines, record });
+
     const defaultFeatures = parseTomlDefaultFeatures(stripped);
-    if (defaultFeatures?.items.some((item) => /\bschemars\b/.test(item))) {
+    const transitive = defaultFeatures?.transitiveItems ?? [];
+    if (transitive.some((item) => /\bschemars\b/.test(item))) {
       record({
         ruleId: 'cargo-feature-isolation',
         file: relFile,
         line: defaultFeatures.line,
         snippet: lineSnippet(lines, defaultFeatures.line),
-        reason: `核心库 \`${crateName}\` 的 \`[features].default\` 泄漏了 \`schemars\``,
+        reason: `核心库 \`${crateName}\` 的 \`[features].default\` 传递泄漏了 \`schemars\``,
         fixHint:
-          '将 `schemars` 从 `default` 移除，仅保留独立的 `schemars = ["dep:schemars", ...]` 特性。',
+          '将 `schemars` 从 `default` 特性链移除，仅保留独立的 `schemars = ["dep:schemars", ...]` 特性。',
+        suppressions: new Map(),
+      });
+    }
+    if (transitive.some((item) => item === 'mock' || item.endsWith('/mock'))) {
+      record({
+        ruleId: 'cargo-feature-isolation',
+        file: relFile,
+        line: defaultFeatures.line,
+        snippet: lineSnippet(lines, defaultFeatures.line),
+        reason: `核心库 \`${crateName}\` 的 \`[features].default\` 传递泄漏了 \`mock\``,
+        fixHint: '将 `mock` 从 `default` 特性链移除，仅在测试或显式 `mock` 特性下启用。',
+        suppressions: new Map(),
+      });
+    }
+    if (transitive.some((item) => item === 'clap' || item === 'dep:clap')) {
+      record({
+        ruleId: 'cargo-feature-isolation',
+        file: relFile,
+        line: defaultFeatures.line,
+        snippet: lineSnippet(lines, defaultFeatures.line),
+        reason: `核心库 \`${crateName}\` 的 \`[features].default\` 传递泄漏了 \`clap\``,
+        fixHint: '核心库禁止在默认特性链中包含 `clap`。',
         suppressions: new Map(),
       });
     }

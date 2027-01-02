@@ -27,6 +27,7 @@ concurrency:
 jobs:
   prepare:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     outputs:
       tag: ${{ steps.meta.outputs.tag }}
       version: ${{ steps.meta.outputs.version }}
@@ -39,7 +40,7 @@ jobs:
           fetch-depth: 0
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v6
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
 
       - name: Setup Node.js
         uses: actions/setup-node@v7
@@ -135,12 +136,15 @@ jobs:
   build-macos:
     needs: prepare
     runs-on: macos-latest
+    timeout-minutes: 60
+    outputs:
+      notarized: ${{ steps.apple-sign.outputs.notarized }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v6
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
 
       - name: Setup Node.js
         uses: actions/setup-node@v7
@@ -149,12 +153,12 @@ jobs:
           cache: pnpm
 
       - name: Setup Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           targets: aarch64-apple-darwin
 
       - name: Cache Rust build artifacts
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: macos-release-aarch64
 
@@ -162,6 +166,7 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Setup Apple signing keychain and notarization credentials
+        id: apple-sign
         env:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
@@ -180,6 +185,7 @@ jobs:
             echo "APPLE_CERTIFICATE not configured; macOS DMG and CLI will use ad-hoc signing."
             echo "MM3A_MACOS_CERT_IMPORTED=false" >> "${GITHUB_ENV}"
             echo "MM3A_MACOS_NOTARY_MODE=none" >> "${GITHUB_ENV}"
+            echo "notarized=false" >> "${GITHUB_OUTPUT}"
             exit 0
           fi
 
@@ -214,20 +220,21 @@ jobs:
               echo "APPLE_API_KEY_PATH=${API_KEY_PATH}"
               echo "MM3A_MACOS_NOTARY_MODE=api-key"
             } >> "${GITHUB_ENV}"
+            echo "notarized=true" >> "${GITHUB_OUTPUT}"
             echo "Configured macOS notarization via App Store Connect API Key."
           elif [ -n "${APPLE_ID}" ] && [ -n "${APPLE_PASSWORD}" ] && [ -n "${APPLE_TEAM_ID}" ]; then
             echo "MM3A_MACOS_NOTARY_MODE=apple-id" >> "${GITHUB_ENV}"
+            echo "notarized=true" >> "${GITHUB_OUTPUT}"
             echo "Configured macOS notarization via Apple ID app-specific password."
           else
             echo "MM3A_MACOS_NOTARY_MODE=none" >> "${GITHUB_ENV}"
+            echo "notarized=false" >> "${GITHUB_OUTPUT}"
             echo "Signing certificate imported without notarization credentials; notarization will be skipped."
           fi
 
       - name: Build macOS Apple Silicon DMG
         env:
           TAG: ${{ needs.prepare.outputs.tag }}
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
@@ -324,6 +331,7 @@ jobs:
             for bin_name in mm3a-cli mm3a-daemon; do
               bin_path="target/aarch64-apple-darwin/release/${bin_name}"
               codesign --force --options runtime --timestamp \
+                --keychain "${MM3A_MACOS_KEYCHAIN_PATH}" \
                 --sign "${APPLE_SIGNING_IDENTITY}" \
                 "${bin_path}"
               codesign --verify --strict --verbose=2 "${bin_path}"
@@ -358,6 +366,7 @@ jobs:
   build-windows:
     needs: prepare
     runs-on: windows-latest
+    timeout-minutes: 60
     steps:
       - name: Disable git core.autocrlf on Windows
         shell: bash
@@ -367,7 +376,7 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v6
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
 
       - name: Setup Node.js
         uses: actions/setup-node@v7
@@ -376,12 +385,12 @@ jobs:
           cache: pnpm
 
       - name: Setup Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           targets: x86_64-pc-windows-msvc
 
       - name: Cache Rust build artifacts
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: windows-release-x64
 
@@ -495,6 +504,7 @@ jobs:
   build-linux:
     needs: prepare
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -520,7 +530,7 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v6
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
 
       - name: Setup Node.js
         uses: actions/setup-node@v7
@@ -529,12 +539,12 @@ jobs:
           cache: pnpm
 
       - name: Setup Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           targets: ${{ matrix.rust_target }}
 
       - name: Cache Rust build artifacts
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: linux-release-${{ matrix.arch }}
 
@@ -663,12 +673,13 @@ jobs:
   build-android:
     needs: prepare
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v6
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
 
       - name: Setup Node.js
         uses: actions/setup-node@v7
@@ -683,12 +694,12 @@ jobs:
           java-version: "21"
 
       - name: Setup Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           targets: aarch64-linux-android
 
       - name: Cache Rust build artifacts
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: android-release-aarch64
 
@@ -835,12 +846,13 @@ jobs:
   build-ios:
     needs: prepare
     runs-on: macos-latest
+    timeout-minutes: 60
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v6
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
 
       - name: Setup Node.js
         uses: actions/setup-node@v7
@@ -849,12 +861,12 @@ jobs:
           cache: pnpm
 
       - name: Setup Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           targets: aarch64-apple-ios
 
       - name: Cache Rust build artifacts
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: ios-release-aarch64
 
@@ -1114,6 +1126,7 @@ jobs:
       - build-android
       - build-ios
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
       contents: write
       id-token: write
@@ -1169,11 +1182,15 @@ jobs:
       - name: Generate SHA256SUMS.txt
         run: |
           set -euo pipefail
+          rm -f release-assets/SHA256SUMS.txt release-assets/SHA256SUMS.txt.asc
           ls -lh release-assets
+          TMP_SUMS="$(mktemp)"
+          trap 'rm -f "${TMP_SUMS}"' EXIT
           (
             cd release-assets
-            LC_ALL=C sha256sum -- * | sort -k2 > SHA256SUMS.txt
+            LC_ALL=C sha256sum -- * | sort -k2 > "${TMP_SUMS}"
           )
+          mv "${TMP_SUMS}" release-assets/SHA256SUMS.txt
           cat release-assets/SHA256SUMS.txt
 
       - name: Sign SHA256SUMS.txt with GPG (optional)
@@ -1230,7 +1247,7 @@ jobs:
           cat release-notes.md
 
       - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v3
+        uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3
         with:
           tag_name: ${{ needs.prepare.outputs.tag }}
           name: MM3A Studio ${{ needs.prepare.outputs.tag }}
@@ -1249,9 +1266,11 @@ jobs:
   update-homebrew-tap:
     needs:
       - prepare
+      - build-macos
       - publish
     if: needs.prepare.outputs.channel == 'stable' && needs.prepare.outputs.prerelease != 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
     steps:
@@ -1273,18 +1292,25 @@ jobs:
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
           SOURCE_REPO: ${{ github.repository }}
+          MACOS_NOTARIZED: ${{ needs.build-macos.outputs.notarized }}
         run: |
           set -euo pipefail
-          node scripts/render_homebrew_tap.mjs \
-            --version "${VERSION}" \
-            --checksums release-checksums/SHA256SUMS.txt \
-            --out-dir homebrew-tap-rendered \
-            --repo "${SOURCE_REPO}"
+          NOTARIZED_ARGS=()
+          if [ "${MACOS_NOTARIZED:-false}" = "true" ]; then
+            NOTARIZED_ARGS=(--notarized)
+          fi
           node scripts/render_homebrew_tap.mjs \
             --version "${VERSION}" \
             --checksums release-checksums/SHA256SUMS.txt \
             --out-dir homebrew-tap-rendered \
             --repo "${SOURCE_REPO}" \
+            ${NOTARIZED_ARGS[@]+"${NOTARIZED_ARGS[@]}"}
+          node scripts/render_homebrew_tap.mjs \
+            --version "${VERSION}" \
+            --checksums release-checksums/SHA256SUMS.txt \
+            --out-dir homebrew-tap-rendered \
+            --repo "${SOURCE_REPO}" \
+            ${NOTARIZED_ARGS[@]+"${NOTARIZED_ARGS[@]}"} \
             --check
 
       - name: Upload rendered Homebrew tap artifact

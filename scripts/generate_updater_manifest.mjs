@@ -71,9 +71,20 @@ function normalizeSignature(raw, sigPath) {
   if (!trimmed) {
     throw new Error(`Signature file is empty: ${sigPath}`);
   }
-  // Tauri updater 接受 Minisign Base64 字符串（单行或多行），剔除首尾空白但保持内部完整
   if (/[\0]/.test(trimmed)) {
     throw new Error(`Signature file contains invalid NUL bytes: ${sigPath}`);
+  }
+  // Tauri 2 updater 要求标准 Base64 编码的 2 行 Minisign 信封（首行以 `untrusted comment:` 开头）
+  const compact = trimmed.replace(/\s+/g, '');
+  if (compact.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(compact)) {
+    throw new Error(`Signature file is not valid Base64: ${sigPath}`);
+  }
+  const decoded = Buffer.from(compact, 'base64').toString('utf8');
+  const lines = decoded.split(/\r?\n/).filter((line) => line.trim().length > 0);
+  if (lines.length < 2 || !lines[0].startsWith('untrusted comment:')) {
+    throw new Error(
+      `Signature file does not decode to a valid Tauri Minisign envelope ("untrusted comment:" + signature line): ${sigPath}`,
+    );
   }
   return trimmed;
 }

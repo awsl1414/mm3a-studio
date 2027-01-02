@@ -125,7 +125,7 @@ function checkSnapshotSwallowedDaemonError(rootDir) {
   if (!existsSync(fullPath)) return { scanned: 0, violations: [] };
 
   const raw = readFileSync(fullPath, 'utf8');
-  const cleaned = stripRustCommentsAndLiterals(stripRustTestItems(raw));
+  const cleaned = stripRustTestItems(stripRustCommentsAndLiterals(raw, { stripLiterals: true }));
   const rawLines = raw.split(/\r?\n/);
   const violations = [];
 
@@ -161,7 +161,7 @@ function checkSilentAlwaysOnTop(rootDir) {
     if (!existsSync(fullPath)) continue;
     scanned += 1;
     const raw = readFileSync(fullPath, 'utf8');
-    const cleaned = stripRustCommentsAndLiterals(stripRustTestItems(raw));
+    const cleaned = stripRustTestItems(stripRustCommentsAndLiterals(raw, { stripLiterals: true }));
     const rawLines = raw.split(/\r?\n/);
 
     for (const match of cleaned.matchAll(pattern)) {

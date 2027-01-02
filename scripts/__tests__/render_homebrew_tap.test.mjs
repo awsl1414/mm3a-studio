@@ -6,7 +6,12 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { parseChecksums, renderTapFiles, validateVersion } from '../render_homebrew_tap.mjs';
+import {
+  parseChecksums,
+  parseCliArgs,
+  renderTapFiles,
+  validateVersion,
+} from '../render_homebrew_tap.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SCRIPT_PATH = path.resolve(__dirname, '..', 'render_homebrew_tap.mjs');
@@ -15,10 +20,13 @@ const SAMPLE_VERSION = '0.1.0';
 const SAMPLE_MACOS_DMG_SHA = '5d2534df7e32a32bc5b7febfa2f5b4b3bd5dd511ca1e68195086dfa187a89271';
 const SAMPLE_CLI_MACOS_SHA = '9586c9e28a6334634ce2a4d9dda838a8ef8c4fd1486ba9c00508595c89b1af41';
 const SAMPLE_CLI_LINUX_SHA = 'b34a23029d155cdc3db54c98d2a00d6642a4c4ecb3d2e93778890b95b0661ee7';
+const SAMPLE_CLI_LINUX_ARM64_SHA =
+  '7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b';
 
 const SAMPLE_CHECKSUMS = `${SAMPLE_MACOS_DMG_SHA}  MM3A-Studio-v0.1.0-aarch64.dmg
 ${SAMPLE_CLI_MACOS_SHA}  mm3a-cli-v0.1.0-macos-aarch64.tar.gz
 ${SAMPLE_CLI_LINUX_SHA}  mm3a-cli-v0.1.0-linux-x86_64.tar.gz
+${SAMPLE_CLI_LINUX_ARM64_SHA}  mm3a-cli-v0.1.0-linux-aarch64.tar.gz
 059612fae42c4db700d78424ea9a826525c1a0a0988db37f431ab04ae625633a  mm3a-cli-v0.1.0-windows-x64.zip
 `;
 
@@ -63,12 +71,14 @@ test('renderTapFiles: 正常渲染 Cask、Formula 与 README 内容完整且符�
   assert.doesNotMatch(formula, /^\s*version "/m);
   assert.match(formula, /releases\/download\/v0\.1\.0\/mm3a-cli-v0\.1\.0-macos-aarch64\.tar\.gz/);
   assert.match(formula, /releases\/download\/v0\.1\.0\/mm3a-cli-v0\.1\.0-linux-x86_64\.tar\.gz/);
+  assert.match(formula, /releases\/download\/v0\.1\.0\/mm3a-cli-v0\.1\.0-linux-aarch64\.tar\.gz/);
   assert.match(formula, /on_macos do/);
   assert.match(formula, /on_arm do/);
   assert.match(formula, new RegExp(`sha256 "${SAMPLE_CLI_MACOS_SHA}"`));
   assert.match(formula, /on_linux do/);
   assert.match(formula, /on_intel do/);
   assert.match(formula, new RegExp(`sha256 "${SAMPLE_CLI_LINUX_SHA}"`));
+  assert.match(formula, new RegExp(`sha256 "${SAMPLE_CLI_LINUX_ARM64_SHA}"`));
   assert.match(formula, /bin\.install "mm3a-cli"/);
   assert.match(formula, /#\{bin\}\/mm3a-cli --version/);
 
@@ -204,5 +214,11 @@ test('CLI 模式: 缺失资产或非法参数时非零退出', () => {
     ]);
     assert.notEqual(badVersionRes.status, 0);
     assert.match(badVersionRes.stderr, /Invalid version/);
+
+    assert.throws(() => parseCliArgs(['--version']), /Missing value for option --version/);
+    assert.throws(
+      () => parseCliArgs(['--version', '--check']),
+      /Missing value for option --version/,
+    );
   });
 });

@@ -179,6 +179,7 @@ export function runArchitectureAudit({ rootDir = DEFAULT_ROOT_DIR, ruleFilter = 
       directTauriApi: scannedDirectTauriApi,
       glSyncStalls: scannedGlSyncStalls,
       frontendFiles: scannedFrontendFiles,
+      // 各审计通道扫描总数（含前端文件行数通道）
       total:
         cssFiles.length +
         svelteFiles.length +
@@ -186,7 +187,8 @@ export function runArchitectureAudit({ rootDir = DEFAULT_ROOT_DIR, ruleFilter = 
         scannedWebNodeApi +
         scannedBusinessWebStorage +
         scannedDirectTauriApi +
-        scannedGlSyncStalls,
+        scannedGlSyncStalls +
+        scannedFrontendFiles,
     },
     durationMs,
     rules: RULE_DEFINITIONS,

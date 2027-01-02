@@ -9,7 +9,8 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 ENTITLEMENTS_PLIST="${REPO_ROOT}/packaging/macos/Entitlements.plist"
-APP_BUNDLE_DEFAULT="${REPO_ROOT}/apps/studio/src-tauri/target/release/bundle/macos/MM3A Studio.app"
+CARGO_TARGET_DIR_EFFECTIVE="${CARGO_TARGET_DIR:-${REPO_ROOT}/target}"
+APP_BUNDLE_DEFAULT="${CARGO_TARGET_DIR_EFFECTIVE}/release/bundle/macos/MM3A Studio.app"
 
 CHECK_ONLY=0
 SKIP_BUILD=0
@@ -51,15 +52,27 @@ while [[ $# -gt 0 ]]; do
     --adhoc) ALLOW_ADHOC=1; shift ;;
     --hardened-runtime) HARDENED_RUNTIME=1; shift ;;
     --identity)
-      SIGNING_IDENTITY="${2:-}"
+      if [[ $# -lt 2 || -z "${2:-}" ]]; then
+        log_err "--identity 缺少参数值"
+        exit 2
+      fi
+      SIGNING_IDENTITY="$2"
       shift 2
       ;;
     --target)
-      TARGET_TRIPLE="${2:-}"
+      if [[ $# -lt 2 || -z "${2:-}" ]]; then
+        log_err "--target 缺少参数值"
+        exit 2
+      fi
+      TARGET_TRIPLE="$2"
       shift 2
       ;;
     --app)
-      APP_PATH="${2:-}"
+      if [[ $# -lt 2 || -z "${2:-}" ]]; then
+        log_err "--app 缺少参数值"
+        exit 2
+      fi
+      APP_PATH="$2"
       shift 2
       ;;
     -h|--help)
@@ -153,7 +166,7 @@ fi
 
 if [[ -z "${APP_PATH}" ]]; then
   if [[ -n "${TARGET_TRIPLE}" ]]; then
-    APP_PATH="${REPO_ROOT}/apps/studio/src-tauri/target/${TARGET_TRIPLE}/release/bundle/macos/MM3A Studio.app"
+    APP_PATH="${CARGO_TARGET_DIR_EFFECTIVE}/${TARGET_TRIPLE}/release/bundle/macos/MM3A Studio.app"
   else
     APP_PATH="${APP_BUNDLE_DEFAULT}"
   fi

@@ -138,7 +138,7 @@ function buildDefNameMap(exportsMap) {
  * @param {{ defs: Record<string, unknown>; defToTsName: Map<string, string>; indent: number }} ctx
  * @returns {string}
  */
-function renderType(schema, ctx) {
+export function renderType(schema, ctx) {
   if (schema === true) return 'unknown';
   if (schema === false) return 'never';
   if (!schema || typeof schema !== 'object') return 'unknown';
@@ -149,9 +149,15 @@ function renderType(schema, ctx) {
     const defName = node.$ref.slice('#/$defs/'.length);
     const mapped = ctx.defToTsName.get(defName);
     if (mapped) return mapped;
+    const visiting = ctx.visiting ?? new Set();
+    if (visiting.has(defName)) {
+      return 'unknown';
+    }
     const targetDef = ctx.defs[defName];
     if (targetDef !== undefined) {
-      return renderType(targetDef, ctx);
+      const nextVisiting = new Set(visiting);
+      nextVisiting.add(defName);
+      return renderType(targetDef, { ...ctx, visiting: nextVisiting });
     }
     throw new Error(`未找到 $ref 目标定义: ${node.$ref}`);
   }
@@ -164,16 +170,27 @@ function renderType(schema, ctx) {
     return node.enum.map(formatLiteral).join(' | ');
   }
 
+  const hasSiblingProps =
+    node.properties &&
+    typeof node.properties === 'object' &&
+    Object.keys(/** @type {Record<string, unknown>} */ (node.properties)).length > 0;
+  const wrapIntersect = (baseExpr) => {
+    if (!hasSiblingProps) return baseExpr;
+    const objExpr = renderInlineObject(node, ctx);
+    const rhs = baseExpr.includes(' | ') ? `(${baseExpr})` : baseExpr;
+    return `${objExpr} & ${rhs}`;
+  };
+
   if (Array.isArray(node.oneOf)) {
-    return renderUnion(node.oneOf, ctx);
+    return wrapIntersect(renderUnion(node.oneOf, ctx));
   }
 
   if (Array.isArray(node.anyOf)) {
-    return renderUnion(node.anyOf, ctx);
+    return wrapIntersect(renderUnion(node.anyOf, ctx));
   }
 
   if (Array.isArray(node.allOf)) {
-    return node.allOf.map((item) => renderType(item, ctx)).join(' & ');
+    return wrapIntersect(node.allOf.map((item) => renderType(item, ctx)).join(' & '));
   }
 
   if (Array.isArray(node.type)) {
@@ -223,12 +240,29 @@ function renderTypedNode(node, ctx) {
     case 'null':
       return 'null';
     case 'array': {
+      if (Array.isArray(node.prefixItems)) {
+        const tupleParts = node.prefixItems.map((item) => renderType(item, ctx));
+        if (node.items !== undefined && node.items !== false) {
+          const restType = renderType(node.items, ctx);
+          const restArray = needsParensForArray(restType) ? `(${restType})[]` : `${restType}[]`;
+          tupleParts.push(`...${restArray}`);
+        }
+        return `[${tupleParts.join(', ')}]`;
+      }
       const itemType = node.items !== undefined ? renderType(node.items, ctx) : 'unknown';
       return needsParensForArray(itemType) ? `(${itemType})[]` : `${itemType}[]`;
     }
     case 'object': {
       if (node.properties && typeof node.properties === 'object') {
-        return renderInlineObject(node, ctx);
+        const objType = renderInlineObject(node, ctx);
+        if (node.additionalProperties !== undefined && node.additionalProperties !== false) {
+          const valType =
+            node.additionalProperties === true
+              ? 'unknown'
+              : renderType(node.additionalProperties, ctx);
+          return `${objType} & Record<string, ${valType}>`;
+        }
+        return objType;
       }
       if (node.additionalProperties !== undefined && node.additionalProperties !== false) {
         const valType =
@@ -457,7 +491,7 @@ function renderDiscriminatedBranch(branch, ctx) {
  * 将整个 JSON Schema 包生成最终 TypeScript 源文本。
  * @param {{ schemaVersion: number; exports: Record<string, unknown>; $defs: Record<string, unknown> }} bundle
  */
-function generateTypeScript(bundle) {
+export function generateTypeScript(bundle) {
   const defs = /** @type {Record<string, unknown>} */ (bundle.$defs || {});
   const exportsMap = /** @type {Record<string, unknown>} */ (bundle.exports || {});
   const defToTsName = buildDefNameMap(exportsMap);
@@ -486,12 +520,16 @@ function generateTypeScript(bundle) {
         throw new Error(`导出项 ${tsName} 引用的定义 ${defName} 不存在`);
       }
       const defNode = /** @type {Record<string, unknown>} */ (def);
+      const hasOpenAdditionalProps =
+        defNode.additionalProperties !== undefined && defNode.additionalProperties !== false;
       if (
         defNode.type === 'object' &&
         defNode.properties &&
         typeof defNode.properties === 'object' &&
         !Array.isArray(defNode.oneOf) &&
-        !Array.isArray(defNode.anyOf)
+        !Array.isArray(defNode.anyOf) &&
+        !Array.isArray(defNode.allOf) &&
+        !hasOpenAdditionalProps
       ) {
         blocks.push(renderTopLevelInterface(tsName, defNode, baseCtx));
       } else {
@@ -517,7 +555,7 @@ function generateTypeScript(bundle) {
  * @param {string} expected
  * @param {string} actual
  */
-function formatFirstDiff(expected, actual) {
+export function formatFirstDiff(expected, actual) {
   const expLines = expected.split('\n');
   const actLines = actual.split('\n');
   const maxLen = Math.max(expLines.length, actLines.length);
@@ -579,4 +617,8 @@ function main() {
   );
 }
 
-main();
+const isEntrypoint =
+  process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url));
+if (isEntrypoint) {
+  main();
+}

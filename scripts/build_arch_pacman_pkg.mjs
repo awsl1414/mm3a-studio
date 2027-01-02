@@ -113,7 +113,15 @@ function parseScalar(content, key) {
   if (!match) {
     return null;
   }
-  return stripQuotes(match[1]);
+  const raw = match[1].trim();
+  if (raw.startsWith("'") || raw.startsWith('"')) {
+    const quote = raw[0];
+    const endQuote = raw.indexOf(quote, 1);
+    if (endQuote !== -1) {
+      return raw.slice(1, endQuote);
+    }
+  }
+  return stripQuotes(raw.replace(/\s+#.*$/, ''));
 }
 
 /**
@@ -274,7 +282,7 @@ function ensureSafeArchiveEntry(entry) {
   return normalized.replace(/\/+$/, '');
 }
 
-function pipeDecompressZstdToBsdtar(pkgPath, bsdtarArgs) {
+function decompressZstdPackage(pkgPath) {
   const decompressed = spawnSync('zstd', ['-dc', '--', pkgPath], {
     maxBuffer: 256 * 1024 * 1024,
   });
@@ -286,9 +294,13 @@ function pipeDecompressZstdToBsdtar(pkgPath, bsdtarArgs) {
       `zstd failed to decompress ${pkgPath}: ${decompressed.stderr.toString('utf8').trim()}`,
     );
   }
+  return decompressed.stdout;
+}
+
+function runBsdtarOnBuffer(tarBuffer, pkgPath, bsdtarArgs, { binary = false } = {}) {
   const tarRes = spawnSync('bsdtar', bsdtarArgs, {
-    input: decompressed.stdout,
-    encoding: 'utf8',
+    input: tarBuffer,
+    ...(binary ? {} : { encoding: 'utf8' }),
     maxBuffer: 64 * 1024 * 1024,
     env: { ...process.env, LC_ALL: 'C', COPYFILE_DISABLE: '1' },
   });
@@ -296,7 +308,8 @@ function pipeDecompressZstdToBsdtar(pkgPath, bsdtarArgs) {
     throw new Error(`Failed to execute bsdtar: ${tarRes.error.message}`);
   }
   if (tarRes.status !== 0) {
-    throw new Error(`bsdtar failed on ${pkgPath}: ${tarRes.stderr.trim()}`);
+    const errMsg = binary ? tarRes.stderr.toString('utf8').trim() : tarRes.stderr.trim();
+    throw new Error(`bsdtar failed on ${pkgPath}: ${errMsg}`);
   }
   return tarRes.stdout;
 }
@@ -308,7 +321,9 @@ export function verifyPacmanPackage(pkgPath) {
   if (!existsSync(pkgPath) || !statSync(pkgPath).isFile()) {
     throw new Error(`Pacman package not found: ${pkgPath}`);
   }
-  const rawList = pipeDecompressZstdToBsdtar(pkgPath, ['-tf', '-']);
+  // 单次解压后复用内存 tar 缓冲区，避免 5 次重复启动 zstd 解压整个包
+  const tarBuffer = decompressZstdPackage(pkgPath);
+  const rawList = runBsdtarOnBuffer(tarBuffer, pkgPath, ['-tf', '-']);
   const entries = rawList
     .split(/\r?\n/)
     .map((line) => line.trim())
@@ -334,7 +349,11 @@ export function verifyPacmanPackage(pkgPath) {
       throw new Error(`Missing required payload file "${rel}" in ${pkgPath}`);
     }
   }
-  const installSourceText = pipeDecompressZstdToBsdtar(pkgPath, ['-xOf', '-', INSTALL_SOURCE_REL]);
+  const installSourceText = runBsdtarOnBuffer(tarBuffer, pkgPath, [
+    '-xOf',
+    '-',
+    INSTALL_SOURCE_REL,
+  ]);
   if (installSourceText !== 'pacman\n') {
     throw new Error(
       `Invalid ${INSTALL_SOURCE_REL} content in ${pkgPath}: expected "pacman\\n", got ${JSON.stringify(installSourceText)}`,
@@ -357,7 +376,7 @@ export function verifyPacmanPackage(pkgPath) {
     throw new Error(`Missing hicolor PNG icon under usr/share/icons/hicolor/ in ${pkgPath}`);
   }
 
-  const pkgInfoText = pipeDecompressZstdToBsdtar(pkgPath, ['-xOf', '-', '.PKGINFO']);
+  const pkgInfoText = runBsdtarOnBuffer(tarBuffer, pkgPath, ['-xOf', '-', '.PKGINFO']);
   const foundKeys = new Set();
   for (const line of pkgInfoText.split(/\r?\n/)) {
     const match = line.match(/^([a-z0-9_]+)\s*=\s*(.+)$/);
@@ -371,26 +390,25 @@ export function verifyPacmanPackage(pkgPath) {
     }
   }
 
-  const installText = pipeDecompressZstdToBsdtar(pkgPath, ['-xOf', '-', '.INSTALL']);
+  const installText = runBsdtarOnBuffer(tarBuffer, pkgPath, ['-xOf', '-', '.INSTALL']);
   if (!installText.includes('post_install')) {
     throw new Error(`.INSTALL missing post_install() hook in ${pkgPath}`);
   }
 
-  const mtreeStream = spawnSync('zstd', ['-dc', '--', pkgPath], {
-    maxBuffer: 256 * 1024 * 1024,
+  const mtreeBytes = runBsdtarOnBuffer(tarBuffer, pkgPath, ['-xOf', '-', '.MTREE'], {
+    binary: true,
   });
-  const mtreeExtract = spawnSync('bsdtar', ['-xOf', '-', '.MTREE'], {
-    input: mtreeStream.stdout,
-    maxBuffer: 16 * 1024 * 1024,
-  });
-  if (mtreeExtract.status !== 0 || mtreeExtract.stdout.length === 0) {
+  if (mtreeBytes.length === 0) {
     throw new Error(`Failed to extract .MTREE from ${pkgPath}`);
   }
   const mtreeGunzip = spawnSync('gzip', ['-dc'], {
-    input: mtreeExtract.stdout,
+    input: mtreeBytes,
     encoding: 'utf8',
     maxBuffer: 16 * 1024 * 1024,
   });
+  if (mtreeGunzip.error) {
+    throw new Error(`Failed to execute gzip while verifying .MTREE: ${mtreeGunzip.error.message}`);
+  }
   if (mtreeGunzip.status !== 0 || !mtreeGunzip.stdout.startsWith('#mtree')) {
     throw new Error(`.MTREE in ${pkgPath} is not a valid gzip-compressed mtree manifest`);
   }
@@ -446,12 +464,14 @@ export function buildArchPacmanPackage({
   const pkgbuildContent = readFileSync(pkgbuildPath, 'utf8');
   const meta = parsePkgbuild(pkgbuildContent);
   const pkgver = toPacmanPkgver(version, meta.pkgrel);
-  const resolvedBuildDate =
-    builddate !== undefined && builddate !== ''
-      ? Number.parseInt(String(builddate), 10)
-      : process.env.SOURCE_DATE_EPOCH
-        ? Number.parseInt(process.env.SOURCE_DATE_EPOCH, 10)
-        : Math.floor(Date.now() / 1000);
+  let resolvedBuildDate;
+  if (builddate !== undefined && builddate !== '') {
+    resolvedBuildDate = Number.parseInt(String(builddate), 10);
+  } else if (process.env.SOURCE_DATE_EPOCH) {
+    resolvedBuildDate = Number.parseInt(process.env.SOURCE_DATE_EPOCH, 10);
+  } else {
+    resolvedBuildDate = Math.floor(Date.now() / 1000);
+  }
 
   if (!Number.isFinite(resolvedBuildDate) || resolvedBuildDate <= 0) {
     throw new Error(`Invalid builddate: ${builddate}`);

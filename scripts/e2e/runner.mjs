@@ -89,14 +89,18 @@ export function parseArgs(argv) {
 
 function runPreflightBuild() {
   console.log('[UI-E2E] 预检：构建 @mm3a/studio 生产包并验证产物纯净度...');
-  const buildRes = spawnSync('pnpm', ['--filter', '@mm3a/studio', 'build'], {
-    cwd: REPO_ROOT,
+  const viteJs = path.join(STUDIO_DIR, 'node_modules', 'vite', 'bin', 'vite.js');
+  if (!fs.existsSync(viteJs)) {
+    throw new Error(`未找到 Vite 入口脚本：${viteJs}，请先执行 pnpm install`);
+  }
+  const buildRes = spawnSync(process.execPath, [viteJs, 'build'], {
+    cwd: STUDIO_DIR,
     stdio: 'inherit',
   });
   if (buildRes.status !== 0) {
     throw new Error(`前端生产构建失败（exit=${buildRes.status}）`);
   }
-  const purityRes = spawnSync('node', ['scripts/verify_dist_purity.mjs'], {
+  const purityRes = spawnSync(process.execPath, ['scripts/verify_dist_purity.mjs'], {
     cwd: REPO_ROOT,
     stdio: 'inherit',
   });
@@ -178,14 +182,17 @@ export async function runE2eUxSuite(argv = process.argv.slice(2)) {
   };
 
   try {
-    const viteBin = path.join(STUDIO_DIR, 'node_modules', '.bin', 'vite');
+    const viteJs = path.join(STUDIO_DIR, 'node_modules', 'vite', 'bin', 'vite.js');
+    if (!fs.existsSync(viteJs)) {
+      throw new Error(`未找到 Vite 入口脚本：${viteJs}，请先执行 pnpm install`);
+    }
     viteProc = spawn(
-      viteBin,
-      ['--host', '127.0.0.1', '--port', String(vitePort), '--strictPort', '--bypass-lock'],
+      process.execPath,
+      [viteJs, '--host', '127.0.0.1', '--port', String(vitePort), '--strictPort', '--bypass-lock'],
       {
         cwd: STUDIO_DIR,
         detached: process.platform !== 'win32',
-        stdio: ['ignore', 'pipe', 'pipe'],
+        stdio: 'ignore',
         env: { ...process.env, FORCE_COLOR: '0' },
       },
     );
@@ -213,7 +220,7 @@ export async function runE2eUxSuite(argv = process.argv.slice(2)) {
         `--window-size=${DESKTOP_VIEWPORT.width},${DESKTOP_VIEWPORT.height}`,
         'about:blank',
       ],
-      { detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'] },
+      { detached: process.platform !== 'win32', stdio: 'ignore' },
     );
 
     const pageTarget = await waitForPageTarget(cdpPort, 15_000);

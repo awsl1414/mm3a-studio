@@ -37,7 +37,7 @@ skills-install: ensure-deps ## 按 rulesync.jsonc 与 rulesync.lock 拉取在线
 
 skill-add: ensure-deps ## 添加在线 GitHub 技能（用法: make skill-add SOURCE=owner/repo SKILL=name）
 	@test -n "$(SOURCE)" && test -n "$(SKILL)" || (echo "请指定 SOURCE 和 SKILL，例如: make skill-add SOURCE=dyoshikawa/rulesync SKILL=rulesync" && exit 1)
-	pnpm exec rulesync add $(SOURCE) --skills $(SKILL)
+	pnpm exec rulesync add "$(SOURCE)" --skills "$(SKILL)"
 
 sync: ensure-deps ## 同步多 Agent 配置并刷新 OpenSpec 技能
 	pnpm run sync:agents
@@ -264,7 +264,16 @@ verify-web: ensure-deps ## 仅运行 Web 组校验（Biome + UI 架构 + scripts
 verify-firmware: ensure-deps ## 仅运行固件组校验并强制开启 Unicorn 仿真
 	MM3A_REQUIRE_UNICORN=1 node scripts/verify.mjs --only firmware
 
-pre-release-check: check check-version check-dto workflow-verify anti-false-green verify-unicorn site-verify ui-e2e-fast ios-check ## 发版前全量门禁一站式总检（11/11 + 官网 + E2E + iOS 双目标）
+pre-release-check: ## 发版前全量门禁一站式总检（11/11 + 官网 + E2E + iOS 双目标；按序执行避免 make -j 竞态）
+	$(MAKE) check
+	$(MAKE) check-version
+	$(MAKE) check-dto
+	$(MAKE) workflow-verify
+	$(MAKE) anti-false-green
+	$(MAKE) verify-unicorn
+	$(MAKE) site-verify
+	$(MAKE) ui-e2e-fast
+	$(MAKE) ios-check
 
 clean: ## 清理本地构建产物
 	rm -rf bin apps/studio/dist apps/site/dist firmware/out

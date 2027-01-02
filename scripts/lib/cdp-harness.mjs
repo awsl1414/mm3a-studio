@@ -82,6 +82,17 @@ export function detectBrowserBinary() {
     '/snap/bin/chromium',
     '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
     '/Applications/Chromium.app/Contents/MacOS/Chromium',
+    ...(process.platform === 'win32'
+      ? [
+          'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+          'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
+          'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+          'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
+          process.env.LOCALAPPDATA
+            ? `${process.env.LOCALAPPDATA}\\Google\\Chrome\\Application\\chrome.exe`
+            : '',
+        ].filter(Boolean)
+      : []),
   ];
 
   for (const absPath of absolutePaths) {
@@ -224,6 +235,7 @@ export class CdpClient {
           const entry = this.pending.get(msg.id);
           if (!entry) return;
           this.pending.delete(msg.id);
+          if (entry.timer) clearTimeout(entry.timer);
           if (msg.error) {
             entry.reject(
               this.createError('CDP_ERROR', `CDP ${entry.method}: ${msg.error.message}`),
@@ -247,6 +259,7 @@ export class CdpClient {
           finish(this.createError('CDP_CLOSED', 'CDP WebSocket closed before open'));
         }
         for (const entry of this.pending.values()) {
+          if (entry.timer) clearTimeout(entry.timer);
           entry.reject(this.createError('CDP_CLOSED', 'CDP WebSocket closed unexpectedly'));
         }
         this.pending.clear();
@@ -263,13 +276,26 @@ export class CdpClient {
     };
   }
 
-  send(method, params = {}) {
+  send(method, params = {}, { timeoutMs = 30_000 } = {}) {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
       return Promise.reject(this.createError('CDP_CLOSED', `CDP socket not open for ${method}`));
     }
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
-      this.pending.set(id, { resolve, reject, method });
+      const timer =
+        timeoutMs > 0
+          ? setTimeout(() => {
+              if (!this.pending.has(id)) return;
+              this.pending.delete(id);
+              reject(
+                this.createError(
+                  'CDP_CALL_TIMEOUT',
+                  `CDP ${method} timed out after ${timeoutMs}ms`,
+                ),
+              );
+            }, timeoutMs)
+          : null;
+      this.pending.set(id, { resolve, reject, method, timer });
       this.ws.send(JSON.stringify({ id, method, params }));
     });
   }
@@ -304,7 +330,9 @@ export function killProcessTree(proc, signal = 'SIGTERM') {
   // 不以 proc.killed 短路：Node 在首次发出 SIGTERM 后即置 killed=true，但进程组仍可能存活等待 SIGKILL。
   if (!proc || proc.exitCode !== null || proc.signalCode !== null) return;
   try {
-    if (process.platform !== 'win32' && proc.pid) {
+    if (process.platform === 'win32' && proc.pid) {
+      spawnSync('taskkill', ['/PID', String(proc.pid), '/T', '/F'], { stdio: 'ignore' });
+    } else if (process.platform !== 'win32' && proc.pid) {
       process.kill(-proc.pid, signal);
     } else {
       proc.kill(signal);

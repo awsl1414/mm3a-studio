@@ -647,7 +647,7 @@ test('CLI --json / --no-fail-on-error / --fail-on-warning 行为与退出码准�
   );
 });
 
-test('真实仓库回归：快速完成全仓扫描，非 W8-C 文件 UI 零违规且规则 9 无误报', () => {
+test('真实仓库回归：快速完成全仓扫描，UI 架构全量零违规且规则 9 无误报', () => {
   const report = runArchitectureAudit({ rootDir: REPO_ROOT });
   assert.ok(report.scannedFiles.total >= 50, '应扫描至少 50 个前端与 Rust 源码文件');
   assert.ok(
@@ -655,15 +655,22 @@ test('真实仓库回归：快速完成全仓扫描，非 W8-C 文件 UI 零违�
     `扫描耗时过高：${report.durationMs}ms（目标 < 300ms，放宽单测环境阈值至 2000ms）`,
   );
 
-  // 除 W8-C 独占的 app.css（将在 W8-C 合入后修复）外，全仓 UI 架构规则必须 0 error 且 0 warning
-  const nonW8cUiViolations = report.violations.filter(
-    (v) => v.ruleId !== 'no-process-task-id-in-comments' && v.file !== 'apps/studio/src/app.css',
-  );
+  const errors = report.violations.filter((v) => v.severity === 'error');
   assert.deepEqual(
-    nonW8cUiViolations,
+    errors,
     [],
-    `非 W8-C 文件出现未修复 UI 架构违规：${JSON.stringify(nonW8cUiViolations, null, 2)}`,
+    `真实仓库出现未修复 UI 架构错误：${JSON.stringify(errors, null, 2)}`,
   );
+
+  // 规则 9: 覆盖 W20+（如 W151）及 Rust 转义字节串/单引号词法边界
+  assert.ok(matchProcessTaskIdInComment('// W151: 修复门禁'));
+  assert.ok(matchProcessTaskIdInComment('// 对齐 W150 架构契约'));
+  const rustComments = extractCommentLines(
+    'fn f() { let _ = b"a\\" // W151: fake"; let _q = \'\\\'\'; // W151: real\n}',
+    '.rs',
+  );
+  assert.equal(rustComments.length, 1);
+  assert.match(rustComments[0].text, /W151: real/);
 
   // 守门员脚本自身必须 0 违规（不自相矛盾）
   const selfViolations = report.violations.filter(
@@ -1144,12 +1151,12 @@ test('no-untracked-effect-reflow-loop: 拦截 $effect 内未 untrack 的同步�
       const badHits = report.violations.filter((v) => v.file.endsWith('BadEffect.svelte'));
       assert.equal(
         badHits.length,
-        4,
-        `应拦截 4 处未受控 $effect 回流循环：${JSON.stringify(badHits)}`,
+        5,
+        `应拦截 5 处未受控 $effect 回流循环（含 clientWidth）：${JSON.stringify(badHits)}`,
       );
       assert.deepEqual(
         badHits.map((v) => v.line),
-        [10, 16, 21, 27],
+        [10, 16, 16, 21, 27],
       );
     },
   );

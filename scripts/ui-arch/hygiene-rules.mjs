@@ -18,14 +18,23 @@ import {
 } from './shared.mjs';
 
 const PROCESS_TASK_ID_PATTERNS = [
-  /(?!W3C\b)\bW(?:[1-9]|1[0-9])(?:[A-Za-z]|-[A-Za-z0-9]+)?\b(?=\s*[:：]|.*\b(?:P[0-2]-\d|Pass-\d|D-\d{2})|.*(?:收口|对齐|新增|修复|负向|门禁|护栏|闭环|武装|对抗|重构|批次|工位|加固))/,
-  /(?:对齐|遵循|参考|延续|含|见)\s*(?!W3C\b)W(?:[1-9]|1[0-9])(?:[A-Za-z]|-[A-Za-z0-9]+)?\b/,
+  /(?!W3C\b)\bW[1-9]\d*(?:[A-Za-z]|-[A-Za-z0-9]+)?\b(?=\s*[:：]|.*\b(?:P[0-2]-\d|Pass-\d|D-\d{2})|.*(?:收口|对齐|新增|修复|负向|门禁|护栏|闭环|武装|对抗|重构|批次|工位|加固))/,
+  /(?:对齐|遵循|参考|延续|含|见)\s*(?!W3C\b)W[1-9]\d*(?:[A-Za-z]|-[A-Za-z0-9]+)?\b/,
   /\bWave\s*[1-9]\d*\b/i,
   /\bREQ-\d+\b/,
   /整合工位/,
   /\bTask\s*W\d+(?:-[A-Za-z0-9]+)?\b/i,
   /\bBatch\s*\d+[A-Za-z]?\b/,
 ];
+
+/**
+ * 存量历史批次编号注释只减不增棘轮（待对应模块清理后移除条目，严禁新增任何批次编号注释）。
+ */
+export const LEGACY_WAVE_COMMENT_RATCHET = new Map([
+  ['crates/mm3a-transport/src/mock/gaia.rs', 1],
+  ['apps/studio/src-tauri/src/tests/device_ble.rs', 2],
+  ['firmware/tools/unicorn_verify/checks_u07_matrices.py', 1],
+]);
 
 const COMMENT_AUDIT_ROOTS = [
   ['crates'],
@@ -154,12 +163,14 @@ export function extractCommentLines(source, ext) {
     const ch = source[i];
     const next = source[i + 1];
 
+    const prevIsIdent = i > 0 && /[A-Za-z0-9_]/.test(source[i - 1]);
     if (
       isRust &&
+      !prevIsIdent &&
       (ch === 'r' || ch === 'b' || ch === 'c') &&
       (next === '"' || next === '#' || next === 'r')
     ) {
-      const rawMatch = source.slice(i).match(/^(?:b?r|c)(#*)"/);
+      const rawMatch = source.slice(i).match(/^(?:[bc]?r)(#*)"/);
       if (rawMatch) {
         const closing = `"${rawMatch[1]}`;
         i += rawMatch[0].length;
@@ -167,16 +178,31 @@ export function extractCommentLines(source, ext) {
         i = closeIdx === -1 ? n : closeIdx + closing.length;
         continue;
       }
+      if ((ch === 'b' || ch === 'c') && next === '"') {
+        i += 2;
+        while (i < n) {
+          if (source[i] === '\\' && i + 1 < n) {
+            i += 2;
+            continue;
+          }
+          if (source[i] === '"') {
+            i += 1;
+            break;
+          }
+          i += 1;
+        }
+        continue;
+      }
     }
 
     if (isRust && ch === "'") {
-      if (next === '\\') {
-        const endQuote = source.indexOf("'", i + 2);
-        if (endQuote !== -1 && endQuote - i <= 8) {
+      if (next === '\\' && i + 2 < n) {
+        const endQuote = source.indexOf("'", i + 3);
+        if (endQuote !== -1 && endQuote - i <= 12 && !source.slice(i, endQuote).includes('\n')) {
           i = endQuote + 1;
           continue;
         }
-      } else if (next && next !== '\n' && source[i + 2] === "'") {
+      } else if (next && next !== '\n' && next !== "'" && source[i + 2] === "'") {
         i += 3;
         continue;
       }
@@ -259,10 +285,18 @@ export function auditProcessTaskIdComments({ rootDir, record }) {
     const lines = source.split('\n');
     const suppressions = parseSuppressions(source);
     const commentLines = extractCommentLines(source, extname(fullPath).toLowerCase());
+    const fileHits = [];
 
     for (const entry of commentLines) {
       const hit = matchProcessTaskIdInComment(entry.text);
       if (!hit) continue;
+      fileHits.push({ entry, hit });
+    }
+
+    const legacyCap = LEGACY_WAVE_COMMENT_RATCHET.get(relFile) ?? 0;
+    if (fileHits.length <= legacyCap) continue;
+
+    for (const { entry, hit } of fileHits) {
       record({
         ruleId: 'no-process-task-id-in-comments',
         file: relFile,

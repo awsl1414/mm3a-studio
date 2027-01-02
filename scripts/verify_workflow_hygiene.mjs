@@ -91,7 +91,9 @@ export function parseWorkflowFile(content) {
     const trimmed = line.trim();
     if (trimmed.startsWith('#')) continue;
 
-    const blockMatch = line.match(/^(\s*)(-\s*)?(run|script):\s*\|[-+]?\s*(?:#.*)?$/);
+    const blockMatch = line.match(
+      /^(\s*)(-\s*)?(run|script):\s*[|>](?:[-+]?\d|\d[-+]|[-+])?\s*(?:#.*)?$/,
+    );
     if (blockMatch) {
       const baseIndent = blockMatch[1].length + (blockMatch[2] ? blockMatch[2].length : 0);
       const kind = blockMatch[3];
@@ -180,16 +182,38 @@ function validateUsesRef(relPath, entry) {
   }
   const actionName = ref.slice(0, atIdx).toLowerCase();
   const rawVersion = ref.slice(atIdx + 1);
-  const minMajor = DEPRECATED_ACTION_MIN_MAJOR.get(actionName);
-  if (minMajor === undefined) {
+  const isFullSha = /^[0-9a-f]{40}$/i.test(rawVersion);
+
+  // 非 actions/* 第三方动作强制使用 40 位完整 commit SHA 锁定，防范上游可变标签劫持
+  if (!actionName.startsWith('actions/')) {
+    if (!isFullSha) {
+      return {
+        ruleId: 'workflow-no-deprecated-action',
+        severity: 'error',
+        file: relPath,
+        line,
+        message: `第三方动作 ${ref} 未锁定至完整 40 位 commit SHA（禁止使用可变标签或分支引用）`,
+      };
+    }
     return null;
   }
+
+  if (isFullSha) {
+    return null;
+  }
+
   const majorMatch = rawVersion.match(/^v(\d+)(?:\.|$)/i);
+  const minMajor = DEPRECATED_ACTION_MIN_MAJOR.get(actionName);
   if (!majorMatch) {
-    // 使用完整 SHA pin 时放行，否则报错
-    if (/^[0-9a-f]{40}$/i.test(rawVersion)) {
-      return null;
-    }
+    return {
+      ruleId: 'workflow-no-deprecated-action',
+      severity: 'error',
+      file: relPath,
+      line,
+      message: `检测到非固定主版本或非 SHA 的动作引用 ${ref}（须使用完整 40 位 commit SHA 或 vN 稳定主版本标签）`,
+    };
+  }
+  if (minMajor === undefined) {
     return null;
   }
   const major = Number.parseInt(majorMatch[1], 10);

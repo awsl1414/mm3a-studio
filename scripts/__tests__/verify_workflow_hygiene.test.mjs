@@ -220,3 +220,47 @@ jobs:
     },
   );
 });
+
+test('workflow-no-deprecated-action: 拦截非 vN 标签 (@main/@latest/@v4-beta) 与未按 40 位 SHA 锁定的第三方动作', () => {
+  withTempWorkflows(
+    {
+      '.github/workflows/unpinned.yml': `
+jobs:
+  t:
+    steps:
+      - uses: actions/github-script@main
+      - uses: actions/checkout@latest
+      - uses: actions/checkout@v4-beta
+      - uses: softprops/action-gh-release@v3
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+`,
+    },
+    (rootDir) => {
+      const result = runWorkflowHygieneAudit({ rootDir, ratchet: new Map() });
+      assert.equal(result.ok, false);
+      assert.equal(result.violations.length, 4);
+      assert.ok(result.violations.some((v) => v.message.includes('actions/github-script@main')));
+      assert.ok(result.violations.some((v) => v.message.includes('actions/checkout@latest')));
+      assert.ok(result.violations.some((v) => v.message.includes('actions/checkout@v4-beta')));
+      assert.ok(
+        result.violations.some((v) => v.message.includes('softprops/action-gh-release@v3')),
+      );
+    },
+  );
+});
+
+test('parseWorkflowFile: 覆盖 YAML 折叠标量 (> / >-) 与显式缩进指示符 (|2)', () => {
+  const yaml = `
+jobs:
+  t:
+    steps:
+      - run: >
+${makeScriptLines(31)}
+      - run: |2
+${makeScriptLines(31)}
+`;
+  const parsed = parseWorkflowFile(yaml);
+  assert.equal(parsed.blocks.length, 2);
+  assert.equal(parsed.blocks[0].effectiveLines, 31);
+  assert.equal(parsed.blocks[1].effectiveLines, 31);
+});

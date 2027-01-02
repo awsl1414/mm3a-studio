@@ -61,24 +61,29 @@ while [[ $# -gt 0 ]]; do
     --release) RELEASE=1; shift ;;
     --launch) DO_LAUNCH=1; shift ;;
     --target)
-      TARGET_SHORT="${2:-}"
+      if [[ $# -lt 2 || -z "${2:-}" ]]; then log_err "--target 缺少参数值"; exit 2; fi
+      TARGET_SHORT="$2"
       shift 2
       ;;
     --wireless)
-      WIRELESS_ADDR="${2:-}"
+      if [[ $# -lt 2 || -z "${2:-}" ]]; then log_err "--wireless 缺少参数值"; exit 2; fi
+      WIRELESS_ADDR="$2"
       shift 2
       ;;
     --pair)
-      PAIR_ADDR="${2:-}"
-      PAIR_CODE="${3:-}"
+      if [[ $# -lt 3 || -z "${2:-}" || -z "${3:-}" ]]; then log_err "--pair 需要 <ip:port> <6位配对码> 两个参数"; exit 2; fi
+      PAIR_ADDR="$2"
+      PAIR_CODE="$3"
       shift 3
       ;;
     --device)
-      DEVICE_SERIAL="${2:-}"
+      if [[ $# -lt 2 || -z "${2:-}" ]]; then log_err "--device 缺少参数值"; exit 2; fi
+      DEVICE_SERIAL="$2"
       shift 2
       ;;
     --apk)
-      APK_PATH_OVERRIDE="${2:-}"
+      if [[ $# -lt 2 || -z "${2:-}" ]]; then log_err "--apk 缺少参数值"; exit 2; fi
+      APK_PATH_OVERRIDE="$2"
       shift 2
       ;;
     -h|--help)
@@ -111,6 +116,8 @@ detect_env() {
       ANDROID_HOME="/opt/android-sdk"
     elif [[ -d "${HOME}/Android/Sdk" ]]; then
       ANDROID_HOME="${HOME}/Android/Sdk"
+    elif [[ -d "${HOME}/Library/Android/sdk" ]]; then
+      ANDROID_HOME="${HOME}/Library/Android/sdk"
     fi
   fi
   export ANDROID_HOME="${ANDROID_HOME:-}"
@@ -132,6 +139,11 @@ detect_env() {
   export NDK_HOME="${NDK_HOME:-}"
   export ANDROID_NDK_HOME="${NDK_HOME}"
 
+  if [[ -z "${JAVA_HOME:-}" ]]; then
+    if [[ -x "/usr/libexec/java_home" ]]; then
+      JAVA_HOME="$(/usr/libexec/java_home -v 21 2>/dev/null || /usr/libexec/java_home -v 17 2>/dev/null || /usr/libexec/java_home 2>/dev/null || true)"
+    fi
+  fi
   if [[ -z "${JAVA_HOME:-}" ]]; then
     local candidate
     for candidate in /usr/lib/jvm/java-21-openjdk /usr/lib/jvm/java-17-openjdk /usr/lib/jvm/default; do

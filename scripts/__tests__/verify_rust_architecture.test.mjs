@@ -335,10 +335,10 @@ pub fn bad_cmd() {
   );
 });
 
-test('no-whole-window-clear-glass: 拦截 liquid_glass.rs 与 mm3a-macos-glass 中启用 Clear 风格，放行 Regular 与测试代码', () => {
+test('no-whole-window-clear-glass: 拦截 liquid_glass 目录模块、legacy liquid_glass.rs 与 mm3a-macos-glass 中启用 Clear 风格，放行 Regular 与测试代码', () => {
   withTempProject(
     {
-      'apps/studio/src-tauri/src/liquid_glass.rs': `
+      'apps/studio/src-tauri/src/liquid_glass/apply.rs': `
 // 注释里提到 ResolvedGlassStyle::Clear 不应误报
 fn resolve_native_optics() -> ResolvedGlassStyle {
     ResolvedGlassStyle::Clear
@@ -350,6 +350,11 @@ mod tests {
     fn test_never_clear() {
         let _ = ResolvedGlassStyle::Clear;
     }
+}
+`,
+      'apps/studio/src-tauri/src/liquid_glass/params.rs': `
+fn resolve_params() -> NativeGlassStyle {
+    NativeGlassStyle::Regular
 }
 `,
       'apps/studio/src-tauri/vendor/mm3a-macos-glass/src/lib.rs': `
@@ -371,12 +376,27 @@ fn apply_bad(config: &NativeGlassConfig) -> isize {
       const report = runRustArchitectureAudit({ rootDir });
       const hits = report.violations.filter((v) => v.ruleId === 'no-whole-window-clear-glass');
       assert.equal(hits.length, 2);
-      assert.equal(hits[0].file, 'apps/studio/src-tauri/src/liquid_glass.rs');
+      assert.equal(hits[0].file, 'apps/studio/src-tauri/src/liquid_glass/apply.rs');
       assert.equal(hits[0].line, 4);
       assert.equal(hits[1].file, 'apps/studio/src-tauri/vendor/mm3a-macos-glass/src/lib.rs');
       assert.equal(hits[1].line, 12);
     },
   );
+});
+
+test('rust-lexer: 正确剥离含转义引号的 b"..." / c"..." 字节串与 \\\' 字符字面量', () => {
+  const src = [
+    'fn f() {',
+    '  let _b = b"a\\"b";',
+    '  let _c = c"x\\"y";',
+    "  let _q = '\\'';",
+    '  let _r = br#"raw "quote""#;',
+    '  let _ = fs::read("z");',
+    '}',
+  ].join('\n');
+  const stripped = stripRustCommentsAndLiterals(src, { stripLiterals: true });
+  assert.match(stripped, /\bfs::read\s*\(/, '转义字节串与字符字面量后的生产代码不得被误吞');
+  assert.equal(stripped.split('\n').length, src.split('\n').length);
 });
 
 test('no-unconditional-set-theme-override: 拦截无 follow_system 检查直接 set_theme(Some(...))，放行经 follow_system 解析的调用', () => {
@@ -658,6 +678,34 @@ default = [
           'crates/mm3a-daemon/Cargo.toml',
         ],
       );
+    },
+  );
+
+  // 传递特征图泄漏（default -> extra -> mock/schemars）与双 TLS（native-tls/openssl-sys）拦截
+  withTempProject(
+    {
+      'crates/mm3a-transport/Cargo.toml': `
+[features]
+default = ["bundle"]
+bundle = ["mock"]
+mock = ["dep:tokio"]
+[dependencies]
+reqwest = { version = "0.13", features = ["native-tls"] }
+`,
+      'apps/studio/src-tauri/Cargo.toml': `
+[dependencies]
+mm3a-daemon = { workspace = true }
+`,
+    },
+    (rootDir) => {
+      const report = runRustArchitectureAudit({
+        rootDir,
+        ruleFilter: new Set(['cargo-feature-isolation']),
+      });
+      assert.equal(report.summary.errors, 3, JSON.stringify(report.violations));
+      assert.ok(report.violations.some((v) => v.reason.includes('native-tls')));
+      assert.ok(report.violations.some((v) => v.reason.includes('传递泄漏了 `mock`')));
+      assert.ok(report.violations.some((v) => v.reason.includes('default-features = false')));
     },
   );
 });

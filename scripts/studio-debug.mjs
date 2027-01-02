@@ -15,6 +15,7 @@ import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
+import vm from 'node:vm';
 import {
   BOOT_HINT_STORAGE_KEY,
   computeStructuredDiff,
@@ -631,12 +632,23 @@ function wrapUserExpression(expr) {
     throw new CliError('INVALID_EXPR', 'Evaluation expression cannot be empty');
   }
   try {
-    // Syntax-check only (function is never invoked in Node).
-    new Function(`return (async () => (${trimmed}))`);
+    // Compile-only syntax check with zero host scope execution.
+    new vm.Script(`(async () => (${trimmed}))`);
     return `(async () => (${trimmed}))()`;
   } catch {
     return `(async () => {\n${trimmed}\n})()`;
   }
+}
+
+function resolveCdpWindow(windowKind) {
+  const resolved = windowKind ?? 'main';
+  if (!VALID_WINDOWS.has(resolved)) {
+    throw new CliError(
+      'INVALID_WINDOW',
+      `Window "${resolved}" is not supported in --via cdp mode (use --via bridge or main/popover)`,
+    );
+  }
+  return resolved;
 }
 
 async function withBrowserSession({ url, initialViewport, verbose }, runFn) {
@@ -690,24 +702,35 @@ async function withBrowserSession({ url, initialViewport, verbose }, runFn) {
   try {
     if (!baseUrl) {
       const vitePort = await getFreePort();
-      const viteBin = path.join(STUDIO_DIR, 'node_modules', '.bin', 'vite');
-      if (!fs.existsSync(viteBin)) {
-        throw new CliError('VITE_NOT_FOUND', `Vite binary not found at ${viteBin}`);
+      const viteJs = path.join(STUDIO_DIR, 'node_modules', 'vite', 'bin', 'vite.js');
+      if (!fs.existsSync(viteJs)) {
+        throw new CliError('VITE_NOT_FOUND', `Vite entrypoint not found at ${viteJs}`);
       }
       const viteStderr = [];
       viteProc = spawn(
-        viteBin,
-        ['--host', '127.0.0.1', '--port', String(vitePort), '--strictPort'],
+        process.execPath,
+        [viteJs, '--host', '127.0.0.1', '--port', String(vitePort), '--strictPort'],
         {
           cwd: STUDIO_DIR,
           detached: process.platform !== 'win32',
-          stdio: ['ignore', 'pipe', 'pipe'],
+          stdio: ['ignore', 'ignore', 'pipe'],
           env: { ...process.env, FORCE_COLOR: '0' },
         },
       );
-      viteProc.stderr?.on('data', (chunk) => viteStderr.push(String(chunk)));
+      viteProc.stderr?.on('data', (chunk) => {
+        viteStderr.push(String(chunk));
+        if (viteStderr.length > 60) viteStderr.splice(0, viteStderr.length - 60);
+      });
       baseUrl = `http://127.0.0.1:${vitePort}`;
-      await waitForHttpOk(baseUrl, 20_000, 'Vite dev server');
+      try {
+        await waitForHttpOk(baseUrl, 20_000, 'Vite dev server');
+      } catch (err) {
+        const tail = viteStderr.join('').slice(-1200).trim();
+        throw createCliError(
+          'SERVER_READY_TIMEOUT',
+          `${err instanceof Error ? err.message : String(err)}${tail ? `\n[Vite stderr]\n${tail}` : ''}`,
+        );
+      }
       logVerbose(verbose, `started temporary vite at ${baseUrl}`);
     }
 
@@ -731,7 +754,7 @@ async function withBrowserSession({ url, initialViewport, verbose }, runFn) {
       ],
       {
         detached: process.platform !== 'win32',
-        stdio: ['ignore', 'pipe', 'pipe'],
+        stdio: 'ignore',
       },
     );
 
@@ -1217,7 +1240,7 @@ export async function runScenario(options = {}) {
   const { preset, scenario } = resolveScenarioInput(rawInput);
 
   if (options.via === 'cdp') {
-    const cdpWindow = windowKind === 'popover' ? 'popover' : 'main';
+    const cdpWindow = resolveCdpWindow(windowKind);
     const viewport = parseViewport(options.viewport, cdpWindow);
     return withBrowserSession(
       { url: options.url, initialViewport: viewport, verbose: Boolean(options.verbose) },
@@ -1299,7 +1322,7 @@ export async function runTrigger(options = {}) {
   const safePayload = redactSensitivePayload(parsedPayload);
 
   if (options.via === 'cdp') {
-    const cdpWindow = windowKind === 'popover' ? 'popover' : 'main';
+    const cdpWindow = resolveCdpWindow(windowKind);
     const viewport = parseViewport(options.viewport, cdpWindow);
     return withBrowserSession(
       { url: options.url, initialViewport: viewport, verbose: Boolean(options.verbose) },
@@ -1348,7 +1371,7 @@ export async function runInvariants(options = {}) {
   const windowKind = validateBridgeWindow(options.window);
 
   if (options.via === 'cdp') {
-    const cdpWindow = windowKind === 'popover' ? 'popover' : 'main';
+    const cdpWindow = resolveCdpWindow(windowKind);
     const viewport = parseViewport(options.viewport, cdpWindow);
     return withBrowserSession(
       { url: options.url, initialViewport: viewport, verbose: Boolean(options.verbose) },
@@ -1473,7 +1496,7 @@ export async function runInspectStorage(options = {}) {
   }
 
   if (options.via === 'cdp') {
-    const cdpWindow = windowKind === 'popover' ? 'popover' : 'main';
+    const cdpWindow = resolveCdpWindow(windowKind);
     const viewport = parseViewport(options.viewport, cdpWindow);
     return withBrowserSession(
       { url: options.url, initialViewport: viewport, verbose: Boolean(options.verbose) },
