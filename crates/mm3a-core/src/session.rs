@@ -8,7 +8,7 @@ use mm3a_protocol::constants::{
     GAIA_OP_CODE_MASK, GAIA_OP_ERROR_BIT, GAIA_PDU_HEADER_LEN, HID_OP_READ, HID_OP_WRITE,
     HID_REPORT_ID, HID_REPORT_LEN, HID_STALE_DRAIN_LIMIT,
 };
-use mm3a_protocol::{GaiaFeature, InputSource, gaia_ops};
+use mm3a_protocol::{BootConfig, GaiaFeature, InputSource, gaia_ops};
 use mm3a_transport::{
     ActivationFence, BleTransport, HidTransport, IdentityRejection, TransportError,
 };
@@ -228,6 +228,53 @@ pub(crate) const HID_VU_V21_UNKNOWN: u8 = 0;
 pub(crate) const HID_VU_V21_SUPPORTED: u8 = 1;
 pub(crate) const HID_VU_V21_UNSUPPORTED: u8 = 2;
 
+/// 纯 BLE 连接代际内的静态/低频配置缓存（消除后台轮询对不自变配置项的重复 GATT 往返）。
+///
+/// 失效边界：断连、休眠/唤醒代际推进（`generation`）、传输热插拔、固件轨道复探、手动强制刷新，
+/// 以及任何修改对应配置字段的写命令（含写失败路径先清空防脏读）。
+#[derive(Debug, Clone, Default)]
+pub(crate) struct BleStaticConfigCache {
+    pub generation: u64,
+    /// `v2-full+` `F31 op 0x01` 自动休眠静态配置 `(auto_sleep_enabled, timeout_sec)`。
+    pub v2_auto_sleep: Option<(bool, u16)>,
+    /// `v2-full+` `F31 op 0x08` 开机配置（`boot_default_source`/`prompt_tone_muted`/`usb_keepalive`）。
+    pub v2_boot_config: Option<BootConfig>,
+    /// `Stock125` / `V2Lite` `F0` 固件版本字符串。
+    pub legacy_firmware_version: Option<String>,
+    /// `Stock125` / `V2Lite` `F30` 左右声道反转开关。
+    pub legacy_lr_reverse: Option<bool>,
+    /// `Stock125` / `V2Lite` `F14` 提示音静音状态（`true` = muted）。
+    pub legacy_prompt_tone_muted: Option<bool>,
+    /// `Stock125` / `V2Lite` `F16` Sony LDAC 开关。
+    pub legacy_ldac_hires: Option<bool>,
+}
+
+impl BleStaticConfigCache {
+    /// 校验会话代际：系统休眠/重连推进代际后自动清空旧代际缓存。
+    pub fn ensure_generation(&mut self, generation: u64) {
+        if self.generation != generation {
+            *self = Self {
+                generation,
+                ..Self::default()
+            };
+        }
+    }
+
+    pub fn clear(&mut self) {
+        let generation = self.generation;
+        *self = Self {
+            generation,
+            ..Self::default()
+        };
+    }
+
+    pub fn clear_legacy_controls(&mut self) {
+        self.legacy_lr_reverse = None;
+        self.legacy_prompt_tone_muted = None;
+        self.legacy_ldac_hires = None;
+    }
+}
+
 /// 由单拥有者异步互斥锁保护的动态传输句柄、限频与互斥护栏状态。
 pub(crate) struct SessionState {
     pub hid: Option<Arc<dyn HidTransport>>,
@@ -239,8 +286,24 @@ pub(crate) struct SessionState {
     pub usb_keepalive_ram_armed: bool,
     pub multipoint_labs_enabled: bool,
     pub ldac_enabled: Option<bool>,
+    /// 纯 BLE 连接代际内的静态/低频配置缓存。
+    pub ble_static_cache: BleStaticConfigCache,
     /// 本次 USB HID 会话内对 `v2.1 HID 0x3B` 的探测缓存（`UNKNOWN`/`SUPPORTED`/`UNSUPPORTED`）。
     pub hid_vu_v21_support: AtomicU8,
+}
+
+impl SessionState {
+    pub fn invalidate_ble_static_cache(&mut self) {
+        self.ble_static_cache.clear();
+    }
+
+    /// 传输热插拔、断连、OTA 或重启边界统一清空易失蓝牙会话状态与纯 BLE 静态配置缓存。
+    pub fn reset_volatile_bt_session_state(&mut self) {
+        self.usb_keepalive_ram_armed = false;
+        self.multipoint_labs_enabled = false;
+        self.ldac_enabled = None;
+        self.invalidate_ble_static_cache();
+    }
 }
 
 /// 代际绑定句柄，用于在休眠或热插拔后拦截旧代际在途请求。
@@ -268,6 +331,10 @@ impl SessionManager {
                 usb_keepalive_ram_armed: false,
                 multipoint_labs_enabled: false,
                 ldac_enabled: None,
+                ble_static_cache: BleStaticConfigCache {
+                    generation: initial_gen,
+                    ..BleStaticConfigCache::default()
+                },
                 hid_vu_v21_support: AtomicU8::new(HID_VU_V21_UNKNOWN),
             }),
             fence,

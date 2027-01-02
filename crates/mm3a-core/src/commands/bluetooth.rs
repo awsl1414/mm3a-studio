@@ -8,6 +8,7 @@ use mm3a_transport::TransportError;
 
 use super::require_v2_full_capability;
 use super::snapshot::read_v2_snapshot_locked;
+use super::system::read_boot_config_locked;
 use crate::error::CoreError;
 use crate::probe::ble_mandatory_read_timeout_ms;
 use crate::session::{
@@ -108,12 +109,41 @@ pub(crate) async fn set_ldac_locked(
     let ble = state.ble.as_deref().ok_or(CoreError::BleNotConnected)?;
     let pdu = gaia::f16_set_ldac(enabled);
     ble_gaia_write_locked(ble, &pdu).await?;
+    // GAIA F16 SET 在原厂 1.2.5 / v2 固件中会触发 sw_reset_kick(4) 整机重启：
+    // 必须清零易失 RAM 会话状态与纯 BLE 静态配置缓存，防止重连后残留脏值。
+    state.usb_keepalive_ram_armed = false;
+    state.multipoint_labs_enabled = false;
+    state.invalidate_ble_static_cache();
     state.ldac_enabled = Some(enabled);
     Ok(())
 }
 
+/// 纯 USB 有线模式且未开启 `usb_keepalive` 时，硬件 BT 协议栈已由 `bt_off` 下电；
+/// 在发出实时依赖 BT 栈的 `HID 0x3C` 前先核实硬件保活位，避免触发固件轮询超时或 `ReadbackVerificationFailed`。
+async fn ensure_bt_stack_alive_on_usb_locked(
+    state: &mut SessionState,
+    caps: &DeviceCapabilities,
+    timing: ControllerTiming,
+    operation: &'static str,
+) -> Result<(), CoreError> {
+    let has_hid = state.hid.is_some();
+    let has_ble = state.ble.as_ref().is_some_and(|ble| ble.is_connected());
+    if !has_hid || has_ble {
+        return Ok(());
+    }
+    if state.usb_keepalive_ram_armed {
+        return Ok(());
+    }
+    let boot_cfg = read_boot_config_locked(state, caps, timing).await?;
+    if boot_cfg.usb_keepalive_enabled() {
+        state.usb_keepalive_ram_armed = true;
+        return Ok(());
+    }
+    Err(CoreError::bt_stack_powered_down(operation))
+}
+
 pub(crate) async fn clear_bt_pair_and_power_off_locked(
-    state: &SessionState,
+    state: &mut SessionState,
     confirm: ClearBtPairConfirmation,
 ) -> Result<(), CoreError> {
     if confirm != ClearBtPairConfirmation::Confirmed {
@@ -125,11 +155,13 @@ pub(crate) async fn clear_bt_pair_and_power_off_locked(
     }
     let hid = state.hid.as_deref().ok_or(CoreError::HidNotConnected)?;
     let frame = hid::encode_bt_clear_poweroff(DangerousActionConfirm::Confirmed);
-    hid_write_locked(hid, &frame).await
+    hid_write_locked(hid, &frame).await?;
+    state.reset_volatile_bt_session_state();
+    Ok(())
 }
 
 pub(crate) async fn set_bt_game_mode_with_persistence_locked(
-    state: &SessionState,
+    state: &mut SessionState,
     caps: &DeviceCapabilities,
     timing: ControllerTiming,
     enabled: bool,
@@ -138,6 +170,9 @@ pub(crate) async fn set_bt_game_mode_with_persistence_locked(
     require_v2_full_capability(caps, "bt_game_mode")?;
     let resolved =
         switch_persistence_policy(SwitchFeature::BtGameMode).resolve(Some(persistence))?;
+    if resolved == PersistenceMode::Temporary {
+        ensure_bt_stack_alive_on_usb_locked(state, caps, timing, "bt_game_mode").await?;
+    }
     if let Some(hid) = state.hid.as_deref() {
         let frame = hid::encode_bt_game_mode_write_with_persistence(enabled, resolved)?;
         hid_write_locked(hid, &frame).await?;
@@ -181,7 +216,7 @@ pub(crate) async fn set_bt_game_mode_with_persistence_locked(
 }
 
 pub(crate) async fn set_bt_game_mode_locked(
-    state: &SessionState,
+    state: &mut SessionState,
     caps: &DeviceCapabilities,
     timing: ControllerTiming,
     enabled: bool,
@@ -199,13 +234,14 @@ pub(crate) async fn set_bt_game_mode_locked(
 /// 远程进入蓝牙配对模式（USB `HID 0x3C sub 2` / 纯 BLE `GAIA F31 op 0x0C`）。
 ///
 /// 注意（Guard v2 约束）：在非蓝牙输入源背景态下，纯 BLE `F31 op 0x0C` 会被固件 Guard v2
-/// 拒绝（ATT `0x08`）；调用方需先切换至蓝牙输入源，或改经 USB `HID 0x3C` 执行。
+/// 拒绝（ATT `0x08`）；调用方需先切换至蓝牙输入源，或开启 USB 蓝牙保活后经 USB `HID 0x3C` 执行。
 pub(crate) async fn bt_enter_pairing_locked(
-    state: &SessionState,
+    state: &mut SessionState,
     caps: &DeviceCapabilities,
     timing: ControllerTiming,
 ) -> Result<(), CoreError> {
     require_v2_full_capability(caps, "bt_advanced_ctrl")?;
+    ensure_bt_stack_alive_on_usb_locked(state, caps, timing, "bt_enter_pairing").await?;
     if let Some(hid) = state.hid.as_deref() {
         let frame = hid::encode_bt_enter_pairing()?;
         return hid_write_locked(hid, &frame).await;
@@ -229,13 +265,14 @@ pub(crate) async fn bt_enter_pairing_locked(
 /// 不关机清除蓝牙配对表 PDL（USB `HID 0x3C sub 3` / 纯 BLE `GAIA F31 op 0x0D`）。
 ///
 /// 注意（Guard v2 约束）：在非蓝牙输入源背景态下，纯 BLE `F31 op 0x0D` 会被固件 Guard v2
-/// 拒绝（ATT `0x08`）；调用方需先切换至蓝牙输入源，或改经 USB `HID 0x3C` 执行。
+/// 拒绝（ATT `0x08`）；调用方需先切换至蓝牙输入源，或开启 USB 蓝牙保活后经 USB `HID 0x3C` 执行。
 pub(crate) async fn bt_clear_pdl_locked(
-    state: &SessionState,
+    state: &mut SessionState,
     caps: &DeviceCapabilities,
     timing: ControllerTiming,
 ) -> Result<(), CoreError> {
     require_v2_full_capability(caps, "bt_advanced_ctrl")?;
+    ensure_bt_stack_alive_on_usb_locked(state, caps, timing, "bt_clear_pdl").await?;
     if let Some(hid) = state.hid.as_deref() {
         let frame = hid::encode_bt_clear_pdl()?;
         return hid_write_locked(hid, &frame).await;
@@ -358,6 +395,7 @@ pub(crate) async fn set_multipoint_labs_with_persistence_locked(
 
     // 线协议要求：启用一拖二时必须传 force_disable_ldac=true 守住固件侧内存保护红线。
     let force_disable_ldac = enabled;
+    state.ble_static_cache.legacy_ldac_hires = None;
 
     let result = if let Some(hid) = state.hid.as_deref() {
         let frame = hid::encode_bt_multipoint_labs_write_with_persistence(

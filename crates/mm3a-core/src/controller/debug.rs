@@ -79,9 +79,9 @@ impl Mm3aController {
     ) -> Result<RamSnapshotResult, CoreError> {
         self.session.verify_current_live()?;
         let caps = self.capabilities();
-        let st = self.session.state.lock().await;
+        let mut st = self.lock_session_state().await;
         self.session.verify_current_live()?;
-        commands::debug_ram_snapshot_locked(&st, &caps, self.timing, regions).await
+        commands::debug_ram_snapshot_locked(&mut st, &caps, self.timing, regions).await
     }
 
     /// 执行受安全门控的调试台 HID 命令（硬拒绝 `0x3A`、未确认 `0x05` 及绕过业务护栏的 `RawHid` 受控写入）。

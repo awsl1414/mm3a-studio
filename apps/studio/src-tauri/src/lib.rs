@@ -60,7 +60,7 @@ use state::SnapshotNotifier;
 use state::StorageMaintenanceState;
 use state::StudioState;
 #[cfg(desktop)]
-use state::run_host_connection_loop;
+use state::{PollTransportState, run_host_connection_loop};
 use tauri::Manager;
 
 /// 主窗口唯一标签（跨模块共享，避免非桌面端隐式依赖 `tray` 模块）。
@@ -107,10 +107,12 @@ fn spawn_host_connection_monitor(app_handle: tauri::AppHandle, daemon: DaemonRpc
     let daemon_reachable = app_handle.state::<StudioState>().daemon_reachable_flag();
     tauri::async_runtime::spawn(async move {
         let app_for_ota = app_handle.clone();
+        let app_for_vis = app_handle.clone();
         run_host_connection_loop(
             daemon,
             Some(daemon_reachable),
             move || app_for_ota.state::<StudioState>().is_ota_active(),
+            move || app_for_vis.state::<StudioState>().is_any_window_visible(),
             move |allow_ble_scan| {
                 let app_for_refresh = app_handle.clone();
                 async move {
@@ -122,7 +124,9 @@ fn spawn_host_connection_monitor(app_handle: tauri::AppHandle, daemon: DaemonRpc
                     state
                         .refresh_snapshot_with_notifier_and_ble(Some(&notifier), allow_ble_scan)
                         .await
-                        .is_ok_and(|snap| snap.connected)
+                        .map_or(PollTransportState::Disconnected, |snap| {
+                            PollTransportState::from_snapshot(&snap)
+                        })
                 }
             },
             None,
@@ -739,16 +743,19 @@ pub fn run() {
         Ok(app) => {
             app.run(|app_handle, event| {
                 #[cfg(desktop)]
-                if matches!(
-                    event,
-                    tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit
-                ) {
-                    if let Some(power_guard) =
-                        app_handle.try_state::<power_events::desktop::DesktopPowerMonitorGuard>()
-                    {
-                        power_guard.stop();
+                {
+                    tray::sync_desktop_window_visibility_on_run_event(app_handle, &event);
+                    if matches!(
+                        event,
+                        tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit
+                    ) {
+                        if let Some(power_guard) = app_handle
+                            .try_state::<power_events::desktop::DesktopPowerMonitorGuard>(
+                        ) {
+                            power_guard.stop();
+                        }
+                        mascot::destroy_mascot_window(app_handle);
                     }
-                    mascot::destroy_mascot_window(app_handle);
                 }
                 #[cfg(target_os = "ios")]
                 services::mobile_discovery::sync_mobile_monitor_run_event(app_handle, &event);

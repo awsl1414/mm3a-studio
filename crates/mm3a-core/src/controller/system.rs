@@ -20,9 +20,9 @@ impl Mm3aController {
     pub async fn read_v2_snapshot(&self, fw_version: &str) -> Result<DeviceSnapshot, CoreError> {
         self.session.verify_current_live()?;
         let caps = self.capabilities();
-        let mut st = self.session.state.lock().await;
+        let mut st = self.lock_session_state().await;
         self.session.verify_current_live()?;
-        let res = commands::read_v2_snapshot_locked(&st, &caps, self.timing, fw_version).await;
+        let res = commands::read_v2_snapshot_locked(&mut st, &caps, self.timing, fw_version).await;
         match res {
             Ok(snap) => {
                 if snap.usb_keepalive_enabled {
@@ -49,17 +49,26 @@ impl Mm3aController {
         let fw_version = self
             .probed_firmware_version()
             .unwrap_or_else(|| fallback_fw_version.to_owned());
-        let mut st = self.session.state.lock().await;
+        let mut st = self.lock_session_state().await;
         self.session.verify_current_live()?;
         let res = if caps.supports_hid_snapshot || caps.supports_ble_gaia_f31 {
-            commands::read_v2_snapshot_locked(&st, &caps, self.timing, &fw_version).await
+            commands::read_v2_snapshot_locked(&mut st, &caps, self.timing, &fw_version).await
         } else {
-            commands::read_stock_or_lite_snapshot_locked(&st, &caps, self.timing, &fw_version).await
+            commands::read_stock_or_lite_snapshot_locked(&mut st, &caps, self.timing, &fw_version)
+                .await
         };
-        if let Err(ref err) = res {
-            self.evict_ble_if_disconnected(&mut st, err);
+        match res {
+            Ok(snap) => {
+                if snap.usb_keepalive_enabled {
+                    st.usb_keepalive_ram_armed = true;
+                }
+                Ok(snap)
+            }
+            Err(err) => {
+                self.evict_ble_if_disconnected(&mut st, &err);
+                Err(err)
+            }
         }
-        res
     }
 
     /// 读取 `HID 0x3B`（`v2.1` 含蓝牙编解码/延迟/游戏模式/连接数）、`HID 0x26 page=1` 或 `BLE F31 op 0x0A` 实时立体声 VU 遥测。
@@ -79,9 +88,9 @@ impl Mm3aController {
     pub async fn read_boot_config(&self) -> Result<BootConfig, CoreError> {
         self.session.verify_current_live()?;
         let caps = self.capabilities();
-        let mut st = self.session.state.lock().await;
+        let mut st = self.lock_session_state().await;
         self.session.verify_current_live()?;
-        let cfg = commands::read_boot_config_locked(&st, &caps, self.timing).await?;
+        let cfg = commands::read_boot_config_locked(&mut st, &caps, self.timing).await?;
         st.usb_keepalive_ram_armed = cfg.usb_keepalive_enabled();
         Ok(cfg)
     }
@@ -95,10 +104,10 @@ impl Mm3aController {
     ) -> Result<BootConfig, CoreError> {
         self.session.verify_current_live()?;
         let caps = self.capabilities();
-        let mut st = self.session.state.lock().await;
+        let mut st = self.lock_session_state().await;
         self.session.verify_current_live()?;
         let cfg = commands::set_boot_config_locked(
-            &st,
+            &mut st,
             &caps,
             self.timing,
             boot_default_source,
@@ -120,10 +129,10 @@ impl Mm3aController {
     ) -> Result<BootConfig, CoreError> {
         self.session.verify_current_live()?;
         let caps = self.capabilities();
-        let mut st = self.session.state.lock().await;
+        let mut st = self.lock_session_state().await;
         self.session.verify_current_live()?;
         let cfg = commands::set_boot_config_with_persistence_locked(
-            &st,
+            &mut st,
             &caps,
             self.timing,
             boot_default_source,
@@ -139,9 +148,9 @@ impl Mm3aController {
     /// 设置提示音静音与音量（严格处理勘误 E-12 的 HID `0x2B` 与 GAIA `F14` 极性差异）。
     pub async fn set_prompt_tone(&self, muted: bool, volume: u8) -> Result<(), CoreError> {
         self.session.verify_current_live()?;
-        let st = self.session.state.lock().await;
+        let mut st = self.lock_session_state().await;
         self.session.verify_current_live()?;
-        commands::set_prompt_tone_locked(&st, muted, volume).await
+        commands::set_prompt_tone_locked(&mut st, muted, volume).await
     }
 
     /// 按固件真实能力设置提示音静音与持久性模式（`v2-full+` 经 `boot_config` + 运行时通道双模式支持）。
@@ -153,10 +162,10 @@ impl Mm3aController {
     ) -> Result<(), CoreError> {
         self.session.verify_current_live()?;
         let caps = self.capabilities();
-        let st = self.session.state.lock().await;
+        let mut st = self.lock_session_state().await;
         self.session.verify_current_live()?;
         commands::set_prompt_tone_with_persistence_locked(
-            &st,
+            &mut st,
             &caps,
             self.timing,
             muted,
@@ -190,9 +199,9 @@ impl Mm3aController {
     /// 立即关机（USB `HID 0x2F` 或 BLE `GAIA F24`）。
     pub async fn power_off(&self) -> Result<(), CoreError> {
         self.session.verify_current_live()?;
-        let st = self.session.state.lock().await;
+        let mut st = self.session.state.lock().await;
         self.session.verify_current_live()?;
-        commands::power_off_locked(&st).await
+        commands::power_off_locked(&mut st).await
     }
 
     /// 原厂 `HID 0x05`：清空蓝牙配对表并立即关机（勘误 E-11，仅接受显式 `ClearBtPairConfirmation::Confirmed`）。
@@ -201,18 +210,18 @@ impl Mm3aController {
         confirm: ClearBtPairConfirmation,
     ) -> Result<(), CoreError> {
         self.session.verify_current_live()?;
-        let st = self.session.state.lock().await;
+        let mut st = self.session.state.lock().await;
         self.session.verify_current_live()?;
-        commands::clear_bt_pair_and_power_off_locked(&st, confirm).await
+        commands::clear_bt_pair_and_power_off_locked(&mut st, confirm).await
     }
 
     /// 开关 `v2.1` 蓝牙低延迟游戏模式（返回 `(enabled, latency_ms)`）。
     pub async fn set_bt_game_mode(&self, enabled: bool) -> Result<(bool, u16), CoreError> {
         self.session.verify_current_live()?;
         let caps = self.capabilities();
-        let st = self.session.state.lock().await;
+        let mut st = self.lock_session_state().await;
         self.session.verify_current_live()?;
-        commands::set_bt_game_mode_locked(&st, &caps, self.timing, enabled).await
+        commands::set_bt_game_mode_locked(&mut st, &caps, self.timing, enabled).await
     }
 
     /// 使用强类型 [`PersistenceMode`] 开关 `v2.1` 蓝牙低延迟游戏模式。
@@ -223,10 +232,10 @@ impl Mm3aController {
     ) -> Result<(bool, u16), CoreError> {
         self.session.verify_current_live()?;
         let caps = self.capabilities();
-        let st = self.session.state.lock().await;
+        let mut st = self.lock_session_state().await;
         self.session.verify_current_live()?;
         commands::set_bt_game_mode_with_persistence_locked(
-            &st,
+            &mut st,
             &caps,
             self.timing,
             enabled,
@@ -239,18 +248,18 @@ impl Mm3aController {
     pub async fn bt_enter_pairing(&self) -> Result<(), CoreError> {
         self.session.verify_current_live()?;
         let caps = self.capabilities();
-        let st = self.session.state.lock().await;
+        let mut st = self.lock_session_state().await;
         self.session.verify_current_live()?;
-        commands::bt_enter_pairing_locked(&st, &caps, self.timing).await
+        commands::bt_enter_pairing_locked(&mut st, &caps, self.timing).await
     }
 
     /// 触发 `v2.1` 不关机清除蓝牙配对表 PDL（`HID 0x3C sub_op=0x03` / `GAIA F31 op 0x0D`）。
     pub async fn bt_clear_pdl(&self) -> Result<(), CoreError> {
         self.session.verify_current_live()?;
         let caps = self.capabilities();
-        let st = self.session.state.lock().await;
+        let mut st = self.lock_session_state().await;
         self.session.verify_current_live()?;
-        commands::bt_clear_pdl_locked(&st, &caps, self.timing).await
+        commands::bt_clear_pdl_locked(&mut st, &caps, self.timing).await
     }
 
     /// 开关 `v2.1` 蓝牙一拖二 Labs 实验模式（强制校验风险确认与 Sony LDAC 内存保护互斥策略）。
@@ -262,7 +271,7 @@ impl Mm3aController {
     ) -> Result<(bool, bool), CoreError> {
         self.session.verify_current_live()?;
         let caps = self.capabilities();
-        let mut st = self.session.state.lock().await;
+        let mut st = self.lock_session_state().await;
         self.session.verify_current_live()?;
         commands::set_multipoint_labs_locked(
             &mut st,
@@ -285,7 +294,7 @@ impl Mm3aController {
     ) -> Result<(bool, bool), CoreError> {
         self.session.verify_current_live()?;
         let caps = self.capabilities();
-        let mut st = self.session.state.lock().await;
+        let mut st = self.lock_session_state().await;
         self.session.verify_current_live()?;
         commands::set_multipoint_labs_with_persistence_locked(
             &mut st,
@@ -303,9 +312,9 @@ impl Mm3aController {
     pub async fn set_led_config(&self, cfg: &LedConfig) -> Result<(), CoreError> {
         self.session.verify_current_live()?;
         let caps = self.capabilities();
-        let st = self.session.state.lock().await;
+        let mut st = self.lock_session_state().await;
         self.session.verify_current_live()?;
-        commands::set_led_config_locked(&st, &caps, self.timing, cfg).await
+        commands::set_led_config_locked(&mut st, &caps, self.timing, cfg).await
     }
 
     /// 使用强类型 [`PersistenceMode`] 配置 `v2-full` WS2812B LED。
@@ -323,9 +332,9 @@ impl Mm3aController {
     pub async fn set_auto_sleep(&self, enabled: bool) -> Result<(), CoreError> {
         self.session.verify_current_live()?;
         let caps = self.capabilities();
-        let st = self.session.state.lock().await;
+        let mut st = self.lock_session_state().await;
         self.session.verify_current_live()?;
-        commands::set_auto_sleep_locked(&st, &caps, self.timing, enabled).await
+        commands::set_auto_sleep_locked(&mut st, &caps, self.timing, enabled).await
     }
 
     /// 使用强类型 [`PersistenceMode`] 开关 `v2-full` 动态自动休眠。
@@ -336,10 +345,10 @@ impl Mm3aController {
     ) -> Result<(), CoreError> {
         self.session.verify_current_live()?;
         let caps = self.capabilities();
-        let st = self.session.state.lock().await;
+        let mut st = self.lock_session_state().await;
         self.session.verify_current_live()?;
         commands::set_auto_sleep_with_persistence_locked(
-            &st,
+            &mut st,
             &caps,
             self.timing,
             enabled,
@@ -352,9 +361,9 @@ impl Mm3aController {
     pub async fn set_sleep_timeout(&self, timeout_sec: u16) -> Result<(), CoreError> {
         self.session.verify_current_live()?;
         let caps = self.capabilities();
-        let st = self.session.state.lock().await;
+        let mut st = self.lock_session_state().await;
         self.session.verify_current_live()?;
-        commands::set_sleep_timeout_locked(&st, &caps, self.timing, timeout_sec).await
+        commands::set_sleep_timeout_locked(&mut st, &caps, self.timing, timeout_sec).await
     }
 
     /// 使用强类型 [`PersistenceMode`] 设置 `v2-full` 自动休眠超时秒数。
@@ -365,10 +374,10 @@ impl Mm3aController {
     ) -> Result<(), CoreError> {
         self.session.verify_current_live()?;
         let caps = self.capabilities();
-        let st = self.session.state.lock().await;
+        let mut st = self.lock_session_state().await;
         self.session.verify_current_live()?;
         commands::set_sleep_timeout_with_persistence_locked(
-            &st,
+            &mut st,
             &caps,
             self.timing,
             timeout_sec,
@@ -398,11 +407,9 @@ impl Mm3aController {
             .map(Arc::clone)
             .ok_or(CoreError::BleNotConnected)?;
         let res = run_ble_ota_with_progress(ble, fot_bytes, ctx, cfg, progress_tx).await;
-        st.usb_keepalive_ram_armed = false;
         st.last_ble_input_switch_at = None;
         st.last_ble_input_switch_target = None;
-        st.multipoint_labs_enabled = false;
-        st.ldac_enabled = None;
+        st.reset_volatile_bt_session_state();
         self.last_input_switch_ms.store(0, Ordering::Release);
         // 无论 OTA 成败均重置为保守 Stock125 并清空已探测元数据，防止回滚后残留旧轨道能力。
         self.reset_capabilities_conservative();

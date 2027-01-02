@@ -258,12 +258,36 @@ impl Mm3aController {
         );
     }
 
+    pub(super) async fn lock_session_state(
+        &self,
+    ) -> tokio::sync::MutexGuard<'_, session::SessionState> {
+        let mut st = self.session.state.lock().await;
+        st.ble_static_cache
+            .ensure_generation(self.session.current_bound_generation());
+        st
+    }
+
+    /// 显式清空纯 BLE 静态配置缓存，使下一次快照读取强制从固件重新拉取静态/低频配置项。
+    pub async fn invalidate_ble_static_cache(&self) {
+        let mut st = self.lock_session_state().await;
+        st.invalidate_ble_static_cache();
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn volatile_bt_session_state_for_test(&self) -> (bool, bool, Option<bool>) {
+        let st = self.session.state.lock().await;
+        (
+            st.usb_keepalive_ram_armed,
+            st.multipoint_labs_enabled,
+            st.ldac_enabled,
+        )
+    }
+
     /// 运行时热插拔替换 USB HID 传输句柄，并重置能力矩阵为保守 `Stock125`。
     pub async fn attach_hid(&self, hid: Arc<dyn HidTransport>) {
         let mut st = self.session.state.lock().await;
         st.hid = Some(hid);
-        st.multipoint_labs_enabled = false;
-        st.ldac_enabled = None;
+        st.reset_volatile_bt_session_state();
         st.hid_vu_v21_support
             .store(session::HID_VU_V21_UNKNOWN, Ordering::Release);
         self.sync_transport_mirrors_locked(&st);
@@ -273,6 +297,7 @@ impl Mm3aController {
     pub async fn detach_hid(&self) {
         let mut st = self.session.state.lock().await;
         st.hid = None;
+        st.reset_volatile_bt_session_state();
         st.hid_vu_v21_support
             .store(session::HID_VU_V21_UNKNOWN, Ordering::Release);
         self.sync_transport_mirrors_locked(&st);
@@ -296,9 +321,7 @@ impl Mm3aController {
             st.last_ble_input_switch_at = None;
             st.last_ble_input_switch_target = None;
             self.clear_ble_switch_cooldown();
-            st.usb_keepalive_ram_armed = false;
-            st.multipoint_labs_enabled = false;
-            st.ldac_enabled = None;
+            st.reset_volatile_bt_session_state();
             self.sync_transport_mirrors_locked(&st);
             if st.hid.is_none() {
                 self.reset_capabilities_conservative();
@@ -320,9 +343,7 @@ impl Mm3aController {
             st.last_ble_input_switch_at = None;
             st.last_ble_input_switch_target = None;
             self.clear_ble_switch_cooldown();
-            st.usb_keepalive_ram_armed = false;
-            st.multipoint_labs_enabled = false;
-            st.ldac_enabled = None;
+            st.reset_volatile_bt_session_state();
             if st.hid.is_none() {
                 self.reset_capabilities_conservative();
             }
@@ -344,9 +365,7 @@ impl Mm3aController {
             st.last_ble_input_switch_at = None;
             st.last_ble_input_switch_target = None;
             self.clear_ble_switch_cooldown();
-            st.usb_keepalive_ram_armed = false;
-            st.multipoint_labs_enabled = false;
-            st.ldac_enabled = None;
+            st.reset_volatile_bt_session_state();
             if st.hid.is_none() {
                 self.reset_capabilities_conservative();
             }
@@ -379,9 +398,7 @@ impl Mm3aController {
             st.last_ble_input_switch_at = None;
             st.last_ble_input_switch_target = None;
             self.clear_ble_switch_cooldown();
-            st.usb_keepalive_ram_armed = false;
-            st.multipoint_labs_enabled = false;
-            st.ldac_enabled = None;
+            st.reset_volatile_bt_session_state();
             if st.hid.is_none() {
                 self.reset_capabilities_conservative();
             }
@@ -430,8 +447,11 @@ impl Mm3aController {
 
     async fn probe_capabilities_locked(
         &self,
-        st: &session::SessionState,
+        st: &mut session::SessionState,
     ) -> Result<DeviceCapabilities, CoreError> {
+        st.ble_static_cache
+            .ensure_generation(self.session.current_bound_generation());
+        st.invalidate_ble_static_cache();
         let outcome = if let Some(hid) = st.hid.as_deref() {
             st.hid_vu_v21_support
                 .store(session::HID_VU_V21_UNKNOWN, Ordering::Release);
@@ -466,9 +486,9 @@ impl Mm3aController {
     /// 探测当前设备固件能力轨道（支持 USB+BLE、纯 USB 与纯 BLE 三拓扑，始终执行实机探测）。
     pub async fn probe_capabilities(&self) -> Result<DeviceCapabilities, CoreError> {
         self.session.verify_current_live()?;
-        let st = self.session.state.lock().await;
+        let mut st = self.session.state.lock().await;
         self.session.verify_current_live()?;
-        self.probe_capabilities_locked(&st).await
+        self.probe_capabilities_locked(&mut st).await
     }
 
     /// 仅在当前连接代际尚未完成有效能力探测（`needs_capability_probe() == true`）时执行探测；
@@ -478,11 +498,11 @@ impl Mm3aController {
         if !self.needs_capability_probe() {
             return Ok(self.capabilities());
         }
-        let st = self.session.state.lock().await;
+        let mut st = self.session.state.lock().await;
         self.session.verify_current_live()?;
         if !self.needs_capability_probe() {
             return Ok(self.capabilities());
         }
-        self.probe_capabilities_locked(&st).await
+        self.probe_capabilities_locked(&mut st).await
     }
 }

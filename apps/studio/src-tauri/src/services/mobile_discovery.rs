@@ -23,10 +23,42 @@ use crate::state::{SnapshotNotifier, StudioState};
 /// 移动端后台单次 BLE 扫描窗口（兼顾发现率与功耗）。
 #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
 pub(crate) const DEFAULT_MOBILE_BLE_SCAN_TIMEOUT: Duration = Duration::from_secs(4);
+/// iOS 纯 BLE 已连接态后台快照轮询间隔（12 s，与桌面纯 BLE 自适应节拍一致）。
+#[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
+pub(crate) const MOBILE_BLE_CONNECTED_POLL_INTERVAL: Duration = Duration::from_secs(12);
+/// iOS 断连态主动 BLE 扫描指数退避序列（秒）：`9s -> 18s -> 36s -> 60s`（封顶）。
+#[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
+pub(crate) const MOBILE_BLE_DISCONNECTED_SCAN_BACKOFF_SECS: [u64; 4] = [9, 18, 36, 60];
 
 /// iOS 原生 BLE 外设连接与特征发现上限超时。
 #[cfg(target_os = "ios")]
 pub(crate) const MOBILE_BLE_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// 移动端纯 BLE 轮询与断连扫描退避节拍器（已连 12 s；断连 9→18→36→60 s 封顶；回前台归零）。
+#[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
+#[derive(Debug, Clone, Default)]
+pub(crate) struct MobileBlePollSchedule {
+    disconnected_step: usize,
+}
+
+#[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
+impl MobileBlePollSchedule {
+    pub(crate) fn reset(&mut self) {
+        self.disconnected_step = 0;
+    }
+
+    pub(crate) fn next_delay(&mut self, has_ble: bool) -> Duration {
+        if has_ble {
+            self.disconnected_step = 0;
+            return MOBILE_BLE_CONNECTED_POLL_INTERVAL;
+        }
+        let secs = MOBILE_BLE_DISCONNECTED_SCAN_BACKOFF_SECS[self.disconnected_step];
+        if self.disconnected_step + 1 < MOBILE_BLE_DISCONNECTED_SCAN_BACKOFF_SECS.len() {
+            self.disconnected_step += 1;
+        }
+        Duration::from_secs(secs)
+    }
+}
 
 /// 当前编译目标是否已接线真实移动端硬件传输驱动（当前仅 iOS `CoreBluetooth` 就绪）。
 #[cfg_attr(not(test), allow(dead_code))]
@@ -72,6 +104,16 @@ impl MobileMonitorGate {
                 return;
             }
             notified.await;
+        }
+    }
+
+    /// 休眠 `delay` 或在应用切回前台时立即中断返回 `true`（消除切回前台后等待 12s/60s 的延迟）。
+    #[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
+    pub(crate) async fn sleep_or_foreground_resume(&self, delay: Duration) -> bool {
+        let notified = self.foreground_notify.notified();
+        tokio::select! {
+            () = notified => true,
+            () = tokio::time::sleep(delay) => false,
         }
     }
 }
@@ -164,7 +206,8 @@ pub(crate) async fn refresh_mobile_ble_transports(
     after_ble != had_ble || controller.track() != prev_track
 }
 
-/// iOS 后台 BLE 轻量轮询（切后台自动挂起零唤醒；Android 尚未接线原生驱动，宿主不启动此任务）。
+/// iOS 后台 BLE 自适应轮询（已连 12 s、断连 9→18→36→60 s 退避、切后台自动挂起零唤醒、回前台立即补采；
+/// Android 尚未接线原生驱动，宿主不启动此任务）。
 #[cfg(target_os = "ios")]
 pub(crate) fn spawn_mobile_ble_monitor(
     app_handle: tauri::AppHandle,
@@ -172,10 +215,8 @@ pub(crate) fn spawn_mobile_ble_monitor(
     monitor_gate: Arc<MobileMonitorGate>,
 ) {
     tauri::async_runtime::spawn(async move {
-        let mut ticker = tokio::time::interval(Duration::from_secs(5));
-        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut schedule = MobileBlePollSchedule::default();
         loop {
-            ticker.tick().await;
             monitor_gate.wait_until_foreground().await;
             let state = app_handle.state::<StudioState>();
             let (_, has_ble) = controller.transport_status().await;
@@ -190,37 +231,47 @@ pub(crate) fn spawn_mobile_ble_monitor(
                 let _ = refresh_mobile_ble_transports(&controller, DEFAULT_MOBILE_BLE_SCAN_TIMEOUT)
                     .await;
             }
-            if monitor_gate.is_backgrounded()
-                || state.is_ota_active()
-                || mm3a_core::session::should_backoff_background_poll()
+            if !monitor_gate.is_backgrounded()
+                && !state.is_ota_active()
+                && !mm3a_core::session::should_backoff_background_poll()
             {
-                continue;
+                let app_emit = app_handle.clone();
+                let notifier: SnapshotNotifier = Arc::new(move |snap| {
+                    commands::broadcast_snapshot(&app_emit, snap);
+                });
+                let _ = state
+                    .refresh_snapshot_with_notifier_and_ble(Some(&notifier), false)
+                    .await;
             }
-            let app_emit = app_handle.clone();
-            let notifier: SnapshotNotifier = Arc::new(move |snap| {
-                commands::broadcast_snapshot(&app_emit, snap);
-            });
-            let _ = state
-                .refresh_snapshot_with_notifier_and_ble(Some(&notifier), false)
-                .await;
+            let (_, connected_after) = controller.transport_status().await;
+            let delay = schedule.next_delay(connected_after);
+            if monitor_gate.sleep_or_foreground_resume(delay).await {
+                schedule.reset();
+            }
         }
     });
 }
 
-/// 将 Tauri 移动端窗口焦点 / 恢复事件同步至 [`MobileMonitorGate`]，保证后台零轮询唤醒。
+/// 将 Tauri 移动端窗口焦点 / 恢复事件同步至 [`MobileMonitorGate`] 与 `StudioState` 可见性，保证后台零轮询唤醒。
 #[cfg(target_os = "ios")]
 pub(crate) fn sync_mobile_monitor_run_event(
     app_handle: &tauri::AppHandle,
     event: &tauri::RunEvent,
 ) {
-    if let Some(gate) = app_handle.try_state::<Arc<MobileMonitorGate>>() {
-        match event {
-            tauri::RunEvent::Resumed => gate.set_backgrounded(false),
-            tauri::RunEvent::WindowEvent {
-                event: tauri::WindowEvent::Focused(focused),
-                ..
-            } => gate.set_backgrounded(!*focused),
-            _ => {}
+    let next_backgrounded = match event {
+        tauri::RunEvent::Resumed => Some(false),
+        tauri::RunEvent::WindowEvent {
+            event: tauri::WindowEvent::Focused(focused),
+            ..
+        } => Some(!*focused),
+        _ => None,
+    };
+    if let Some(bg) = next_backgrounded {
+        if let Some(st) = app_handle.try_state::<StudioState>() {
+            let _ = st.set_main_window_visible(!bg);
+        }
+        if let Some(gate) = app_handle.try_state::<Arc<MobileMonitorGate>>() {
+            gate.set_backgrounded(bg);
         }
     }
 }
@@ -306,5 +357,38 @@ mod tests {
     fn android_and_ios_capabilities_do_not_overclaim_usb_hid() {
         assert!(!PlatformCapabilities::for_os("android").supports_usb_hid);
         assert!(!PlatformCapabilities::for_os("ios").supports_usb_hid);
+    }
+
+    #[test]
+    fn mobile_ble_poll_schedule_uses_12s_connected_and_9_18_36_60_disconnected_backoff() {
+        let mut sched = MobileBlePollSchedule::default();
+        assert_eq!(sched.next_delay(true), Duration::from_secs(12));
+        assert_eq!(sched.next_delay(false), Duration::from_secs(9));
+        assert_eq!(sched.next_delay(false), Duration::from_secs(18));
+        assert_eq!(sched.next_delay(false), Duration::from_secs(36));
+        assert_eq!(sched.next_delay(false), Duration::from_secs(60));
+        assert_eq!(sched.next_delay(false), Duration::from_secs(60));
+        sched.reset();
+        assert_eq!(sched.next_delay(false), Duration::from_secs(9));
+        assert_eq!(sched.next_delay(true), Duration::from_secs(12));
+        assert_eq!(sched.next_delay(false), Duration::from_secs(9));
+    }
+
+    #[tokio::test]
+    async fn mobile_monitor_gate_sleep_interrupts_immediately_on_foreground_resume() {
+        let gate = Arc::new(MobileMonitorGate::new());
+        gate.set_backgrounded(true);
+        let gate_bg = Arc::clone(&gate);
+        let resume_task = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            gate_bg.set_backgrounded(false);
+        });
+        let started = std::time::Instant::now();
+        let resumed = gate
+            .sleep_or_foreground_resume(Duration::from_secs(30))
+            .await;
+        let _ = resume_task.await;
+        assert!(resumed);
+        assert!(started.elapsed() < Duration::from_secs(1));
     }
 }

@@ -688,7 +688,8 @@ async fn ble_f23_set_fails_cleanly_after_five_consecutive_0x07_in_progress() {
 }
 
 #[tokio::test]
-async fn pure_ble_v2_full_switch_to_usb_auto_enables_usb_keepalive_before_f23_set() {
+async fn pure_ble_v2_full_switch_to_usb_relies_on_fw_f23_volatile_keepalive_without_dirtying_boot_cfg()
+ {
     use mm3a_protocol::{GaiaFeature, gaia_ops};
 
     let ble = Arc::new(RecordingF23BleTransport::new(FirmwareTrack::V2Full, 0));
@@ -718,7 +719,9 @@ async fn pure_ble_v2_full_switch_to_usb_auto_enables_usb_keepalive_before_f23_se
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clear();
 
-    // 纯 BLE 切至 USB DAC：必须先发 F31 op 0x08 读配置，再发 F31 op 0x09 开启 USB_KEEPALIVE，最后才发 F23 SET(Usb)。
+    // BUG-FW2 宿主配套修复：纯 BLE 切至 USB DAC 直接单包发送 F23 SET(Usb)，
+    // 由固件 v2_f23_ble_usb_keepalive 原子武装易失位（0x2BBDF bit 3），
+    // 严禁下发 F31 op 0x09 persist=0 污染 0x2BBE3 NVRAM 镜像导致后续持久保存泄漏。
     ctrl.set_input_source(InputSource::Usb).await.unwrap();
 
     let recorded = ble.recorded();
@@ -729,42 +732,247 @@ async fn pure_ble_v2_full_switch_to_usb_auto_enables_usb_keepalive_before_f23_se
         .collect();
     assert_eq!(
         seq,
-        vec![
-            (
-                GaiaFeature::UnifiedV2.request_byte(),
-                gaia_ops::F31_GET_BOOT_CONFIG
-            ),
-            (
-                GaiaFeature::UnifiedV2.request_byte(),
-                gaia_ops::F31_SET_BOOT_CONFIG
-            ),
-            (
-                GaiaFeature::AudioResource.request_byte(),
-                gaia_ops::F23_SET_INPUT_SOURCE
-            ),
-        ]
+        vec![(
+            GaiaFeature::AudioResource.request_byte(),
+            gaia_ops::F23_SET_INPUT_SOURCE
+        )]
     );
-    // 确认 F31 op 0x09 的 persist 字节为 0x00 (Temporary)，仅写 RAM 不触发阻塞 NOR Flash 落盘。
-    let set_boot_pdu = &recorded[1];
-    assert_eq!(
-        set_boot_pdu.get(7).copied(),
-        Some(PersistenceMode::Temporary.as_u8()),
-        "纯 BLE 切 USB 自动开启 USB 保活应使用 Temporary (0x00)，实际 PDU: {set_boot_pdu:02X?}"
+
+    let (ram_armed, _, _) = ctrl.volatile_bt_session_state_for_test().await;
+    assert!(
+        ram_armed,
+        "纯 BLE F23 SET USB 成功后本地会话应标记易失 USB 保活已武装"
     );
 
     let after = ctrl.read_boot_config().await.unwrap();
     assert!(
-        after.usb_keepalive_enabled(),
-        "纯 BLE 切 USB 前必须自动开启 USB 保活 BLE"
+        !after.usb_keepalive_enabled(),
+        "纯 BLE 切 USB 不得污染 v2_cfg_t.flags bit5（防止后续 LED/休眠保存将其永久泄漏至 Flash 0xC0）"
     );
     assert_eq!(
         after.boot_default_source,
         Some(InputSource::Aux),
-        "自动开启 USB 保活不得覆盖既有开机默认输入源"
+        "纯 BLE 切 USB 不得覆盖既有开机默认输入源"
     );
     assert!(
         after.prompt_tone_muted,
-        "自动开启 USB 保活不得覆盖既有提示音静音位"
+        "纯 BLE 切 USB 不得覆盖既有提示音静音位"
+    );
+}
+
+#[tokio::test]
+async fn bug_host1_attach_detach_hid_and_set_ldac_reset_volatile_bt_session_state() {
+    let mock = Arc::new(InMemoryMockTransport::new(FirmwareTrack::V2Full));
+    let ctrl = Mm3aController::with_timing(
+        Some(mock.clone()),
+        Some(mock.clone()),
+        ControllerTiming::fast_for_tests(),
+    );
+    ctrl.probe_capabilities().await.unwrap();
+
+    // 1. 在双链路上武装 usb_keepalive_ram_armed、multipoint_labs_enabled 与 ldac_enabled。
+    let _ = ctrl
+        .set_boot_config_with_persistence(
+            None,
+            mm3a_protocol::V2_FLAG_USB_KEEPALIVE,
+            mm3a_protocol::V2_FLAG_USB_KEEPALIVE,
+            PersistenceMode::Temporary,
+        )
+        .await
+        .unwrap();
+    let _ = ctrl.set_multipoint_labs(true, true, true).await.unwrap();
+    assert_eq!(
+        ctrl.volatile_bt_session_state_for_test().await,
+        (true, true, Some(false))
+    );
+
+    // 2. attach_hid() 必须同步重置 usb_keepalive_ram_armed = false（修复 BUG-HOST1 #1）。
+    ctrl.attach_hid(mock.clone()).await;
+    assert_eq!(
+        ctrl.volatile_bt_session_state_for_test().await,
+        (false, false, None),
+        "attach_hid 必须清零全部易失蓝牙会话状态含 usb_keepalive_ram_armed"
+    );
+    ctrl.probe_capabilities().await.unwrap();
+
+    // 3. 重新武装后 detach_hid() 退回纯 BLE：必须清零全部三项状态（修复 BUG-HOST1 #2）。
+    let _ = ctrl
+        .set_boot_config_with_persistence(
+            None,
+            mm3a_protocol::V2_FLAG_USB_KEEPALIVE,
+            mm3a_protocol::V2_FLAG_USB_KEEPALIVE,
+            PersistenceMode::Temporary,
+        )
+        .await
+        .unwrap();
+    let _ = ctrl.set_multipoint_labs(true, true, true).await.unwrap();
+    assert_eq!(
+        ctrl.volatile_bt_session_state_for_test().await,
+        (true, true, Some(false))
+    );
+    ctrl.detach_hid().await;
+    assert_eq!(
+        ctrl.volatile_bt_session_state_for_test().await,
+        (false, false, None),
+        "detach_hid 退回纯 BLE 时必须清零 multipoint/ldac/usb_keepalive_ram_armed"
+    );
+
+    // 4. 纯 BLE 下关闭一拖二、武装 usb_keepalive 后调用 set_ldac(true)（触发固件 sw_reset_kick(4) 重启）：
+    //    必须清零 usb_keepalive_ram_armed 与 multipoint_labs_enabled（修复 BUG-HOST1 #3）。
+    mock.set_input_source_for_test(InputSource::Bluetooth);
+    ctrl.probe_capabilities().await.unwrap();
+    let _ = ctrl.set_multipoint_labs(false, false, false).await.unwrap();
+    ctrl.set_input_source(InputSource::Usb).await.unwrap();
+    assert!(ctrl.volatile_bt_session_state_for_test().await.0);
+    mock.set_input_source_for_test(InputSource::Bluetooth);
+    ctrl.set_ldac(true).await.unwrap();
+    assert_eq!(
+        ctrl.volatile_bt_session_state_for_test().await,
+        (false, false, Some(true)),
+        "GAIA F16 SET 触发整机重启后必须清零 usb_keepalive_ram_armed 与 multipoint_labs_enabled"
+    );
+}
+
+#[tokio::test]
+async fn bug_h2_v2_full_pure_ble_static_config_cache_cuts_poll_pdus_and_invalidates_cleanly() {
+    use mm3a_protocol::{GaiaFeature, gaia_ops};
+
+    let ble = Arc::new(RecordingF23BleTransport::new(FirmwareTrack::V2Full, 0));
+    let ctrl =
+        Mm3aController::with_timing(None, Some(ble.clone()), ControllerTiming::fast_for_tests());
+    ctrl.probe_capabilities().await.unwrap();
+
+    ctrl.set_auto_sleep(true).await.unwrap();
+    ctrl.set_sleep_timeout(900).await.unwrap();
+    let _ = ctrl
+        .set_boot_config_with_persistence(
+            Some(InputSource::Optical),
+            mm3a_protocol::V2_FLAG_PROMPT_TONE_MUTED,
+            mm3a_protocol::V2_FLAG_PROMPT_TONE_MUTED,
+            PersistenceMode::Persistent,
+        )
+        .await
+        .unwrap();
+    ctrl.invalidate_ble_static_cache().await;
+    ble.recorded_pdus
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clear();
+
+    let take_ops = || -> Vec<(u8, u8)> {
+        let mut guard = ble
+            .recorded_pdus
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let ops = guard
+            .iter()
+            .filter(|p| p.len() >= 4)
+            .map(|p| (p[2], p[3]))
+            .collect();
+        guard.clear();
+        ops
+    };
+
+    // 1. 缓存冷启首次快照：拉取 op 0x07 + op 0x01 + op 0x08（3 次 GATT）。
+    let snap1 = ctrl.read_device_snapshot("1.2.5-v2-full").await.unwrap();
+    assert!(snap1.sleep.auto_sleep_enabled);
+    assert_eq!(snap1.sleep.timeout_sec, 900);
+    assert_eq!(snap1.boot_default_source, Some(InputSource::Optical));
+    assert!(snap1.prompt_tone_muted);
+    assert_eq!(
+        take_ops(),
+        vec![
+            (
+                GaiaFeature::UnifiedV2.request_byte(),
+                gaia_ops::F31_GET_COMPACT_SNAPSHOT
+            ),
+            (
+                GaiaFeature::UnifiedV2.request_byte(),
+                gaia_ops::F31_GET_AUTO_SLEEP
+            ),
+            (
+                GaiaFeature::UnifiedV2.request_byte(),
+                gaia_ops::F31_GET_BOOT_CONFIG
+            ),
+        ]
+    );
+
+    // 2. 缓存命中：连续两次后台快照仅发单包 op 0x07（0 次 op 0x01/0x08）且数据完全一致。
+    let snap2 = ctrl.read_device_snapshot("1.2.5-v2-full").await.unwrap();
+    let snap3 = ctrl.read_device_snapshot("1.2.5-v2-full").await.unwrap();
+    assert_eq!(snap2.sleep.timeout_sec, 900);
+    assert_eq!(snap2.boot_default_source, Some(InputSource::Optical));
+    assert!(snap3.prompt_tone_muted);
+    assert_eq!(
+        take_ops(),
+        vec![
+            (
+                GaiaFeature::UnifiedV2.request_byte(),
+                gaia_ops::F31_GET_COMPACT_SNAPSHOT
+            ),
+            (
+                GaiaFeature::UnifiedV2.request_byte(),
+                gaia_ops::F31_GET_COMPACT_SNAPSHOT
+            ),
+        ],
+        "命中纯 BLE 静态配置缓存时每次快照仅允许发送单包 op 0x07"
+    );
+
+    // 3. 写命令复用缓存并刷新最新值：set_sleep_timeout(1200) 无需再发冗余 op 0x01。
+    ctrl.set_sleep_timeout(1_200).await.unwrap();
+    assert_eq!(
+        take_ops(),
+        vec![(
+            GaiaFeature::UnifiedV2.request_byte(),
+            gaia_ops::F31_SET_AUTO_SLEEP
+        )],
+        "缓存命中时 set_sleep_timeout 不应重复查询 op 0x01"
+    );
+    let snap4 = ctrl.read_device_snapshot("1.2.5-v2-full").await.unwrap();
+    assert_eq!(snap4.sleep.timeout_sec, 1_200);
+    let _ = take_ops();
+
+    // 4. 休眠/唤醒代际推进自动使缓存失效，下次快照必须重拉 op 0x01 与 op 0x08。
+    let _ = ctrl.invalidate_for_sleep();
+    let _ = ctrl.reactivate();
+    let _ = ctrl.read_device_snapshot("1.2.5-v2-full").await.unwrap();
+    assert_eq!(
+        take_ops().len(),
+        3,
+        "休眠唤醒代际推进后必须重新拉取静态配置"
+    );
+}
+
+#[tokio::test]
+async fn bug_h2_stock125_pure_ble_static_config_cache_cuts_poll_pdus_and_invalidates_cleanly() {
+    use mm3a_protocol::{GaiaFeature, gaia_ops};
+
+    let stock_ble = Arc::new(RecordingF23BleTransport::new(FirmwareTrack::Stock125, 0));
+    let stock_ctrl = Mm3aController::with_timing(
+        None,
+        Some(stock_ble.clone()),
+        ControllerTiming::fast_for_tests(),
+    );
+    stock_ctrl.probe_capabilities().await.unwrap();
+
+    let _ = stock_ctrl.read_device_snapshot("1.2.5").await.unwrap();
+    stock_ble
+        .recorded_pdus
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clear();
+
+    let _ = stock_ctrl.read_device_snapshot("1.2.5").await.unwrap();
+    let stock_warm_ops: Vec<(u8, u8)> = stock_ble
+        .recorded()
+        .iter()
+        .filter(|p| p.len() >= 4)
+        .map(|p| (p[2], p[3]))
+        .collect();
+    assert_eq!(
+        stock_warm_ops,
+        vec![(GaiaFeature::Eq.request_byte(), gaia_ops::F5_GET_EQ_PRESET)],
+        "Stock125 纯 BLE 命中静态缓存后背景快照仅应发单包 F5 GET"
     );
 }
 

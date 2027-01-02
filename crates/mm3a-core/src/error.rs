@@ -105,6 +105,9 @@ impl CoreError {
     /// 免拆机调试台 `ACM8625S` I2C 分频/相位/DRC 安全护栏拦截的强类型字段标记。
     pub const FIELD_DEBUG_GUARD_VIOLATION: &'static str = "acm8625s_debug_guard";
 
+    /// 纯 USB 模式且未开启 USB 蓝牙保活时（硬件蓝牙协议栈已下电）拦截实时蓝牙栈操作的结构化字段标记。
+    pub const FIELD_BT_STACK_POWERED_DOWN: &'static str = "bt_stack_powered_down";
+
     /// USB HID 通道传输错误的结构化前缀标记（保持 `CoreError::Transport` 变体向后兼容）。
     pub const TRANSPORT_CHANNEL_TAG_HID: &'static str = "[HID]";
 
@@ -192,6 +195,16 @@ impl CoreError {
         Self::invalid_input(Self::FIELD_DEBUG_GUARD_VIOLATION, reason)
     }
 
+    /// 构造纯 USB 无保活态下硬件蓝牙协议栈已下电（`usb_keepalive == false`）拦截错误。
+    pub fn bt_stack_powered_down(operation: &'static str) -> Self {
+        Self::invalid_input(
+            Self::FIELD_BT_STACK_POWERED_DOWN,
+            format!(
+                "当前处于纯 USB 有线模式且未开启 USB 蓝牙保活，硬件蓝牙协议栈已下电，无法执行实时蓝牙操作 `{operation}`；请先开启「USB 模式保持蓝牙连接」或切换至蓝牙输入源后再试"
+            ),
+        )
+    }
+
     /// 构造 `ACM8625S` I2C 写入硬件 NACK 错误（固件环日志事件 `0xDE`）。
     pub fn acm_i2c_nack(chip_addr: u8, page: u8, reg: u8) -> Self {
         Self::Transport(TransportError::AcmI2cNack {
@@ -256,6 +269,15 @@ impl CoreError {
             self,
             Self::Protocol(ProtocolError::InvalidParameter { field, .. })
                 if *field == Self::FIELD_DEBUG_GUARD_VIOLATION
+        )
+    }
+
+    /// 判断是否为纯 USB 无保活态下硬件蓝牙协议栈已下电拦截。
+    pub fn is_bt_stack_powered_down(&self) -> bool {
+        matches!(
+            self,
+            Self::Protocol(ProtocolError::InvalidParameter { field, .. })
+                if *field == Self::FIELD_BT_STACK_POWERED_DOWN
         )
     }
 

@@ -1,7 +1,7 @@
 //! 传输层发现、能力探测复用、控制错误收敛与开发预览轨道切换。
 
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use mm3a_core::{CoreError, Mm3aController};
 #[cfg(all(desktop, not(test)))]
@@ -19,6 +19,14 @@ use crate::snapshot::{StudioSnapshotDto, StudioState, firmware_version_for_track
 /// 纯 BLE 模式下允许连续 `ble_timeout` 且轻探活验证失活后才驱逐健康连接句柄的阈值。
 const MAX_CONSECUTIVE_BLE_TIMEOUTS_BEFORE_EVICT: u32 = 3;
 
+struct ConnectionBleScanGuard<'a>(&'a AtomicBool);
+
+impl Drop for ConnectionBleScanGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
 impl StudioState {
     pub(crate) async fn refresh_in_process_controller_if_enabled(
         &self,
@@ -26,15 +34,23 @@ impl StudioState {
         allow_ble_scan: bool,
     ) {
         if self.native_discovery_enabled() && !self.is_ota_active() {
+            let (cur_hid, cur_ble) = ctrl.transport_status().await;
+            let effective_allow_ble_scan = allow_ble_scan && !cur_hid && !cur_ble;
             let _guard = self.discovery_lock.lock().await;
+            let _ble_guard = if effective_allow_ble_scan {
+                self.ble_scan_in_progress.store(true, Ordering::Release);
+                Some(ConnectionBleScanGuard(&self.ble_scan_in_progress))
+            } else {
+                None
+            };
             #[cfg(all(desktop, not(test)))]
             {
                 let source = NativeDiscoverySource::default();
-                let _ = refresh_native_transports(ctrl, &source, allow_ble_scan).await;
+                let _ = refresh_native_transports(ctrl, &source, effective_allow_ble_scan).await;
             }
             #[cfg(not(all(desktop, not(test))))]
             {
-                let _ = (ctrl, allow_ble_scan);
+                let _ = (ctrl, effective_allow_ble_scan);
             }
         }
     }

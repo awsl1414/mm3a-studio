@@ -205,9 +205,9 @@ impl Mm3aController {
     pub async fn set_lr_reverse(&self, reversed: bool) -> Result<(), CoreError> {
         self.session.verify_current_live()?;
         let caps = self.capabilities();
-        let st = self.session.state.lock().await;
+        let mut st = self.session.state.lock().await;
         self.session.verify_current_live()?;
-        commands::set_lr_reverse_locked(&st, &caps, self.timing, reversed).await
+        commands::set_lr_reverse_locked(&mut st, &caps, self.timing, reversed).await
     }
 
     /// 使用强类型 [`PersistenceMode`] 切换硬件安全的左右声道反转。
@@ -218,10 +218,10 @@ impl Mm3aController {
     ) -> Result<(), CoreError> {
         self.session.verify_current_live()?;
         let caps = self.capabilities();
-        let st = self.session.state.lock().await;
+        let mut st = self.session.state.lock().await;
         self.session.verify_current_live()?;
         commands::set_lr_reverse_with_persistence_locked(
-            &st,
+            &mut st,
             &caps,
             self.timing,
             reversed,

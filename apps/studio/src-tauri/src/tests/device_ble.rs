@@ -1033,3 +1033,148 @@ async fn backend_input_switch_coalescer_collapses_rapid_switches_without_concurr
         "中间态 AUX 与 Optical 必须被 latest-wins 折叠，仅下发首跳 USB 与最终目标 Coax"
     );
 }
+
+struct CountingBleForVisibilityTest {
+    inner: mm3a_transport::InMemoryMockTransport,
+    vu_reads: std::sync::atomic::AtomicUsize,
+    auto_sleep_reads: std::sync::atomic::AtomicUsize,
+    boot_cfg_reads: std::sync::atomic::AtomicUsize,
+}
+
+impl CountingBleForVisibilityTest {
+    fn new() -> Self {
+        use std::sync::atomic::AtomicUsize;
+        Self {
+            inner: mm3a_transport::InMemoryMockTransport::new(FirmwareTrack::V2Full),
+            vu_reads: AtomicUsize::new(0),
+            auto_sleep_reads: AtomicUsize::new(0),
+            boot_cfg_reads: AtomicUsize::new(0),
+        }
+    }
+}
+
+impl mm3a_transport::BleTransport for CountingBleForVisibilityTest {
+    fn write_gaia<'a>(
+        &'a self,
+        pdu: &'a [u8],
+    ) -> mm3a_transport::BoxFuture<'a, Result<(), mm3a_transport::TransportError>> {
+        use mm3a_protocol::{GaiaFeature, gaia_ops};
+        use std::sync::atomic::Ordering;
+        if pdu.len() >= 4 && pdu[2] == GaiaFeature::UnifiedV2.request_byte() {
+            match pdu[3] {
+                gaia_ops::F31_GET_VU_TELEMETRY => {
+                    self.vu_reads.fetch_add(1, Ordering::AcqRel);
+                }
+                gaia_ops::F31_GET_AUTO_SLEEP => {
+                    self.auto_sleep_reads.fetch_add(1, Ordering::AcqRel);
+                }
+                gaia_ops::F31_GET_BOOT_CONFIG => {
+                    self.boot_cfg_reads.fetch_add(1, Ordering::AcqRel);
+                }
+                _ => {}
+            }
+        }
+        mm3a_transport::BleTransport::write_gaia(&self.inner, pdu)
+    }
+
+    fn read_gaia_notification(
+        &self,
+        timeout_ms: u64,
+    ) -> mm3a_transport::BoxFuture<'_, Result<Option<Vec<u8>>, mm3a_transport::TransportError>>
+    {
+        mm3a_transport::BleTransport::read_gaia_notification(&self.inner, timeout_ms)
+    }
+
+    fn write_ota<'a>(
+        &'a self,
+        data: &'a [u8],
+    ) -> mm3a_transport::BoxFuture<'a, Result<(), mm3a_transport::TransportError>> {
+        mm3a_transport::BleTransport::write_ota(&self.inner, data)
+    }
+
+    fn read_ota_notification(
+        &self,
+        timeout_ms: u64,
+    ) -> mm3a_transport::BoxFuture<'_, Result<Option<Vec<u8>>, mm3a_transport::TransportError>>
+    {
+        mm3a_transport::BleTransport::read_ota_notification(&self.inner, timeout_ms)
+    }
+
+    fn identity(&self) -> Option<&mm3a_transport::BleDeviceIdentity> {
+        mm3a_transport::BleTransport::identity(&self.inner)
+    }
+
+    fn negotiated_mtu(&self) -> usize {
+        mm3a_transport::BleTransport::negotiated_mtu(&self.inner)
+    }
+
+    fn is_connected(&self) -> bool {
+        mm3a_transport::BleTransport::is_connected(&self.inner)
+    }
+
+    fn disconnect(
+        &self,
+    ) -> mm3a_transport::BoxFuture<'_, Result<(), mm3a_transport::TransportError>> {
+        mm3a_transport::BleTransport::disconnect(&self.inner)
+    }
+}
+
+#[tokio::test]
+async fn pure_ble_skips_vu_when_main_hidden_and_manual_refresh_invalidates_static_cache() {
+    use std::sync::atomic::Ordering;
+
+    use mm3a_core::{ControllerTiming, InMemoryPreferenceStore, Mm3aController};
+
+    let ble = Arc::new(CountingBleForVisibilityTest::new());
+    let ctrl = Arc::new(Mm3aController::with_timing(
+        None,
+        Some(ble.clone()),
+        ControllerTiming::fast_for_tests(),
+    ));
+    let state = StudioState::production(
+        Arc::new(InMemoryPreferenceStore::default()),
+        Arc::new(mm3a_community::InMemoryCredentialStore::new()),
+        Some(ctrl),
+        None,
+        std::env::temp_dir().join("mm3a-test-w149b-vu-skip"),
+    );
+
+    // 1. 主窗口可见：首次刷新拉取静态配置（op 0x01/0x08）+ VU（op 0x0A）。
+    assert!(state.is_main_window_visible());
+    let s1 = state.refresh_snapshot_async().await.unwrap();
+    assert!(s1.connected);
+    assert!(s1.vu.is_some());
+    let vu_after_1 = ble.vu_reads.load(Ordering::Acquire);
+    let sleep_after_1 = ble.auto_sleep_reads.load(Ordering::Acquire);
+    let boot_after_1 = ble.boot_cfg_reads.load(Ordering::Acquire);
+    assert!(vu_after_1 >= 1 && sleep_after_1 >= 1 && boot_after_1 >= 1);
+
+    // 2. 主窗口隐藏：纯 BLE 刷新必须跳过 read_vu_telemetry()（0 次新增 op 0x0A），且静态缓存命中。
+    let (was_main, _) = state.set_main_window_visible(false);
+    assert!(was_main);
+    let s2 = state.refresh_snapshot_async().await.unwrap();
+    assert!(s2.connected);
+    assert_eq!(ble.vu_reads.load(Ordering::Acquire), vu_after_1);
+    assert_eq!(ble.auto_sleep_reads.load(Ordering::Acquire), sleep_after_1);
+    assert_eq!(ble.boot_cfg_reads.load(Ordering::Acquire), boot_after_1);
+
+    // 3. 恢复主窗口可见：立即恢复 VU 遥测拉取，但静态配置仍命中缓存。
+    let _ = state.set_main_window_visible(true);
+    let _ = state.refresh_snapshot_async().await.unwrap();
+    assert_eq!(ble.vu_reads.load(Ordering::Acquire), vu_after_1 + 1);
+    assert_eq!(ble.auto_sleep_reads.load(Ordering::Acquire), sleep_after_1);
+    assert_eq!(ble.boot_cfg_reads.load(Ordering::Acquire), boot_after_1);
+
+    // 4. 手动刷新（refresh_snapshot_for_user_request）必须失效静态缓存，强制重新拉取 op 0x01/0x08。
+    let _ = state.refresh_snapshot_for_user_request(None).await.unwrap();
+    assert_eq!(
+        ble.auto_sleep_reads.load(Ordering::Acquire),
+        sleep_after_1 + 1
+    );
+    assert_eq!(ble.boot_cfg_reads.load(Ordering::Acquire), boot_after_1 + 1);
+
+    // 5. BUG-FW5 结构化错误映射：bt_stack_powered_down -> InvalidArgs + reason="bt_stack_powered_down"。
+    let cmd_err = CommandError::from(CoreError::bt_stack_powered_down("bt_enter_pairing"));
+    assert_eq!(cmd_err.code, ErrorCode::InvalidArgs);
+    assert_eq!(cmd_err.detail_reason(), Some("bt_stack_powered_down"));
+}

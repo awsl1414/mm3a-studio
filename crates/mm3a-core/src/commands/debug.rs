@@ -456,17 +456,18 @@ fn build_ram_snapshot_summary(
 }
 
 pub(crate) async fn debug_ram_snapshot_locked(
-    state: &SessionState,
+    state: &mut SessionState,
     caps: &DeviceCapabilities,
     timing: ControllerTiming,
     regions: &[RamSnapshotRegion],
 ) -> Result<RamSnapshotResult, CoreError> {
     require_v2_debug_capability(caps, "debug_ram_snapshot")?;
-    let hid = require_hid_for_debug(state, caps)?;
+    let _ = require_hid_for_debug(state, caps)?;
 
     let selected = normalize_ram_snapshot_regions(regions);
     let snapshot = read_v2_snapshot_locked(state, caps, timing, "v2-debug").await?;
     let vu = read_vu_telemetry_locked(state, caps, timing).await?;
+    let hid = require_hid_for_debug(state, caps)?;
 
     let _ = ensure_debug_agent_armed_hid(hid, timing).await?;
 

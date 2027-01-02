@@ -18,7 +18,7 @@ use crate::error::CommandError;
 use crate::error::ErrorCode;
 use crate::services::discovery_loop::{
     clear_input_switch_handoff_reattach, clear_proactive_ble_discovery,
-    request_input_switch_handoff_reattach,
+    request_input_switch_handoff_reattach, reset_disconnected_ble_scan_backoff,
 };
 use crate::snapshot::{
     SnapshotNotifier, StudioSnapshotDto, StudioState, firmware_version_for_track,
@@ -60,10 +60,13 @@ impl StudioState {
         if self.is_ota_active() {
             return;
         }
+        let (cur_hid, cur_ble) = ctrl.transport_status().await;
+        // 已有任一物理链路在线时严禁发起主动 BLE 广播扫描（消除 USB/BLE 在线期间的射频干扰）。
+        let effective_allow_ble_scan = allow_ble_scan && !cur_hid && !cur_ble;
         // 仅在慢速 BLE 扫描占用发现锁时立即跳过；若仅是启动瞬间的快速 USB 探测在途，
         // 短时有界等待其完成可避免首帧快照抢跑返回假离线并在数十毫秒后触发整页重排。
         let acquired_guard =
-            if !allow_ble_scan && !self.ble_scan_in_progress.load(Ordering::Acquire) {
+            if !effective_allow_ble_scan && !self.ble_scan_in_progress.load(Ordering::Acquire) {
                 tokio::time::timeout(
                     std::time::Duration::from_millis(INITIAL_USB_DISCOVERY_WAIT_MS),
                     self.discovery_lock.lock(),
@@ -75,7 +78,7 @@ impl StudioState {
             };
 
         if let Some(_guard) = acquired_guard {
-            let _ble_guard = if allow_ble_scan {
+            let _ble_guard = if effective_allow_ble_scan {
                 self.ble_scan_in_progress.store(true, Ordering::Release);
                 Some(BleScanFlagGuard(&self.ble_scan_in_progress))
             } else {
@@ -87,14 +90,14 @@ impl StudioState {
                 let _ = refresh_native_transports_with_settle(
                     ctrl,
                     &source,
-                    allow_ble_scan,
+                    effective_allow_ble_scan,
                     bypass_usb_settle,
                 )
                 .await;
             }
             #[cfg(not(all(desktop, not(test))))]
             {
-                let _ = (ctrl, allow_ble_scan, bypass_usb_settle);
+                let _ = (ctrl, effective_allow_ble_scan, bypass_usb_settle);
             }
         }
     }
@@ -110,6 +113,7 @@ impl StudioState {
             Option<DeviceSnapshot>,
             Option<StereoVuTelemetry>,
             Option<Vec<PeqBand>>,
+            bool,
         ),
         CommandError,
     > {
@@ -120,7 +124,12 @@ impl StudioState {
             Err(err @ CoreError::HidCommandCollision { .. }) => return Err(err.into()),
             Err(_) => None,
         };
-        let vu = if can_snap {
+        // 纯 BLE 模式下若主窗口隐藏/不可见，跳过 `read_vu_telemetry()`（F31 op 0x0A），
+        // 避免 A2DP 蓝牙播放期间产生无意义的 GATT 轮询流量；非 V2Full 轨道仍须清空旧 VU。
+        let skipped_ble_vu_while_hidden =
+            can_snap && transport_mode == "ble_gaia" && !self.is_main_window_visible();
+        let should_read_vu = can_snap && !skipped_ble_vu_while_hidden;
+        let vu = if should_read_vu {
             match ctrl.read_vu_telemetry().await {
                 Ok(telemetry) => Some(telemetry),
                 Err(err @ CoreError::HidCommandCollision { .. }) => return Err(err.into()),
@@ -165,7 +174,7 @@ impl StudioState {
             None
         };
         self.log_refresh_transition(prev_connected, transport_mode, caps);
-        Ok((hw_snap, vu, hydrated_peq))
+        Ok((hw_snap, vu, hydrated_peq, !skipped_ble_vu_while_hidden))
     }
 
     fn log_refresh_transition(
@@ -255,7 +264,7 @@ impl StudioState {
             return self.transition_disconnected_if_needed();
         };
         let epoch_before = self.control_write_epoch();
-        let (hw_snap, vu, hydrated_peq) = self
+        let (hw_snap, vu, hydrated_peq, polled_vu) = self
             .read_controller_telemetry_and_peq(ctrl, &caps, transport_mode, epoch_before)
             .await?;
 
@@ -268,7 +277,7 @@ impl StudioState {
                 track: caps.track,
                 caps: &caps,
                 hydrated_peq: hydrated_peq.as_ref(),
-                clear_missing_vu: true,
+                clear_missing_vu: polled_vu,
             };
             if self.control_write_epoch() == epoch_before {
                 apply_refreshed_snapshot(snap, &payload);
@@ -345,6 +354,7 @@ impl StudioState {
             Option<DeviceSnapshot>,
             Option<StereoVuTelemetry>,
             Option<Vec<PeqBand>>,
+            bool,
         )>,
         CommandError,
     > {
@@ -358,7 +368,11 @@ impl StudioState {
                 None
             }
         };
-        let vu = if caps.supports_hid_snapshot || caps.supports_ble_gaia_f31 {
+        let can_snap = caps.supports_hid_snapshot || caps.supports_ble_gaia_f31;
+        let skipped_ble_vu_while_hidden =
+            can_snap && transport_mode == "ble_gaia" && !self.is_main_window_visible();
+        let should_read_vu = can_snap && !skipped_ble_vu_while_hidden;
+        let vu = if should_read_vu {
             match daemon.read_vu_telemetry().await {
                 Ok((_, v)) => Some(v),
                 Err(err) => {
@@ -401,7 +415,12 @@ impl StudioState {
         } else {
             None
         };
-        Ok(Some((hw_snap, vu, hydrated_peq)))
+        Ok(Some((
+            hw_snap,
+            vu,
+            hydrated_peq,
+            !skipped_ble_vu_while_hidden,
+        )))
     }
 
     #[cfg(desktop)]
@@ -449,7 +468,7 @@ impl StudioState {
             });
         self.log_refresh_transition(prev_connected, transport_mode, &caps);
         let epoch_before = self.control_write_epoch();
-        let Some((hw_snap, vu, hydrated_peq)) = self
+        let Some((hw_snap, vu, hydrated_peq, polled_vu)) = self
             .read_daemon_telemetry_and_peq(
                 daemon,
                 &caps,
@@ -471,7 +490,7 @@ impl StudioState {
                 track,
                 caps: &caps,
                 hydrated_peq: hydrated_peq.as_ref(),
-                clear_missing_vu: true,
+                clear_missing_vu: polled_vu,
             };
             if self.control_write_epoch() == epoch_before {
                 apply_refreshed_snapshot(snap, &payload);
@@ -580,7 +599,8 @@ impl StudioState {
     }
 
     /// 面向前端主动拉取或点击「立即重试连接 / 刷新设备」：
-    /// 若存在真实后端，先清除手动预览覆写；仅执行快速非阻塞的 daemon/USB HID 探测（绕过后台避让等待）并立即返回权威快照。
+    /// 若存在真实后端，先清除手动预览覆写、失效纯 BLE 静态配置缓存并重置断连 BLE 扫描退避；
+    /// 仅执行快速非阻塞的 daemon/USB HID 探测（绕过后台避让等待）并立即返回权威快照。
     pub async fn refresh_snapshot_for_user_request(
         &self,
         on_snapshot_updated: Option<&SnapshotNotifier>,
@@ -593,6 +613,14 @@ impl StudioState {
         {
             *flag = false;
             self.set_peq_bands_hydrated(false);
+        }
+        reset_disconnected_ble_scan_backoff();
+        if let Some(ctrl) = &self.controller {
+            ctrl.invalidate_ble_static_cache().await;
+        }
+        #[cfg(feature = "dev-debug")]
+        if let Some(mock_ctrl) = self.dev_debug.mock_controller() {
+            mock_ctrl.invalidate_ble_static_cache().await;
         }
         self.refresh_snapshot_with_notifier_internal(on_snapshot_updated, false, true)
             .await

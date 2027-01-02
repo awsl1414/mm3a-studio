@@ -9,7 +9,7 @@ pub(crate) use crate::services::backend_router::{
 #[cfg(all(unix, desktop, test))]
 pub use crate::services::run_daemon_event_loop;
 #[cfg(desktop)]
-pub use crate::services::run_host_connection_loop;
+pub use crate::services::{PollTransportState, run_host_connection_loop};
 #[cfg(all(desktop, any(debug_assertions, feature = "dev-debug")))]
 pub(crate) use crate::snapshot::normalize_non_empty_env;
 pub use crate::snapshot::{

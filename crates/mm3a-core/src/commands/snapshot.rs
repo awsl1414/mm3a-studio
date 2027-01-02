@@ -48,7 +48,7 @@ pub(crate) async fn probe_ble_liveness_locked(
 }
 
 pub(crate) async fn read_v2_snapshot_locked(
-    state: &SessionState,
+    state: &mut SessionState,
     caps: &DeviceCapabilities,
     timing: ControllerTiming,
     fw_version: &str,
@@ -81,31 +81,150 @@ pub(crate) async fn read_v2_snapshot_locked(
             timeout_ms,
         })?;
     let mut snap = gaia::decode_f31_compact_snapshot_response(&rsp, fw_version)?;
-    // BLE ATT 20 B 紧凑快照无法容纳 sleep_timeout_sec 与 boot_default_source，
-    // 顺序追加 F31 op 0x01（自动休眠超时）与 op 0x08（开机默认输入源/提示音静音）真机回读。
-    let sleep_req = gaia::f31_get_auto_sleep();
-    if let Ok(Some(sleep_rsp)) = ble_gaia_exchange_locked(ble, &sleep_req, timeout_ms).await
-        && let Ok((auto_sleep_enabled, timeout_sec)) =
-            gaia::decode_f31_auto_sleep_response(&sleep_rsp)
-    {
+
+    // 纯 BLE 动静分离（BUG-H2）：op 0x01（自动休眠超时）与 op 0x08（开机配置）均不自变，
+    // 同代际命中缓存直接复用，将纯 BLE 后台轮询从 3~4 次 WithResponse GATT 压缩至 1~2 次。
+    if let Some((auto_sleep_enabled, timeout_sec)) = state.ble_static_cache.v2_auto_sleep {
         snap.sleep.auto_sleep_enabled = auto_sleep_enabled;
         snap.sleep.timeout_sec = timeout_sec;
+    } else {
+        let sleep_req = gaia::f31_get_auto_sleep();
+        match ble_gaia_exchange_locked(ble, &sleep_req, timeout_ms).await {
+            Ok(Some(sleep_rsp)) => {
+                if let Ok((auto_sleep_enabled, timeout_sec)) =
+                    gaia::decode_f31_auto_sleep_response(&sleep_rsp)
+                {
+                    snap.sleep.auto_sleep_enabled = auto_sleep_enabled;
+                    snap.sleep.timeout_sec = timeout_sec;
+                    state.ble_static_cache.v2_auto_sleep = Some((auto_sleep_enabled, timeout_sec));
+                }
+            }
+            Err(err @ CoreError::Transport(TransportError::Disconnected)) => return Err(err),
+            _ => {}
+        }
     }
-    let boot_req = gaia::f31_get_boot_config();
-    if let Ok(Some(boot_rsp)) = ble_gaia_exchange_locked(ble, &boot_req, timeout_ms).await
-        && let Ok(boot_cfg) = gaia::decode_f31_boot_config_response(&boot_rsp)
-    {
+
+    if let Some(boot_cfg) = state.ble_static_cache.v2_boot_config.as_ref() {
         snap.boot_default_source = boot_cfg.boot_default_source;
         snap.prompt_tone_muted = boot_cfg.prompt_tone_muted;
         snap.usb_keepalive_enabled = boot_cfg.usb_keepalive_enabled();
+    } else {
+        let boot_req = gaia::f31_get_boot_config();
+        match ble_gaia_exchange_locked(ble, &boot_req, timeout_ms).await {
+            Ok(Some(boot_rsp)) => {
+                if let Ok(boot_cfg) = gaia::decode_f31_boot_config_response(&boot_rsp) {
+                    snap.boot_default_source = boot_cfg.boot_default_source;
+                    snap.prompt_tone_muted = boot_cfg.prompt_tone_muted;
+                    snap.usb_keepalive_enabled = boot_cfg.usb_keepalive_enabled();
+                    state.ble_static_cache.v2_boot_config = Some(boot_cfg);
+                }
+            }
+            Err(err @ CoreError::Transport(TransportError::Disconnected)) => return Err(err),
+            _ => {}
+        }
     }
     Ok(snap)
+}
+
+fn apply_stock_or_lite_ble_query_response(
+    idx: usize,
+    rsp: &[u8],
+    cache: Option<&mut crate::session::BleStaticConfigCache>,
+    snap: &mut DeviceSnapshot,
+    ble_read_lr_reverse: &mut bool,
+) {
+    match idx {
+        0 => {
+            if let Ok(ver) = gaia::decode_f0_firmware_version_response(rsp) {
+                if let Some(c) = cache {
+                    c.legacy_firmware_version = Some(ver.clone());
+                }
+                snap.firmware_version = ver;
+            }
+        }
+        1 => {
+            if let Ok(preset) = gaia::decode_f5_eq_preset_response(rsp) {
+                snap.eq_preset = preset;
+            }
+        }
+        2 => {
+            if let Ok(lr) = gaia::decode_f30_lr_reverse_response(rsp) {
+                if let Some(c) = cache {
+                    c.legacy_lr_reverse = Some(lr);
+                }
+                snap.lr_reverse = lr;
+                *ble_read_lr_reverse = true;
+            }
+        }
+        3 => {
+            if let Ok((enabled, _, _)) = gaia::decode_f14_prompt_tone_response(rsp) {
+                let muted = !enabled;
+                if let Some(c) = cache {
+                    c.legacy_prompt_tone_muted = Some(muted);
+                }
+                snap.prompt_tone_muted = muted;
+            }
+        }
+        4 => {
+            if let Ok(ldac) = gaia::decode_f16_ldac_response(rsp) {
+                if let Some(c) = cache {
+                    c.legacy_ldac_hires = Some(ldac);
+                }
+                snap.ldac_hires = ldac;
+            }
+        }
+        _ => {}
+    }
+}
+
+fn plan_stock_or_lite_ble_queries(
+    cache: Option<&crate::session::BleStaticConfigCache>,
+    snap: &mut DeviceSnapshot,
+    ble_read_lr_reverse: &mut bool,
+) -> [(bool, Vec<u8>); 5] {
+    let need_fw = if snap.firmware_version.is_empty() || snap.firmware_version == "unknown" {
+        if let Some(fw) = cache.and_then(|c| c.legacy_firmware_version.as_ref()) {
+            snap.firmware_version.clone_from(fw);
+            false
+        } else {
+            true
+        }
+    } else {
+        false
+    };
+    let need_lr = if let Some(lr) = cache.and_then(|c| c.legacy_lr_reverse) {
+        snap.lr_reverse = lr;
+        *ble_read_lr_reverse = true;
+        false
+    } else {
+        true
+    };
+    let need_prompt = if let Some(muted) = cache.and_then(|c| c.legacy_prompt_tone_muted) {
+        snap.prompt_tone_muted = muted;
+        false
+    } else {
+        true
+    };
+    let need_ldac = if let Some(ldac) = cache.and_then(|c| c.legacy_ldac_hires) {
+        snap.ldac_hires = ldac;
+        false
+    } else {
+        true
+    };
+    [
+        (need_fw, gaia::f0_get_firmware_version()),
+        (true, gaia::f5_get_eq_preset()),
+        (need_lr, gaia::f30_get_lr_reverse()),
+        (need_prompt, gaia::f14_get_prompt_tone()),
+        (need_ldac, gaia::f16_get_ldac()),
+    ]
 }
 
 async fn populate_stock_or_lite_ble_snapshot(
     ble: &dyn mm3a_transport::BleTransport,
     caps: &DeviceCapabilities,
     timeout_ms: u64,
+    mut cache: Option<&mut crate::session::BleStaticConfigCache>,
     snap: &mut DeviceSnapshot,
 ) -> Result<bool, CoreError> {
     let mut ble_read_lr_reverse = false;
@@ -137,17 +256,8 @@ async fn populate_stock_or_lite_ble_snapshot(
         return Ok(false);
     }
 
+    let queries = plan_stock_or_lite_ble_queries(cache.as_deref(), snap, &mut ble_read_lr_reverse);
     let allow_guard_grace = caps.track == FirmwareTrack::V2Lite;
-    let queries: [(bool, Vec<u8>); 5] = [
-        (
-            snap.firmware_version.is_empty() || snap.firmware_version == "unknown",
-            gaia::f0_get_firmware_version(),
-        ),
-        (true, gaia::f5_get_eq_preset()),
-        (true, gaia::f30_get_lr_reverse()),
-        (true, gaia::f14_get_prompt_tone()),
-        (true, gaia::f16_get_ldac()),
-    ];
 
     for (idx, (should_run, req)) in queries.into_iter().enumerate() {
         if !should_run {
@@ -159,35 +269,13 @@ async fn populate_stock_or_lite_ble_snapshot(
             Err(err) if allow_guard_grace && err.is_ble_guard_non_bt_rejected() => break,
             Err(err) => return Err(err),
         };
-        match idx {
-            0 => {
-                if let Ok(ver) = gaia::decode_f0_firmware_version_response(&rsp) {
-                    snap.firmware_version = ver;
-                }
-            }
-            1 => {
-                if let Ok(preset) = gaia::decode_f5_eq_preset_response(&rsp) {
-                    snap.eq_preset = preset;
-                }
-            }
-            2 => {
-                if let Ok(lr) = gaia::decode_f30_lr_reverse_response(&rsp) {
-                    snap.lr_reverse = lr;
-                    ble_read_lr_reverse = true;
-                }
-            }
-            3 => {
-                if let Ok((enabled, _, _)) = gaia::decode_f14_prompt_tone_response(&rsp) {
-                    snap.prompt_tone_muted = !enabled;
-                }
-            }
-            4 => {
-                if let Ok(ldac) = gaia::decode_f16_ldac_response(&rsp) {
-                    snap.ldac_hires = ldac;
-                }
-            }
-            _ => {}
-        }
+        apply_stock_or_lite_ble_query_response(
+            idx,
+            &rsp,
+            cache.as_deref_mut(),
+            snap,
+            &mut ble_read_lr_reverse,
+        );
     }
 
     Ok(ble_read_lr_reverse)
@@ -201,7 +289,7 @@ async fn populate_stock_or_lite_ble_snapshot(
 /// 因此优先读取 `F23` 判定真实输入源，一旦确认处于非蓝牙背景态或收到守卫拒绝即优雅跳过非 `F23` 查询，
 /// 避免级联快照硬失败。
 pub(crate) async fn read_stock_or_lite_snapshot_locked(
-    state: &SessionState,
+    state: &mut SessionState,
     caps: &DeviceCapabilities,
     timing: ControllerTiming,
     fw_version: &str,
@@ -250,7 +338,8 @@ pub(crate) async fn read_stock_or_lite_snapshot_locked(
     let ble_read_lr_reverse =
         if let Some(ble) = state.ble.as_deref().filter(|ble| ble.is_connected()) {
             let timeout_ms = ble_mandatory_read_timeout_ms(timing.hid_read_timeout_ms);
-            populate_stock_or_lite_ble_snapshot(ble, caps, timeout_ms, &mut snap).await?
+            let cache_opt = (!has_hid).then_some(&mut state.ble_static_cache);
+            populate_stock_or_lite_ble_snapshot(ble, caps, timeout_ms, cache_opt, &mut snap).await?
         } else {
             false
         };

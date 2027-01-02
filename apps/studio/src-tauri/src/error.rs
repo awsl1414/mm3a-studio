@@ -615,6 +615,12 @@ fn map_core_guard_error(err: &CoreError, message: &str) -> Option<CommandError> 
             Some(json!({ "reason": "acm_i2c_debug_guard" })),
         ));
     }
+    if err.is_bt_stack_powered_down() {
+        return Some(CommandError::invalid_args(
+            message,
+            Some(json!({ "reason": "bt_stack_powered_down" })),
+        ));
+    }
     if err.is_acm_i2c_nack() {
         return Some(CommandError::transport_io(
             message,

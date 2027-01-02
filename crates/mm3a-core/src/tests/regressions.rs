@@ -847,11 +847,10 @@ impl BleTransport for BlackoutFirmwareMockBle {
                 && pdu_vec[2] == GaiaFeature::AudioResource.request_byte()
                 && pdu_vec[3] == gaia_ops::F23_SET_INPUT_SOURCE
                 && pdu_vec[4] == InputSource::Usb.as_u8()
-                && !self.usb_keepalive_armed.load(Ordering::Acquire)
             {
-                self.bt_off_triggered.store(true, Ordering::Release);
-                self.connected.store(false, Ordering::Release);
-                return Err(TransportError::Disconnected);
+                // 对齐实机 v2-full 固件 module_pop_guard.S::v2_f23_ble_usb_keepalive（W149-FW）：
+                // BLE F23 SET USB 路径内原子武装易失 USB 保活，不依赖宿主额外下发 F31 op 0x09。
+                self.usb_keepalive_armed.store(true, Ordering::Release);
             }
 
             BleTransport::write_gaia(&self.inner, &pdu_vec).await?;
@@ -966,9 +965,83 @@ async fn pure_ble_rapid_20_switches_under_950ms_blackout_reuses_keepalive_withou
         assert!(!ble.bt_off_triggered.load(Ordering::Acquire));
     }
 
-    // 8 次切入 USB 仅在首次执行了 1 次 F31 op 0x08 + op 0x09，其余 7 次命中 RAM 缓存单包直发！
-    assert_eq!(ble.f31_boot_read_count.load(Ordering::Acquire), 1);
-    assert_eq!(ble.f31_boot_write_count.load(Ordering::Acquire), 1);
+    // 8 次切入 USB 均直接单包 F23 SET USB，0 次额外 F31 op 0x08/0x09，绝不污染 0x2BBE3 NVRAM 镜像！
+    assert_eq!(ble.f31_boot_read_count.load(Ordering::Acquire), 0);
+    assert_eq!(ble.f31_boot_write_count.load(Ordering::Acquire), 0);
+    assert!(ble.usb_keepalive_armed.load(Ordering::Acquire));
     assert_eq!(ctrl.transport_status().await, (false, true));
     assert!(ctrl.is_in_input_switch_quiet_window());
+}
+
+#[tokio::test]
+async fn bug_fw5_usb_only_without_keepalive_guards_live_bt_actions_while_allowing_persist_and_keepalive()
+ {
+    // 1. 纯 USB 有线模式（has_hid && !has_ble）且 usb_keepalive == false：
+    //    硬件 BT 协议栈已下电，实时蓝牙栈命令（配对/清 PDL/临时游戏模式）必须以结构化错误干净拦截。
+    let usb_mock = Arc::new(InMemoryMockTransport::new(FirmwareTrack::V2Full));
+    let ctrl = Mm3aController::with_timing(
+        Some(usb_mock.clone()),
+        None,
+        ControllerTiming::fast_for_tests(),
+    );
+    ctrl.probe_capabilities().await.unwrap();
+
+    assert!(
+        ctrl.bt_enter_pairing()
+            .await
+            .unwrap_err()
+            .is_bt_stack_powered_down()
+    );
+    assert!(
+        ctrl.bt_clear_pdl()
+            .await
+            .unwrap_err()
+            .is_bt_stack_powered_down()
+    );
+    assert!(
+        ctrl.set_bt_game_mode(true)
+            .await
+            .unwrap_err()
+            .is_bt_stack_powered_down()
+    );
+    assert_eq!(usb_mock.bt_pairing_trigger_count(), 0);
+    assert_eq!(usb_mock.bt_pdl_clear_count(), 0);
+
+    // 2. 持久化写入（PersistenceMode::Persistent）仍允许落盘供下次蓝牙模式生效。
+    let (gm_on, _) = ctrl
+        .set_bt_game_mode_with_persistence(true, PersistenceMode::Persistent)
+        .await
+        .unwrap();
+    assert!(gm_on);
+
+    // 3. 开启 USB 蓝牙保活后，全部实时蓝牙操作立即放行。
+    let _ = ctrl
+        .set_boot_config_with_persistence(
+            None,
+            V2_FLAG_USB_KEEPALIVE,
+            V2_FLAG_USB_KEEPALIVE,
+            PersistenceMode::Persistent,
+        )
+        .await
+        .unwrap();
+    ctrl.bt_enter_pairing().await.unwrap();
+    ctrl.bt_clear_pdl().await.unwrap();
+    let (gm_off, _) = ctrl
+        .set_bt_game_mode_with_persistence(false, PersistenceMode::Temporary)
+        .await
+        .unwrap();
+    assert!(!gm_off);
+    assert_eq!(usb_mock.bt_pairing_trigger_count(), 1);
+    assert_eq!(usb_mock.bt_pdl_clear_count(), 1);
+
+    // 4. 新建控制器连上已持久化开启 usb_keepalive 的硬件（本地尚未调用 read_boot_config）：
+    //    主动查 HID 0x29 确认保活已开后直接放行，绝不误拦截。
+    let fresh_ctrl = Mm3aController::with_timing(
+        Some(usb_mock.clone()),
+        None,
+        ControllerTiming::fast_for_tests(),
+    );
+    fresh_ctrl.probe_capabilities().await.unwrap();
+    fresh_ctrl.bt_enter_pairing().await.unwrap();
+    assert_eq!(usb_mock.bt_pairing_trigger_count(), 2);
 }

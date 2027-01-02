@@ -5,8 +5,7 @@ use std::time::Duration;
 
 use mm3a_protocol::{
     DeviceCapabilities, FirmwareTrack, HidCommand, InputSource, PersistenceMode, ProtocolError,
-    SwitchFeature, V2_FLAG_USB_KEEPALIVE, gaia, hid, switch_persistence_policy,
-    switch_persistence_policy_for_track,
+    SwitchFeature, gaia, hid, switch_persistence_policy, switch_persistence_policy_for_track,
 };
 use mm3a_transport::TransportError;
 use tokio::time::Instant;
@@ -135,7 +134,7 @@ where
 }
 
 pub(crate) async fn set_lr_reverse_with_persistence_locked(
-    state: &SessionState,
+    state: &mut SessionState,
     caps: &DeviceCapabilities,
     timing: ControllerTiming,
     reversed: bool,
@@ -154,6 +153,9 @@ pub(crate) async fn set_lr_reverse_with_persistence_locked(
         });
     }
     let resolved = track_policy.resolve(Some(persistence))?;
+    // 写入前先失效纯 BLE 静态配置缓存，避免写失败/超时后残留旧配置。
+    state.ble_static_cache.v2_boot_config = None;
+    state.ble_static_cache.legacy_lr_reverse = None;
     if caps.supports_hid_lr_reverse
         && let Some(hid) = state.hid.as_deref()
     {
@@ -207,11 +209,14 @@ pub(crate) async fn set_lr_reverse_with_persistence_locked(
             actual: actual.to_string(),
         });
     }
+    if state.hid.is_none() && !caps.supports_ble_gaia_f31 {
+        state.ble_static_cache.legacy_lr_reverse = Some(actual);
+    }
     Ok(())
 }
 
 pub(crate) async fn set_lr_reverse_locked(
-    state: &SessionState,
+    state: &mut SessionState,
     caps: &DeviceCapabilities,
     timing: ControllerTiming,
     reversed: bool,
@@ -226,44 +231,14 @@ pub(crate) async fn set_lr_reverse_locked(
     .await
 }
 
-/// 纯 BLE 首次切至 USB DAC 前，在 `v2-full+` 上以 `Temporary` 模式武装 RAM `V2_FLAG_USB_KEEPALIVE`。
-async fn ensure_ble_usb_keepalive_ram_armed_locked(
-    state: &mut SessionState,
-    caps: &DeviceCapabilities,
-    timing: ControllerTiming,
-) -> Result<(), CoreError> {
-    if state.hid.is_some() || !caps.supports_ble_gaia_f31 || state.usb_keepalive_ram_armed {
-        return Ok(());
+/// 纯 BLE 切至 USB DAC 后的本地易失保活态同步：
+/// `v2-full` / `v2-debug` 固件在 `F23 SET USB` 路径内已通过 `v2_f23_ble_usb_keepalive`
+/// 原子武装易失 BLE USB 保活（W149-FW 使用独立易失位 `0x2BBDF bit 3`，零污染 `0x2BBE3` NVRAM 镜像），
+/// 宿主严禁再额外下发 `F31 op 0x09 persist=0` 污染 `v2_cfg_t` 镜像，杜绝后续持久保存将保活位泄漏至 Flash `0xC0`。
+fn mark_ble_usb_keepalive_ram_armed_after_f23(state: &mut SessionState, caps: &DeviceCapabilities) {
+    if state.hid.is_none() && caps.supports_ble_gaia_f31 {
+        state.usb_keepalive_ram_armed = true;
     }
-    let Some(ble) = state.ble.as_deref() else {
-        return Err(CoreError::BleNotConnected);
-    };
-    let boot_cfg = ble_input_switch_exchange_with_retry(
-        ble,
-        &gaia::f31_get_boot_config(),
-        "GAIA F31 op 0x08 BOOT_CONFIG",
-        timing,
-        gaia::decode_f31_boot_config_response,
-    )
-    .await?;
-    if !boot_cfg.usb_keepalive_enabled() {
-        let arm_pdu = gaia::f31_set_boot_config_with_persistence(
-            boot_cfg.boot_default_source,
-            V2_FLAG_USB_KEEPALIVE,
-            V2_FLAG_USB_KEEPALIVE,
-            PersistenceMode::Temporary,
-        )?;
-        let _ = ble_input_switch_exchange_with_retry(
-            ble,
-            &arm_pdu,
-            "GAIA F31 op 0x09 BOOT_CONFIG",
-            timing,
-            gaia::decode_f31_boot_config_response,
-        )
-        .await?;
-    }
-    state.usb_keepalive_ram_armed = true;
-    Ok(())
 }
 
 /// 在持有单拥有者会话锁期间执行一次输入源切换：
@@ -289,6 +264,7 @@ pub(crate) async fn set_input_source_locked(
                 // 主动卸载即将失效的 HID 句柄以防下一次快速连切继续写向死句柄。
                 if source != InputSource::Usb {
                     state.hid = None;
+                    state.invalidate_ble_static_cache();
                     state
                         .hid_vu_v21_support
                         .store(HID_VU_V21_UNKNOWN, Ordering::Release);
@@ -310,6 +286,7 @@ pub(crate) async fn set_input_source_locked(
                         "USB HID 切源写入失败，仅卸载失效 HID 句柄并在当次调用内透明回落至 BLE GAIA F23"
                     );
                     state.hid = None;
+                    state.invalidate_ble_static_cache();
                     state
                         .hid_vu_v21_support
                         .store(HID_VU_V21_UNKNOWN, Ordering::Release);
@@ -333,9 +310,6 @@ pub(crate) async fn set_input_source_locked(
             tokio::time::sleep(remaining).await;
             record_user_control_op();
         }
-        if source == InputSource::Usb {
-            ensure_ble_usb_keepalive_ram_armed_locked(state, caps, timing).await?;
-        }
         let Some(ble) = state.ble.as_deref() else {
             return Err(CoreError::BleNotConnected);
         };
@@ -348,6 +322,10 @@ pub(crate) async fn set_input_source_locked(
             gaia::decode_f23_set_input_source_response,
         )
         .await?;
+        if source == InputSource::Usb {
+            mark_ble_usb_keepalive_ram_armed_after_f23(state, caps);
+        }
+        state.ble_static_cache.clear_legacy_controls();
         state.last_ble_input_switch_at = Some(Instant::now());
         state.last_ble_input_switch_target = Some(source);
         // 切源完成后激活 >= 2,000 ms 后台轮询静默保护窗，防止后台快照/VU 刷新灌满固件 4 槽 RX 队列。

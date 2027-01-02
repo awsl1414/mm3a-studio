@@ -365,6 +365,81 @@ fn notify_ota_exit_blocked(app: &AppHandle) {
     }
 }
 
+fn sync_main_visibility(app: &AppHandle, visible: bool) {
+    if let Some(st) = app.try_state::<StudioState>() {
+        let (was_main, was_any) = st.set_main_window_visible(visible);
+        if visible && (!was_any || !was_main) {
+            crate::services::discovery_loop::notify_foreground_resume();
+        } else if !visible && was_any && !st.is_any_window_visible() {
+            crate::services::discovery_loop::notify_window_visibility_changed();
+        }
+    }
+}
+
+fn sync_popover_visibility(app: &AppHandle, visible: bool) {
+    if let Some(st) = app.try_state::<StudioState>() {
+        let (_was_popover, was_any) = st.set_popover_window_visible(visible);
+        if visible && !was_any {
+            crate::services::discovery_loop::notify_foreground_resume();
+        } else if !visible && was_any && !st.is_any_window_visible() {
+            crate::services::discovery_loop::notify_window_visibility_changed();
+        }
+    }
+}
+
+fn is_window_effectively_visible(app: &AppHandle, label: &str) -> bool {
+    app.get_webview_window(label)
+        .is_some_and(|w| w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(false))
+}
+
+/// 将 Tauri 桌面端窗口事件同步到 `StudioState` 可见性原子位与后台轮询控制器：
+/// - 全部窗口隐藏/最小化时暂停纯 BLE 后台轮询与 VU 遥测；
+/// - 窗口恢复显现/聚焦时立即触发前景补采并重置断连 BLE 扫描指数退避。
+pub fn sync_desktop_window_visibility_on_run_event(app: &AppHandle, event: &tauri::RunEvent) {
+    let tauri::RunEvent::WindowEvent {
+        label,
+        event: win_event,
+        ..
+    } = event
+    else {
+        return;
+    };
+    if label != MAIN_WINDOW_LABEL && label != POPOVER_WINDOW_LABEL {
+        return;
+    }
+    match win_event {
+        WindowEvent::Focused(true) => {
+            if label == MAIN_WINDOW_LABEL {
+                sync_main_visibility(app, is_window_effectively_visible(app, MAIN_WINDOW_LABEL));
+            } else {
+                sync_popover_visibility(
+                    app,
+                    is_window_effectively_visible(app, POPOVER_WINDOW_LABEL),
+                );
+            }
+            crate::services::discovery_loop::reset_disconnected_ble_scan_backoff();
+        }
+        WindowEvent::Focused(false) | WindowEvent::Resized(_) | WindowEvent::Moved(_) => {
+            if label == MAIN_WINDOW_LABEL {
+                sync_main_visibility(app, is_window_effectively_visible(app, MAIN_WINDOW_LABEL));
+            } else {
+                sync_popover_visibility(
+                    app,
+                    is_window_effectively_visible(app, POPOVER_WINDOW_LABEL),
+                );
+            }
+        }
+        WindowEvent::Destroyed => {
+            if label == MAIN_WINDOW_LABEL {
+                sync_main_visibility(app, false);
+            } else {
+                sync_popover_visibility(app, false);
+            }
+        }
+        _ => {}
+    }
+}
+
 fn attach_main_close_interceptor(app: &AppHandle, main_window: &WebviewWindow) {
     let main_for_close = main_window.clone();
     let app_for_close = app.clone();
@@ -386,12 +461,15 @@ fn attach_main_close_interceptor(app: &AppHandle, main_window: &WebviewWindow) {
                 CloseOrQuitDecision::HideMainToTray => {
                     api.prevent_close();
                     let _ = main_for_close.hide();
+                    sync_main_visibility(&app_for_close, false);
                     let app_notify = app_for_close.clone();
                     tauri::async_runtime::spawn(
                         crate::notifications::notify_first_minimize_to_tray_async(app_notify),
                     );
                 }
                 CloseOrQuitDecision::AllowClose | CloseOrQuitDecision::ExitApp => {
+                    sync_main_visibility(&app_for_close, false);
+                    sync_popover_visibility(&app_for_close, false);
                     crate::mascot::destroy_mascot_window(&app_for_close);
                     if let Some(popover) = app_for_close.get_webview_window(POPOVER_WINDOW_LABEL) {
                         let _ = popover.hide();
@@ -496,6 +574,7 @@ pub fn show_popover_window(app: &AppHandle) -> Result<(), CommandError> {
         .map_err(|err| CommandError::internal(format!("显示托盘浮窗失败：{err}")))?;
     let _ = window.unminimize();
     let _ = window.set_focus();
+    sync_popover_visibility(app, true);
     crate::mascot::on_popover_visibility_changed(app, true);
     Ok(())
 }
@@ -505,6 +584,7 @@ pub fn hide_popover_window(app: &AppHandle) -> Result<(), CommandError> {
         popover
             .hide()
             .map_err(|err| CommandError::internal(format!("隐藏托盘浮窗失败：{err}")))?;
+        sync_popover_visibility(app, false);
         crate::mascot::on_popover_visibility_changed(app, false);
     }
     Ok(())
@@ -612,6 +692,7 @@ pub fn notify_main_window_ready(app: &AppHandle) -> bool {
         let _ = main_window.unminimize();
         let _ = main_window.set_focus();
     }
+    sync_main_visibility(app, true);
     tracing::info!(should_focus, "主窗口首帧就绪并完成展现");
     schedule_post_ready_prewarm(app);
     true
@@ -679,6 +760,7 @@ pub fn focus_main_window_tab(app: &AppHandle, tab: Option<&str>) -> Result<(), C
         let _ = main.show();
         let _ = main.unminimize();
         let _ = main.set_focus();
+        sync_main_visibility(app, true);
         schedule_post_ready_prewarm(app);
     } else {
         let rebuilt = build_rebuilt_main_window(app, strings.main_window_title)?;
@@ -776,6 +858,7 @@ fn show_tray_popover(
         let _ = window.show();
         let _ = window.unminimize();
         let _ = window.set_focus();
+        sync_popover_visibility(app, true);
         crate::mascot::on_popover_visibility_changed(app, true);
     }
 }
@@ -804,12 +887,14 @@ fn toggle_tray_popover(
                 position_popover_window(&window, is_wayland);
                 let _ = window.show();
                 let _ = window.set_focus();
+                sync_popover_visibility(app, true);
                 crate::mascot::on_popover_visibility_changed(app, true);
             }
         }
         PopoverAction::Hide => {
             if let Some(window) = app.get_webview_window(POPOVER_WINDOW_LABEL) {
                 let _ = window.hide();
+                sync_popover_visibility(app, false);
                 crate::mascot::on_popover_visibility_changed(app, false);
             }
         }
@@ -849,6 +934,7 @@ fn attach_popover_window_events(
             };
             if should_hide {
                 let _ = popover_for_blur.hide();
+                sync_popover_visibility(&app_for_blur, false);
                 crate::mascot::on_popover_visibility_changed(&app_for_blur, false);
             }
         }

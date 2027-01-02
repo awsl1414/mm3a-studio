@@ -95,7 +95,12 @@ pub struct StudioState {
     pub(crate) allow_preview: bool,
     pub(crate) enable_native_discovery: bool,
     pub(crate) discovery_lock: tokio::sync::Mutex<()>,
+    /// 后台发现锁内是否正执行慢速 BLE 扫描。
     pub(crate) ble_scan_in_progress: AtomicBool,
+    /// 主窗口当前是否可见且未最小化（用于纯 BLE 隐藏时跳过 VU GATT 轮询与后台暂停）。
+    pub(crate) main_window_visible: AtomicBool,
+    /// 托盘快捷控制浮窗当前是否可见（与主窗共同决定 `is_any_window_visible()`）。
+    pub(crate) popover_window_visible: AtomicBool,
     pub(crate) auto_reconnect_in_flight: AtomicBool,
     /// 纯 BLE 模式下连续 `ble_timeout` 硬超时计数器：用于防止单次固件忙超时误杀健康 BLE 连接。
     pub(crate) consecutive_ble_timeouts: AtomicU32,
@@ -271,6 +276,32 @@ impl StudioState {
 
     pub(crate) fn set_peq_bands_hydrated(&self, hydrated: bool) {
         self.peq_bands_hydrated.store(hydrated, Ordering::Release);
+    }
+
+    /// 主窗口是否可见且未最小化（纯 BLE 下隐藏时跳过 `read_vu_telemetry()` 节省 GATT 通道）。
+    pub fn is_main_window_visible(&self) -> bool {
+        self.main_window_visible.load(Ordering::Acquire)
+    }
+
+    /// 任一 Studio 控制窗口（`main` 或 `popover`）是否可见（全隐藏时暂停纯 BLE 后台轮询与断连主动 BLE 扫描）。
+    pub fn is_any_window_visible(&self) -> bool {
+        self.main_window_visible.load(Ordering::Acquire)
+            || self.popover_window_visible.load(Ordering::Acquire)
+    }
+
+    /// 更新主窗口可见性，返回更新前 `(was_main_visible, was_any_visible)` 供调用方判定「隐→显」前景唤醒。
+    pub fn set_main_window_visible(&self, visible: bool) -> (bool, bool) {
+        let was_any = self.is_any_window_visible();
+        let was_main = self.main_window_visible.swap(visible, Ordering::AcqRel);
+        (was_main, was_any)
+    }
+
+    /// 更新托盘浮窗可见性，返回更新前 `(was_popover_visible, was_any_visible)`。
+    #[cfg(any(desktop, test))]
+    pub fn set_popover_window_visible(&self, visible: bool) -> (bool, bool) {
+        let was_any = self.is_any_window_visible();
+        let was_popover = self.popover_window_visible.swap(visible, Ordering::AcqRel);
+        (was_popover, was_any)
     }
 
     pub(crate) fn transition_disconnected_if_needed(
