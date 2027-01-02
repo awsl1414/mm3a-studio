@@ -251,13 +251,17 @@ export default s;
     },
   );
 
-  // 2) 存量棘轮文件超限 -> 阻断；等于或低于上限 -> 放行
-  const legacyFile = 'apps/studio/src/components/__tests__/W150UiStyleChain.test.ts';
-  assert.equal(SOURCE_GREP_TEST_RATCHET.get(legacyFile)?.maxCalls, 2);
+  // 2) 存量 legacy-source-grep 已清零，仅保留 3 个合法 static-contract 静态契约扫描器，且同样受只降不升棘轮锁死
+  const legacyEntries = [...SOURCE_GREP_TEST_RATCHET.values()].filter(
+    (entry) => entry.category === 'legacy-source-grep',
+  );
+  assert.equal(legacyEntries.length, 0);
+  const contractFile = 'apps/studio/src/lib/__tests__/ipc-commands-contract.test.ts';
+  assert.equal(SOURCE_GREP_TEST_RATCHET.get(contractFile)?.maxCalls, 2);
 
   withTempProject(
     {
-      [legacyFile]: `
+      [contractFile]: `
 import { readFileSync } from 'node:fs';
 const a = readFileSync('a', 'utf8');
 const b = readFileSync('b', 'utf8');
@@ -275,7 +279,7 @@ export { a, b, c };
 
   withTempProject(
     {
-      [legacyFile]: `
+      [contractFile]: `
 import { readFileSync } from 'node:fs';
 // 注释里的 readFileSync('ignored', 'utf8') 不计入
 const a = readFileSync('a', 'utf8');

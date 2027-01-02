@@ -85,8 +85,8 @@ mm3a-studio/
 │   ├── mm3a-daemon/             # 本地单拥有者守护进程（Unix Socket 0600 / Windows Named Pipe NDJSON RPC）
 │   └── mm3a-cli/                # 独立 CLI 客户端（DeviceBackend + 稳定 --json 信封）
 ├── firmware/
-│   ├── baselines/               # manifest.json 唯一真相源（29 洞位 / 79 锚点 / NVRAM / 禁令）与 UPSTREAM_UPDATE_SOP.md
-│   ├── patches/                 # src/*.S、ld/、profiles/{v2-lite,v2-full,v2-debug}.toml 与确定性预编译 bundles/*.json（77/110/115 补丁）
+│   ├── baselines/               # manifest.json 唯一真相源（29 洞位 / 83 锚点 / NVRAM / 禁令）与 UPSTREAM_UPDATE_SOP.md
+│   ├── patches/                 # src/*.S、ld/、profiles/{v2-lite,v2-full,v2-debug}.toml 与确定性预编译 bundles/*.json（79/114/119 补丁）
 │   └── tools/                   # build_patch.py、check_upstream_firmware.py、mm3a_unicorn_verify.py（unicorn_verify/ 模块包）与单测
 ├── packaging/                   # 全 5 平台系统集成与打包配置（Linux / macOS / Windows / Android / iOS）
 ├── docs/                        # 唯一真相源权威文档套件（含 REAL_DEVICE_VERIFICATION_SOP.md）

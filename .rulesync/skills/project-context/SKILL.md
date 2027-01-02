@@ -14,7 +14,7 @@ description: 快速汇总 mm3a-studio 的单一职责文档地图、三层规则
    - `docs/REAL_DEVICE_VERIFICATION_SOP.md`：真机全量验证与排查规程；
    - `docs/RELEASE_SIGNING.md`：发布签名、公证与自动更新清单规程；
    - `packaging/android/ANDROID_BUILD.md`：Android BLE/USB OTG 构建指南；
-   - `firmware/baselines/manifest.json` & `firmware/baselines/UPSTREAM_UPDATE_SOP.md`：机器可读官方固件基线（29 洞 / 79 锚点）、NVRAM、禁令与上游跟进 SOP；
+   - `firmware/baselines/manifest.json` & `firmware/baselines/UPSTREAM_UPDATE_SOP.md`：机器可读官方固件基线（29 洞 / 83 锚点）、NVRAM、禁令与上游跟进 SOP；
    - `docs/VISUAL_DESIGN_AND_EASTER_EGGS.md` & `docs/INTERACTION_AND_UX_SPEC.md`：三主题语义色板、原创声学助教、彩蛋与全局交互规范。
 
 2. **三层 Agent 治理与 OpenSpec 规格体系**：

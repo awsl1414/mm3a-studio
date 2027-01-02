@@ -10,7 +10,7 @@ use mm3a_core::{
 use mm3a_protocol::{DeviceSnapshot, InputSource};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::sync::{broadcast, watch};
+use tokio::sync::{Notify, broadcast, watch};
 
 use crate::protocol::{
     EventTopic, OtaSessionStatus, RequestId, RpcErrorCode, RpcErrorObject, RpcEvent, RpcResponse,
@@ -116,9 +116,23 @@ impl DaemonRuntime {
             Ok(p) => p,
             Err(err) => return RpcResponse::err(id, rev, err),
         };
+        if self.is_shutting_down() {
+            return RpcResponse::err(
+                id,
+                rev,
+                RpcErrorObject {
+                    code: RpcErrorCode::OtaPreflightFailed,
+                    message: "守护进程正在优雅退出，拒绝启动新的 BLE FF15 OTA 刷写会话".to_owned(),
+                    recoverable: true,
+                    details: Some(json!({ "reason": "daemon_shutting_down" })),
+                },
+            );
+        }
         // 单次持锁原子预占 in_progress=true，消除并发两次 ota.start 的 TOCTOU 竞态；
         // 后续任意前置检查失败或刷写任务结束/异常取消均经 RAII Drop 在 disconnect_ble() 之后释放。
-        let Some(in_progress_guard) = OtaInProgressGuard::try_acquire(&self.ota_status) else {
+        let Some(in_progress_guard) =
+            OtaInProgressGuard::try_acquire(&self.ota_status, &self.ota_idle_notify)
+        else {
             return RpcResponse::err(
                 id,
                 rev,
@@ -130,6 +144,19 @@ impl DaemonRuntime {
                 },
             );
         };
+        if self.is_shutting_down() {
+            drop(in_progress_guard);
+            return RpcResponse::err(
+                id,
+                rev,
+                RpcErrorObject {
+                    code: RpcErrorCode::OtaPreflightFailed,
+                    message: "守护进程正在优雅退出，拒绝启动新的 BLE FF15 OTA 刷写会话".to_owned(),
+                    recoverable: true,
+                    details: Some(json!({ "reason": "daemon_shutting_down" })),
+                },
+            );
+        }
         if let Err(err) = self.check_ota_transport_preflight().await {
             return RpcResponse::err(id, rev, err);
         }
@@ -225,7 +252,7 @@ fn spawn_ota_flash_task(
     ctx: OtaPreFlightContext,
     cfg: OtaConfig,
     progress_tx: watch::Sender<OtaProgress>,
-    mut in_progress_guard: OtaInProgressGuard,
+    in_progress_guard: OtaInProgressGuard,
 ) {
     tokio::spawn(async move {
         let outcome = controller
@@ -268,7 +295,7 @@ fn spawn_ota_flash_task(
         };
         st.in_progress = false;
         drop(st);
-        in_progress_guard.disarm();
+        in_progress_guard.finish();
 
         if let Some(reason) = disconnect_reason {
             let rev = bump_atomic_revision(&revision);
@@ -288,11 +315,15 @@ fn spawn_ota_flash_task(
 
 struct OtaInProgressGuard {
     status: Arc<Mutex<OtaSessionStatus>>,
+    idle_notify: Arc<Notify>,
     armed: bool,
 }
 
 impl OtaInProgressGuard {
-    fn try_acquire(status: &Arc<Mutex<OtaSessionStatus>>) -> Option<Self> {
+    fn try_acquire(
+        status: &Arc<Mutex<OtaSessionStatus>>,
+        idle_notify: &Arc<Notify>,
+    ) -> Option<Self> {
         let mut st = status
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -303,12 +334,14 @@ impl OtaInProgressGuard {
         drop(st);
         Some(Self {
             status: Arc::clone(status),
+            idle_notify: Arc::clone(idle_notify),
             armed: true,
         })
     }
 
-    fn disarm(&mut self) {
+    fn finish(mut self) {
         self.armed = false;
+        self.idle_notify.notify_waiters();
     }
 }
 
@@ -320,6 +353,8 @@ impl Drop for OtaInProgressGuard {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             st.in_progress = false;
+            drop(st);
+            self.idle_notify.notify_waiters();
         }
     }
 }

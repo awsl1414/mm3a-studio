@@ -43,24 +43,18 @@ export const MAX_RUST_FILE_LINES = 800;
 
 /** 存量超 800 L 生产 `.rs` 文件的显式递减棘轮上限（只准降不准涨，拆完即移除）。 */
 export const RUST_FILE_LINE_RATCHET_LIMITS = new Map([
-  ['crates/mm3a-protocol/src/gaia.rs', 1594],
-  ['crates/mm3a-protocol/src/hid.rs', 1591],
-  ['apps/studio/src-tauri/src/dev_debug.rs', 1512],
-  ['apps/studio/src-tauri/src/commands.rs', 1502],
-  ['apps/studio/src-tauri/src/automation_runtime.rs', 1465],
-  ['apps/studio/src-tauri/src/tray.rs', 1239],
-  ['apps/studio/src-tauri/src/power_events.rs', 1201],
-  ['crates/mm3a-community/src/credentials.rs', 1127],
-  ['apps/studio/src-tauri/src/updater.rs', 1105],
-  ['crates/mm3a-ai/src/config.rs', 1014],
+  ['crates/mm3a-protocol/src/gaia.rs', 1589],
+  ['apps/studio/src-tauri/src/dev_debug.rs', 1510],
+  ['crates/mm3a-protocol/src/hid.rs', 1495],
+  ['apps/studio/src-tauri/src/commands.rs', 1435],
+  ['apps/studio/src-tauri/src/automation_runtime.rs', 1342],
+  ['apps/studio/src-tauri/src/tray.rs', 1055],
+  ['apps/studio/src-tauri/src/updater.rs', 1034],
   ['apps/studio/src-tauri/src/dto.rs', 978],
-  ['apps/studio/src-tauri/src/ai.rs', 974],
-  ['crates/mm3a-community/src/auth.rs', 932],
-  ['crates/mm3a-core/src/prefs.rs', 904],
-  ['apps/studio/src-tauri/src/error.rs', 903],
-  ['apps/studio/src-tauri/src/services/ota_service.rs', 856],
-  ['crates/mm3a-storage/src/blobs.rs', 852],
-  ['crates/mm3a-core/src/probe.rs', 834],
+  ['apps/studio/src-tauri/src/power_events.rs', 903],
+  ['apps/studio/src-tauri/src/ai.rs', 897],
+  ['apps/studio/src-tauri/src/error.rs', 879],
+  ['apps/studio/src-tauri/src/services/ota_service.rs', 839],
 ]);
 
 /** 允许在生产代码中调用 `block_on` 的显式白名单（文件路径 -> 最大允许处数；当前 0 处）。 */

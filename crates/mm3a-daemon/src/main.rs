@@ -98,8 +98,10 @@ async fn main() -> ExitCode {
     }
 
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let runtime_for_signal = Arc::clone(&runtime);
     tokio::spawn(async move {
         wait_for_shutdown_signal().await;
+        let _ = drain_ota_before_shutdown(&runtime_for_signal, SHUTDOWN_OTA_HOLD_MAX_WAIT).await;
         let _ = shutdown_tx.send(true);
     });
 
@@ -118,6 +120,10 @@ async fn main() -> ExitCode {
     if let Some(handle) = watcher_handle {
         handle.abort();
         let _ = tokio::time::timeout(Duration::from_millis(500), handle).await;
+    }
+    // 若服务器因非信号路径提前退出而此时仍有 OTA 刷写或 5 秒保连活跃，同样执行有界等待后再断开 BLE。
+    if !runtime.is_shutting_down() && runtime.is_ota_in_progress() {
+        let _ = drain_ota_before_shutdown(&runtime, SHUTDOWN_OTA_HOLD_MAX_WAIT).await;
     }
     // 优雅退出前显式断开并释放底层 BLE GATT 连接，防止进程退出遗留悬空外设连接。
     let _ = tokio::time::timeout(
@@ -318,6 +324,32 @@ fn spawn_native_hotplug_watcher(
     })
 }
 
+/// 优雅退出时等待活跃 BLE `FF15` OTA（含 5 秒 `post_commit_hold` 保连期）安全收敛的最大有界时长。
+const SHUTDOWN_OTA_HOLD_MAX_WAIT: Duration = Duration::from_secs(30);
+
+/// 收到退出信号后先标记停机并等待进行中的 OTA 刷写 / 5 秒 `post_commit_hold` 安全收敛（有界超时），
+/// 再触发服务器退出广播，避免 Ctrl-C / SIGTERM 在保连期提前切断 BLE 连接。
+async fn drain_ota_before_shutdown(runtime: &DaemonRuntime, max_wait: Duration) -> bool {
+    runtime.begin_shutdown();
+    if !runtime.is_ota_in_progress() {
+        return true;
+    }
+    eprintln!(
+        "[mm3a-daemon] 收到退出信号，检测到 BLE FF15 OTA 刷写或 5s 保连进行中，等待安全收敛（上限 {}s）...",
+        max_wait.as_secs().max(1)
+    );
+    let drained = runtime.wait_for_ota_idle(max_wait).await;
+    if drained {
+        eprintln!("[mm3a-daemon] OTA 刷写与保连已安全收敛，继续优雅退出。");
+    } else {
+        eprintln!(
+            "[mm3a-daemon] 等待 OTA 收敛达到上限 {}s，强制继续退出流程。",
+            max_wait.as_secs().max(1)
+        );
+    }
+    drained
+}
+
 async fn wait_for_shutdown_signal() {
     #[cfg(unix)]
     {
@@ -394,5 +426,24 @@ mod tests {
             false,
             &mut deferred
         ));
+    }
+
+    #[tokio::test]
+    async fn drain_ota_before_shutdown_is_immediate_when_idle_and_blocks_new_ota() {
+        let runtime = DaemonRuntime::new(DaemonConfig::default());
+        let started = Instant::now();
+        let drained = drain_ota_before_shutdown(&runtime, Duration::from_secs(5)).await;
+        assert!(drained);
+        assert!(started.elapsed() < Duration::from_millis(200));
+        assert!(runtime.is_shutting_down());
+
+        let req = r#"{"schemaVersion":"1.0.0","kind":"request","id":42,"method":"ota.start","params":{"fotPath":"/tmp/unused.fot","currentSource":"Bluetooth","usbCableDisconnected":true,"acPowerStable":true}}"#;
+        let rsp = runtime.handle_ndjson_line_async(req).await;
+        assert!(!rsp.ok);
+        let err = rsp.error.expect("expected shutdown rejection error");
+        assert_eq!(
+            err.details.as_ref().and_then(|d| d.get("reason")),
+            Some(&json!("daemon_shutting_down"))
+        );
     }
 }

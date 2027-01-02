@@ -245,6 +245,15 @@ async fn assert_daemon_cell_seams(
                 "纯 BLE × Daemon 调 set_off_timer 后不得假离线"
             );
 
+            // 严格遵循 ADR-005：v2 轨道先将实机模拟源切至蓝牙模式再发起无线 OTA，确保 live source == Bluetooth。
+            if track != FirmwareTrack::Stock125 {
+                runtime
+                    .controller()
+                    .set_input_source(InputSource::Bluetooth)
+                    .await
+                    .unwrap();
+            }
+
             let tmp = unique_temp_dir(&format!("m24-ota-{cell_idx}"));
             std::fs::create_dir_all(&tmp).unwrap();
             let fot_path = tmp.join("synth.fot");

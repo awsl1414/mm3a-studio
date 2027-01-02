@@ -1779,3 +1779,107 @@ async fn m03_m04_partial_auto_sleep_and_post_mutation_readback_failure_optimisti
     let _ = shutdown_tx.send(true);
     handle.await.unwrap().unwrap();
 }
+
+#[tokio::test]
+async fn graceful_shutdown_waits_for_active_ota_post_commit_hold_and_respects_bound() {
+    let sock = unique_socket_path("ota-shutdown-hold");
+    let (shutdown_tx, handle, runtime) = spawn_daemon(sock.clone(), FirmwareTrack::V2Full).await;
+
+    let mut client = DaemonClient::connect(&sock, "ota-shutdown-client")
+        .await
+        .unwrap();
+    let ota_fot = std::env::temp_dir().join(format!(
+        "mm3a-daemon-ota-shutdown-{}.fot",
+        std::process::id()
+    ));
+    let receipt = std::env::temp_dir().join(format!(
+        "mm3a-daemon-ota-shutdown-{}.json",
+        std::process::id()
+    ));
+    std::fs::write(&ota_fot, mm3a_fot::build_default_synthetic_fot()).unwrap();
+
+    let ctrl = runtime.controller();
+    ctrl.set_input_source(InputSource::Bluetooth).await.unwrap();
+    ctrl.detach_hid().await;
+
+    let start_rsp = client
+        .call(
+            RpcMethod::OtaStart,
+            json!({
+                "fotPath": ota_fot,
+                "currentSource": "Bluetooth",
+                "usbCableDisconnected": true,
+                "acPowerStable": true,
+                "receiptPath": receipt,
+                "packetPacingMs": 0,
+                "postCommitHoldMs": 5000,
+            }),
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(start_rsp.ok, "ota.start 失败：{start_rsp:?}");
+    assert!(runtime.is_ota_in_progress());
+
+    // 模拟 Ctrl-C / SIGTERM 在 OTA 刷写及 5s 保连期到达：标记退出，阻断后续新 OTA。
+    let shutdown_marked_at = std::time::Instant::now();
+    runtime.begin_shutdown();
+    assert!(runtime.is_shutting_down());
+
+    let rejected = client
+        .call(
+            RpcMethod::OtaStart,
+            json!({
+                "fotPath": ota_fot,
+                "currentSource": "Bluetooth",
+                "usbCableDisconnected": true,
+                "acPowerStable": true,
+            }),
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(!rejected.ok);
+    assert_eq!(
+        rejected
+            .error
+            .as_ref()
+            .and_then(|e| e.details.as_ref())
+            .and_then(|d| d.get("reason")),
+        Some(&json!("daemon_shutting_down"))
+    );
+
+    // 验证有界超时不会被永久阻塞：极短上限下应快速返回 false，且不切断进行中的 OTA 保连。
+    let short_drained = runtime.wait_for_ota_idle(Duration::from_millis(80)).await;
+    assert!(!short_drained, "活跃 OTA 期间 80ms 有界等待不应误报已完成");
+    assert!(runtime.is_ota_in_progress());
+
+    // 完整等待应覆盖 5 秒 post_commit_hold 直至 OTA 完整落盘与安全收敛。
+    let drained = runtime.wait_for_ota_idle(Duration::from_secs(15)).await;
+    let hold_elapsed = shutdown_marked_at.elapsed();
+    assert!(drained, "OTA 应在 15s 有界窗口内完成 5s 保连并收敛");
+    assert!(
+        hold_elapsed >= Duration::from_millis(4_500),
+        "优雅退出等待时长过短（{hold_elapsed:?}），疑似提前切断 5s post_commit_hold"
+    );
+    assert!(!runtime.is_ota_in_progress());
+
+    let status_rsp = client
+        .call(RpcMethod::OtaStatus, json!({}), None)
+        .await
+        .unwrap();
+    assert!(status_rsp.ok);
+    let status_val = status_rsp.result.unwrap();
+    assert_eq!(status_val["inProgress"], json!(false));
+    assert!(
+        status_val["lastReport"].is_object(),
+        "OTA 必须完整产出 lastReport 后再允许停机：{status_val}"
+    );
+    assert!(status_val["lastError"].is_null());
+
+    drop(client);
+    let _ = shutdown_tx.send(true);
+    handle.await.unwrap().unwrap();
+    let _ = std::fs::remove_file(&ota_fot);
+    let _ = std::fs::remove_file(&receipt);
+}

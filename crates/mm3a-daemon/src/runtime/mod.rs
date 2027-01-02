@@ -11,13 +11,14 @@ mod peq_handlers;
 mod session;
 mod settings_handlers;
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use mm3a_core::{AutomationEngine, CoreError, Mm3aController, SceneRule, apply_scene_action};
 use mm3a_protocol::DeviceSnapshot;
 use serde_json::{Value, json};
-use tokio::sync::{Mutex as AsyncMutex, broadcast};
+use tokio::sync::{Mutex as AsyncMutex, Notify, broadcast};
 
 use crate::protocol::{
     DAEMON_NAME, DAEMON_RPC_SCHEMA_VERSION, DAEMON_VERSION, DEFAULT_EVENT_CHANNEL_CAPACITY,
@@ -39,6 +40,8 @@ pub struct DaemonRuntime {
     pub(super) started_at_ms: u64,
     pub(super) event_tx: broadcast::Sender<RpcEvent>,
     pub(super) ota_status: Arc<Mutex<OtaSessionStatus>>,
+    pub(super) ota_idle_notify: Arc<Notify>,
+    pub(super) shutting_down: AtomicBool,
     pub(super) automation: Mutex<AutomationEngine>,
     /// 最近一次实机读回成功的状态快照，仅用于在瞬时读回失败时保留真实来源/版本基线。
     pub(super) last_snapshot: Arc<Mutex<Option<DeviceSnapshot>>>,
@@ -73,6 +76,8 @@ impl DaemonRuntime {
             started_at_ms: current_unix_ms(),
             event_tx,
             ota_status: Arc::new(Mutex::new(OtaSessionStatus::default())),
+            ota_idle_notify: Arc::new(Notify::new()),
+            shutting_down: AtomicBool::new(false),
             automation: Mutex::new(AutomationEngine::new(Vec::new())),
             last_snapshot: Arc::new(Mutex::new(None)),
             write_lock: AsyncMutex::new(()),
@@ -92,6 +97,36 @@ impl DaemonRuntime {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .in_progress
+    }
+
+    /// 标记守护进程进入优雅退出流程，阻断新启动的 OTA 会话避免与退出排水竞态。
+    pub fn begin_shutdown(&self) {
+        self.shutting_down.store(true, Ordering::SeqCst);
+    }
+
+    pub fn is_shutting_down(&self) -> bool {
+        self.shutting_down.load(Ordering::SeqCst)
+    }
+
+    /// 若当前存在进行中的 BLE `FF15` OTA（含 5 秒 `post_commit_hold` 保连期），
+    /// 在不超过 `max_wait` 的有界时间内等待其安全收敛至非活跃态；
+    /// 空闲时立即返回 `true`，超时仍未结束则返回 `false`。
+    pub async fn wait_for_ota_idle(&self, max_wait: Duration) -> bool {
+        if !self.is_ota_in_progress() {
+            return true;
+        }
+        let deadline = tokio::time::Instant::now() + max_wait;
+        loop {
+            let notified = self.ota_idle_notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if !self.is_ota_in_progress() {
+                return true;
+            }
+            if tokio::time::timeout_at(deadline, notified).await.is_err() {
+                return !self.is_ota_in_progress();
+            }
+        }
     }
 
     pub fn current_revision(&self) -> u64 {

@@ -100,6 +100,7 @@ pub struct StudioState {
     /// 主窗口当前是否可见且未最小化（用于纯 BLE 隐藏时跳过 VU GATT 轮询与后台暂停）。
     pub(crate) main_window_visible: AtomicBool,
     /// 托盘快捷控制浮窗当前是否可见（与主窗共同决定 `is_any_window_visible()`）。
+    #[cfg_attr(target_os = "android", allow(dead_code))]
     pub(crate) popover_window_visible: AtomicBool,
     pub(crate) auto_reconnect_in_flight: AtomicBool,
     /// 纯 BLE 模式下连续 `ble_timeout` 硬超时计数器：用于防止单次固件忙超时误杀健康 BLE 连接。
@@ -287,12 +288,14 @@ impl StudioState {
     }
 
     /// 任一 Studio 控制窗口（`main` 或 `popover`）是否可见（全隐藏时暂停纯 BLE 后台轮询与断连主动 BLE 扫描）。
+    #[cfg_attr(target_os = "android", allow(dead_code))]
     pub fn is_any_window_visible(&self) -> bool {
         self.main_window_visible.load(Ordering::Acquire)
             || self.popover_window_visible.load(Ordering::Acquire)
     }
 
     /// 更新主窗口可见性，返回更新前 `(was_main_visible, was_any_visible)` 供调用方判定「隐→显」前景唤醒。
+    #[cfg_attr(target_os = "android", allow(dead_code))]
     pub fn set_main_window_visible(&self, visible: bool) -> (bool, bool) {
         let was_any = self.is_any_window_visible();
         let was_main = self.main_window_visible.swap(visible, Ordering::AcqRel);

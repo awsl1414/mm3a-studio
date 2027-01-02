@@ -173,7 +173,13 @@ pub fn apply_xres_silent_pack(xres: &[u8]) -> Result<Vec<u8>, FotError> {
     }
 
     let entries_after = parse_xres(&out)?;
-    verify_xres_silent_pack_postconditions(xres, &out, &entries_before, &entries_after, &protected_before)?;
+    verify_xres_silent_pack_postconditions(
+        xres,
+        &out,
+        &entries_before,
+        &entries_after,
+        &protected_before,
+    )?;
     Ok(out)
 }
 

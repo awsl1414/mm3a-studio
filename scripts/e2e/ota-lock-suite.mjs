@@ -113,6 +113,28 @@ async function auditBareSegmentGeometry(cdp, slotNames) {
   })(${JSON.stringify(slotNames)})`);
 }
 
+async function waitForSegmentSpringSettled(cdp, slotName, timeoutMs = 1_500) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const settled = await cdp.evaluate(`(() => {
+      const track = document.querySelector('[data-liquid-segment-slot=${JSON.stringify(slotName)}]');
+      if (!track) return false;
+      const thumb = track.querySelector('.lg-seg-thumb');
+      if (!thumb) return true;
+      const glActive = track.getAttribute('data-gl-active') === '1';
+      const glCovering = track.getAttribute('data-gl-covering') === '1';
+      const transform = thumb.style.transform || '';
+      const scaling = transform.includes('scale(');
+      return !glActive && !glCovering && !scaling;
+    })()`);
+    if (settled) {
+      await waitFrames(cdp, 2);
+      return;
+    }
+    await delay(50);
+  }
+}
+
 export async function runOtaLockGeometrySuite({ cdp, baseUrl, options, record }) {
   // 1) 桌面端 Light / Dark 双主题 OTA 锁定、裸分段几何与导航防逃逸
   await setViewport(cdp, DESKTOP_VIEWPORT.width, DESKTOP_VIEWPORT.height, options.dpr, false);
@@ -227,7 +249,8 @@ export async function runOtaLockGeometrySuite({ cdp, baseUrl, options, record })
       '[data-testid="mobile-shell"]',
     );
     await waitForSelector(cdp, '[data-testid="mobile-bottom-nav-lock-banner"]', 8_000);
-    await waitFrames(cdp, 5);
+    await waitForSegmentSpringSettled(cdp, 'mobile-bottom-dock', 1_500);
+    await waitFrames(cdp, 3);
 
     const mobileBare = await auditBareSegmentGeometry(cdp, ['mobile-bottom-dock']);
     const mobileShellAudit = await cdp.evaluate(`(() => {

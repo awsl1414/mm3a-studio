@@ -180,8 +180,9 @@ fn sync_via_pactl(target: OsAudioSyncTarget) -> Option<Result<OsAudioSyncOutcome
         let current_db = sink
             .volume_db
             .or_else(|| sink.volume_scalar.and_then(cubic_scalar_to_db));
-        let skip = current_db
-            .is_some_and(|cur_db| should_skip_volume_write_for_max(cur_db, target_db, target.max_vol));
+        let skip = current_db.is_some_and(|cur_db| {
+            should_skip_volume_write_for_max(cur_db, target_db, target.max_vol)
+        });
         if !skip {
             // 使用精确的无符号 `pa_volume_t`（`0..=65536`）并加 `--` 选项终止符，
             // 既满足三次方音量律（误差 < 0.01 dB），又避免 `-XdB` 被 `pactl` 误解析为相对减益或 CLI 选项。

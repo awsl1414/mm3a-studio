@@ -374,6 +374,11 @@ async fn ble_ff15_ota_v2_lite_flash_and_stock_125_rollback_e2e_with_post_commit_
     let stock_fot = build_default_synthetic_fot();
     let unpacked = unpack_fot(&stock_fot).unwrap();
     let mut lite_xcod = unpacked.xcod;
+    // 真实官方 1.2.5 基线的 29 处代码洞全零；合成镜像默认填充 0x55，构造 v2-lite 镜像前须清零代码洞以通过未覆盖洞位全零校验。
+    for cave in &mm3a_fot::baseline_manifest().unwrap().code_caves {
+        let (start, end_incl) = cave.xcod_range().unwrap();
+        lite_xcod[start..=end_incl].fill(0);
+    }
     let lite_bundle = builtin_patch_bundle("v2-lite", false).unwrap();
     for chunk in &lite_bundle.patches {
         let start = chunk.xcod_offset as usize;

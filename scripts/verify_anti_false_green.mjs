@@ -65,7 +65,7 @@ const TEST_SOURCE_EXTENSIONS = new Set(['.ts', '.mts', '.tsx', '.js', '.mjs', '.
 /**
  * 前端测试文件 `readFileSync(` 调用只降不升棘轮表。
  * - `static-contract`: 合法的跨语言/i18n/JSON-LD 静态契约扫描器
- * - `legacy-source-grep`: 存量源码字符串 grep 测试，逐步由真实浏览器 E2E 替换并下调至移除
+ * - 存量 `legacy-source-grep` 源码字符串 grep 测试已全部清零（0 项），新增即阻断。
  */
 export const SOURCE_GREP_TEST_RATCHET = new Map([
   [
@@ -76,42 +76,6 @@ export const SOURCE_GREP_TEST_RATCHET = new Map([
   [
     'apps/studio/src/lib/__tests__/ipc-commands-contract.test.ts',
     { maxCalls: 2, category: 'static-contract' },
-  ],
-  [
-    'apps/studio/src/components/__tests__/ConcentricRadii.test.ts',
-    { maxCalls: 6, category: 'legacy-source-grep' },
-  ],
-  [
-    'apps/studio/src/components/__tests__/W150UiStyleChain.test.ts',
-    { maxCalls: 2, category: 'legacy-source-grep' },
-  ],
-  [
-    'apps/studio/src/lib/__tests__/android-native-shell.test.ts',
-    { maxCalls: 2, category: 'legacy-source-grep' },
-  ],
-  [
-    'apps/studio/src/lib/__tests__/glass-parity-perf.test.ts',
-    { maxCalls: 1, category: 'legacy-source-grep' },
-  ],
-  [
-    'apps/studio/src/lib/__tests__/gpu-rendering-perf.test.ts',
-    { maxCalls: 3, category: 'legacy-source-grep' },
-  ],
-  [
-    'apps/studio/src/lib/__tests__/liquid-control-state-machine.test.ts',
-    { maxCalls: 1, category: 'legacy-source-grep' },
-  ],
-  [
-    'apps/studio/src/lib/__tests__/liquid-segment-controller.test.ts',
-    { maxCalls: 2, category: 'legacy-source-grep' },
-  ],
-  [
-    'apps/studio/src/lib/__tests__/mobile-dock-touch-press.test.ts',
-    { maxCalls: 2, category: 'legacy-source-grep' },
-  ],
-  [
-    'apps/studio/src/lib/__tests__/visual-registries.test.ts',
-    { maxCalls: 4, category: 'legacy-source-grep' },
   ],
 ]);
 

@@ -252,24 +252,6 @@ export async function runBusinessJourneysSuite({ cdp, baseUrl, options, record }
   const modalAutoClosed = await cdp.evaluate(
     `!document.querySelector('[data-testid="multipoint-confirm-enable-btn"]')`,
   );
-  // 若确认后弹窗仍未自动收起（已知 LightSleepConfirmModals submitting-guard 缺陷），发送 Escape 释放遮罩继续后续交织测试
-  if (!modalAutoClosed) {
-    await cdp.send('Input.dispatchKeyEvent', {
-      type: 'keyDown',
-      key: 'Escape',
-      code: 'Escape',
-      windowsVirtualKeyCode: 27,
-      nativeVirtualKeyCode: 27,
-    });
-    await cdp.send('Input.dispatchKeyEvent', {
-      type: 'keyUp',
-      key: 'Escape',
-      code: 'Escape',
-      windowsVirtualKeyCode: 27,
-      nativeVirtualKeyCode: 27,
-    });
-    await waitFrames(cdp, 4);
-  }
 
   const afterMultipointOn = await cdp.evaluate(`(() => ({
     multipointChecked: document.querySelector(${JSON.stringify(BT_MULTIPOINT_SWITCH)})?.getAttribute('aria-checked'),
@@ -327,6 +309,7 @@ export async function runBusinessJourneysSuite({ cdp, baseUrl, options, record }
     modalGateCheck.hasComboWarningInModal &&
     modalGateCheck.confirmDisabledInitially &&
     modalGateCheck.checkboxCount === 2 &&
+    modalAutoClosed &&
     afterMultipointOn.multipointChecked === 'true' &&
     afterMultipointOn.hasComboWarning &&
     afterMultipointOn.comboSeverity === 'warning' &&
