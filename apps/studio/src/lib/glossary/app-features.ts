@@ -327,7 +327,7 @@ export const APP_FEATURES_GLOSSARY_TERMS: readonly GlossaryTermEntry[] = [
       oneLiner:
         '绝对模式直接拖到目标档位；相对模式按当前固件档位自动适配步进微调，适合快捷键与浮窗。',
       detail:
-        '绝对音量滑块把音箱音量直接设定到指定档位，适合一次拉到位；相对步进音量则以当前音量为基准做等量增减，并会随固件分辨率自动调整步长（0–100 精细模式提供 ±1 / ±5 快捷步进，扩展 ±10；旧版 0–16 档模式提供 ±1 / ±2，扩展 ±3），在托盘快捷浮窗或全局快捷键里操作更顺手、不易突然炸耳。',
+        '绝对音量滑块把音箱音量直接设定到指定档位，适合一次拉到位；相对步进音量则以当前音量为基准做等量增减，并会随固件分辨率自动调整步长（0–100 精细模式提供 ±1 / ±5 快捷步进，扩展 ±10；旧版 0–16 档模式提供 ±1 / ±2，扩展 ±3），在托盘快捷浮窗或全局快捷键里操作更顺手、不易突然炸耳。另外，本应用在 v2 0–100 档下按 0.5 dB 线性步进（-50.0 至 0.0 dB），而 macOS、Windows 与 Linux 系统音量滑块采用非线性听感曲线（如 Studio 10% / -45.0 dB 在 macOS 控制中心约显示 1%），两边滑块位置不同属于正常现象，实际 dB 响度完全同步。',
       tip: '深夜听歌推荐在状态栏浮窗用 ±1 步进微调，避免误拖滑块导致音量骤增。',
     },
     en: {
@@ -336,7 +336,7 @@ export const APP_FEATURES_GLOSSARY_TERMS: readonly GlossaryTermEntry[] = [
       oneLiner:
         'Absolute jumps straight to a target level; Relative nudges with step sizes matched to your firmware scale.',
       detail:
-        'Absolute mode drags directly to an exact speaker volume step. Relative mode applies fine offsets from wherever the volume currently sits, dynamically scaling with the active volume range (±1 / ±5, extended ±10 on 0–100 fine mode; ±1 / ±2, extended ±3 on legacy 0–16 mode) so shortcuts and the quick tray popover stay smooth and predictable.',
+        'Absolute mode drags directly to an exact speaker volume step. Relative mode applies fine offsets from wherever the volume currently sits, dynamically scaling with the active volume range (±1 / ±5, extended ±10 on 0–100 fine mode; ±1 / ±2, extended ±3 on legacy 0–16 mode) so shortcuts and the quick tray popover stay smooth and predictable. Note that Studio uses linear 0.5 dB steps on v2 0–100 (-50.0 to 0.0 dB), whereas macOS, Windows, and Linux system sliders apply a nonlinear perceptual curve (for example, 10% / -45.0 dB in Studio appears near 1% in macOS Control Center), so different bar positions are normal while actual dB loudness stays 100% synced.',
       tip: 'For late-night listening, ±1 relative steps in the quick popover help prevent accidental volume jumps.',
     },
     keywords: [
@@ -344,9 +344,15 @@ export const APP_FEATURES_GLOSSARY_TERMS: readonly GlossaryTermEntry[] = [
       'absolute',
       'relative',
       'step',
+      'curve',
+      'scale',
+      'sync',
       '绝对音量',
       '相对音量',
       '步进',
+      '曲线',
+      '刻度',
+      '同步',
       '快捷键',
       '浮窗',
     ],

@@ -348,6 +348,8 @@ export const common = {
     modeAbsoluteBadge: '绝对',
     modeRelativeBadge: '相对',
     volumeModeToggleTooltip: '切换音量模式（绝对 / 相对）',
+    volumeScaleReadoutTooltip:
+      'v2 0–100 档按 0.5 dB 线性步进；macOS、Windows 与 Linux 系统滑块采用非线性听感曲线，位置不同但实际 dB 响度完全同步',
     volumeSliderAriaLabel: '托盘主音量滑块',
     lrSwap: '左右互换',
     autoSleep: '自动休眠',

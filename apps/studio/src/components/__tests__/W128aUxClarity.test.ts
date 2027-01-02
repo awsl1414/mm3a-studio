@@ -4,6 +4,7 @@ import { capabilitiesForTrack, V2_FLAG_USB_KEEPALIVE } from '../../lib/constants
 import { enUS, zhCN } from '../../lib/i18n';
 import { deviceStore, eqWorkbenchStore, i18nStore } from '../../lib/stores';
 import type { FirmwareTrack, PeqBand, StudioSnapshotDto } from '../../lib/types';
+import ConsoleView from '../ConsoleView.svelte';
 import EqCommunityView from '../EqCommunityView.svelte';
 import MobilePeqWorkbench from '../eq/MobilePeqWorkbench.svelte';
 import LightSleepView from '../LightSleepView.svelte';
@@ -329,5 +330,48 @@ describe('W128A: UX 文案防误导、LDAC 低延迟双开提示与 PEQ 实时�
     flushSync();
     expect(notice?.textContent).toContain('Watch for duplicate outputs');
     expect(notice?.textContent).toContain('MOONDROP MM3A');
+  });
+
+  it('7. ConsoleView 主音量问号提示在双语下均渲染线性 0.5 dB 刻度与系统非线性曲线说明', async () => {
+    deviceStore.snapshot = makeSnapshot('V2Full', {
+      masterVolume: 10,
+      masterVolumeMax: 100,
+    });
+    instance = mount(ConsoleView, { target: host });
+    flushSync();
+
+    const trigger = host.querySelector<HTMLButtonElement>(
+      '[data-testid="console-volume-mode-tip"]',
+    );
+    expect(trigger).not.toBeNull();
+    trigger?.click();
+    await Promise.resolve();
+    flushSync();
+
+    const scaleNoteZh = document.querySelector<HTMLElement>(
+      '[data-testid="console-volume-scale-note"]',
+    );
+    expect(scaleNoteZh).not.toBeNull();
+    expect(scaleNoteZh?.textContent).toContain('0.5 dB');
+    expect(scaleNoteZh?.textContent).toContain('macOS');
+    expect(scaleNoteZh?.textContent).toContain('Windows');
+    expect(scaleNoteZh?.textContent).toContain('Linux');
+    expect(scaleNoteZh?.textContent).toContain('1%');
+    expect(scaleNoteZh?.textContent).not.toMatch(/CoreAudio|WASAPI|FourCC|UAC1/i);
+
+    i18nStore.setLocale('en-US');
+    flushSync();
+
+    const scaleNoteEn = document.querySelector<HTMLElement>(
+      '[data-testid="console-volume-scale-note"]',
+    );
+    expect(scaleNoteEn).not.toBeNull();
+    expect(scaleNoteEn?.textContent).toContain('0.5 dB');
+    expect(scaleNoteEn?.textContent).toContain('macOS');
+    expect(scaleNoteEn?.textContent).toContain('Windows');
+    expect(scaleNoteEn?.textContent).toContain('Linux');
+    expect(scaleNoteEn?.textContent).toContain('1%');
+    expect(scaleNoteEn?.textContent).not.toMatch(/[\u4e00-\u9fff]/);
+    expect(scaleNoteEn?.textContent).not.toMatch(/CoreAudio|WASAPI|FourCC|UAC1/i);
   });
 });

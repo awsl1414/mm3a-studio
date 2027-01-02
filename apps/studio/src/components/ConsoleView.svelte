@@ -435,10 +435,20 @@ let formattedVolumeDeltaNotice = $derived.by<string | null>(() => {
               {/snippet}
             </LiquidGlassSegment>
             <InfoTip
-              text={activeVolumeModeHint}
               title={m.console.gainAndImage.volumeModeInfoTitle}
               testId="console-volume-mode-tip"
-            />
+            >
+              <p>{activeVolumeModeHint}</p>
+              <div
+                data-testid="console-volume-scale-note"
+                class="mt-2 border-t border-[var(--studio-card-border-soft)] pt-2"
+              >
+                <p class="mb-0.5 text-[11px] font-semibold text-studio-ink">
+                  {m.console.gainAndImage.volumeScaleSyncTitle}
+                </p>
+                <p>{m.console.gainAndImage.volumeScaleSyncNote}</p>
+              </div>
+            </InfoTip>
           </div>
         </div>
 

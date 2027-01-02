@@ -125,6 +125,12 @@ describe('GlossaryModal 与声学/功能双分类词典', () => {
     expect(filterGlossaryTerms('app_features', '蓝灯').map((e) => e.id)).toContain(
       'blue-led-reboot',
     );
+    expect(filterGlossaryTerms('app_features', '曲线').map((e) => e.id)).toContain(
+      'abs-vs-rel-vol',
+    );
+    expect(filterGlossaryTerms('app_features', '0.5 dB').map((e) => e.id)).toContain(
+      'abs-vs-rel-vol',
+    );
   });
 
   it('支持双分类切换、关键词即时检索、跨分类匹配提示、空态清空与 Escape 关闭', () => {

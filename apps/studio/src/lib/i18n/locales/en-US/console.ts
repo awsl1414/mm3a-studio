@@ -44,6 +44,9 @@ export const consoleMessages = {
     masterVolumeAriaLabel: 'Master volume',
     volumeModeAriaLabel: 'Select volume control mode: absolute or relative',
     volumeModeInfoTitle: 'Volume Modes',
+    volumeScaleSyncTitle: 'Why slider position differs from OS',
+    volumeScaleSyncNote:
+      'Studio steps linearly at 0.5 dB per step on v2 0–100 (-50.0 to 0.0 dB), while macOS, Windows, and Linux system sliders use a nonlinear perceptual curve (for example, 10% / -45.0 dB in Studio appears near 1% in macOS Control Center). The slider bar positions look different, yet actual dB loudness stays 100% in sync.',
     volumeModeAbsoluteLabel: 'Absolute',
     volumeModeRelativeLabel: 'Relative',
     absolutePresetsAriaLabel: 'Quick absolute volume targets',

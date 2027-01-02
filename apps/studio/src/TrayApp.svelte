@@ -433,6 +433,7 @@ async function applyQuickPeqProfile(profile: QuickPeqProfile): Promise<void> {
 
             <div
               data-testid="tray-volume-readout"
+              title={m.common.tray.volumeScaleReadoutTooltip}
               class="min-w-[6.75rem] shrink-0 whitespace-nowrap text-right font-mono text-xs tabular-nums"
             >
               <span class={`font-bold ${deviceStore.canControlMasterVolume ? 'text-studio-ink' : 'text-studio-disabled'}`}>

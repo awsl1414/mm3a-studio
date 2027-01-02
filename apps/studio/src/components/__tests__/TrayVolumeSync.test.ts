@@ -72,6 +72,8 @@ describe('托盘绝对/相对模式切换、防折行读数、快捷键动态步
     expect(readout?.className).toContain('shrink-0');
     expect(readout?.className).toContain('whitespace-nowrap');
     expect(readout?.className).toContain('tabular-nums');
+    expect(readout?.getAttribute('title')).toBe(zhCN.common.tray.volumeScaleReadoutTooltip);
+    expect(readout?.getAttribute('title')).toContain('0.5 dB');
 
     // 绝对模式：渲染滑块，隐藏相对进度条与步进按钮
     expect(host.querySelector('input[type="range"]')).not.toBeNull();

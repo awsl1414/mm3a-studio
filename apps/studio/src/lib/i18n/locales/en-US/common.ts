@@ -358,6 +358,8 @@ export const common = {
     modeAbsoluteBadge: 'Abs',
     modeRelativeBadge: 'Rel',
     volumeModeToggleTooltip: 'Switch volume mode (Absolute / Relative)',
+    volumeScaleReadoutTooltip:
+      'Linear 0.5 dB steps on v2 0–100; macOS, Windows, and Linux sliders use a nonlinear perceptual curve, so bar positions differ while actual dB loudness stays in sync',
     volumeSliderAriaLabel: 'Tray master volume slider',
     lrSwap: 'L/R Swap',
     autoSleep: 'Auto Sleep',

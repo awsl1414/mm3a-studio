@@ -41,6 +41,9 @@ export const consoleMessages = {
     masterVolumeAriaLabel: '主音量',
     volumeModeAriaLabel: '选择音量调节模式：绝对或相对',
     volumeModeInfoTitle: '音量模式说明',
+    volumeScaleSyncTitle: '与系统音量位置为何不同',
+    volumeScaleSyncNote:
+      '本应用在 v2 0–100 档下按 0.5 dB 等步长线性调节（-50.0 至 0.0 dB）；macOS、Windows 与 Linux 系统音量滑块采用非线性听感曲线（如 Studio 10% / -45.0 dB 在 macOS 控制中心约显示 1%）。两边滑块位置虽有差异，但实际 dB 响度完全同步。',
     volumeModeAbsoluteLabel: '绝对',
     volumeModeRelativeLabel: '相对',
     absolutePresetsAriaLabel: '常用绝对音量档位',
