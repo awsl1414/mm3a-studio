@@ -293,12 +293,12 @@ describe('ThemeStore 与 Konami / 主题彩蛋边界', () => {
     expect(store.activeThemeId).toBe(store.theme);
     expect(document.documentElement.style.getPropertyValue('--color-studio-bg')).toBe('');
 
-    // 快捷浮窗默认置顶且不失焦自动隐藏，支持切换同步 DTO
-    expect(store.popoverPinned).toBe(true);
+    // 快捷浮窗默认不置顶且不失焦自动隐藏，支持切换同步 DTO
+    expect(store.popoverPinned).toBe(false);
     expect(store.popoverAutoHideOnBlur).toBe(false);
-    store.setPopoverPinned(false);
+    store.setPopoverPinned(true);
     store.setPopoverAutoHideOnBlur(true);
-    expect(store.toPreferencesDto().popoverPinned).toBe(false);
+    expect(store.toPreferencesDto().popoverPinned).toBe(true);
     expect(store.toPreferencesDto().popoverAutoHideOnBlur).toBe(true);
   });
 
@@ -728,7 +728,7 @@ describe('ThemeStore 与 Konami / 主题彩蛋边界', () => {
     let hostPrefs: VisualPreferencesDto = {
       ...main.toPreferencesDto(),
       theme: 'sakura-sky',
-      popoverPinned: true,
+      popoverPinned: false,
       preferencesRevision: 0,
     };
     const history = new Map<number, VisualPreferencesDto>([[0, { ...hostPrefs }]]);
@@ -783,8 +783,8 @@ describe('ThemeStore 与 Konami / 主题彩蛋边界', () => {
     main.applyPreferences(hostPrefs, { source: 'snapshot' });
     popover.applyPreferences(hostPrefs, { source: 'snapshot' });
 
-    // popover 发起 popoverPinned=false（挂起在途中），期间 main 完成 theme=starlight-monitor (rev=1) 并广播
-    popover.setPopoverPinned(false);
+    // popover 发起 popoverPinned=true（挂起在途中），期间 main 完成 theme=starlight-monitor (rev=1) 并广播
+    popover.setPopoverPinned(true);
     main.setTheme('starlight-monitor');
     await Promise.resolve();
     await Promise.resolve();
@@ -796,12 +796,12 @@ describe('ThemeStore 与 Konami / 主题彩蛋边界', () => {
     await Promise.resolve();
 
     expect(hostPrefs.theme).toBe('starlight-monitor');
-    expect(hostPrefs.popoverPinned).toBe(false);
+    expect(hostPrefs.popoverPinned).toBe(true);
     expect(hostPrefs.preferencesRevision).toBe(2);
     expect(main.theme).toBe('starlight-monitor');
-    expect(main.popoverPinned).toBe(false);
+    expect(main.popoverPinned).toBe(true);
     expect(popover.theme).toBe('starlight-monitor');
-    expect(popover.popoverPinned).toBe(false);
+    expect(popover.popoverPinned).toBe(true);
     expect(popover.preferencesRevision).toBe(2);
 
     main.destroy();

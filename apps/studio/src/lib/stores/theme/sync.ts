@@ -132,7 +132,7 @@ export function applyNormalizedPreferences(
   target.minimizeToTray = prefs.minimizeToTray;
   target.launchAtLogin = prefs.launchAtLogin;
   target.autoReconnectOnWake = prefs.autoReconnectOnWake;
-  target.popoverPinned = prefs.popoverPinned ?? true;
+  target.popoverPinned = prefs.popoverPinned ?? false;
   target.popoverAutoHideOnBlur = prefs.popoverAutoHideOnBlur ?? false;
   const nextNotif = isNotificationPreferencesDto(prefs.notifications)
     ? cloneNotificationPrefs(prefs.notifications)

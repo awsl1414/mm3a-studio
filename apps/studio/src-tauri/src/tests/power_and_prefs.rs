@@ -80,7 +80,7 @@ async fn concurrent_visual_preferences_updates_merge_fields_and_advance_revision
     main_update.theme = StudioTheme::StarlightMonitor;
 
     let mut popover_update = baseline.clone();
-    popover_update.popover_pinned = false;
+    popover_update.popover_pinned = true;
 
     let (res_main, res_popover) = tokio::join!(
         state.set_visual_preferences_with_change_async(main_update),
@@ -97,7 +97,7 @@ async fn concurrent_visual_preferences_updates_merge_fields_and_advance_revision
 
     let final_prefs = state.snapshot().expect("final snapshot").preferences;
     assert_eq!(final_prefs.theme, StudioTheme::StarlightMonitor);
-    assert!(!final_prefs.popover_pinned);
+    assert!(final_prefs.popover_pinned);
     assert_eq!(final_prefs.preferences_revision, 2);
 
     // 无实际内容变更时短路，不递增 preferences_revision。

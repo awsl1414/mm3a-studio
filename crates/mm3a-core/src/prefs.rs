@@ -470,7 +470,7 @@ pub struct StudioPreferences {
     pub minimize_to_tray: bool,
     pub launch_at_login: bool,
     pub auto_reconnect_on_wake: bool,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub popover_pinned: bool,
     #[serde(default)]
     pub popover_auto_hide_on_blur: bool,
@@ -502,7 +502,7 @@ impl Default for StudioPreferences {
             minimize_to_tray: true,
             launch_at_login: false,
             auto_reconnect_on_wake: true,
-            popover_pinned: true,
+            popover_pinned: false,
             popover_auto_hide_on_blur: false,
             notifications: NotificationPreferences::default(),
             ambient_effect: AmbientVisualEffect::Off,

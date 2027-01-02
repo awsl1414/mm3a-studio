@@ -87,7 +87,7 @@ export class ThemeStore {
   minimizeToTray = $state(true);
   launchAtLogin = $state(false);
   autoReconnectOnWake = $state(true);
-  popoverPinned = $state(true);
+  popoverPinned = $state(false);
   popoverAutoHideOnBlur = $state(false);
   notifications = $state<NotificationPreferencesDto>(createDefaultNotificationPreferences());
   ambientEffect = $state<AmbientVisualEffect>('off');

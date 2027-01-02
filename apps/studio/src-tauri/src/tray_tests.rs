@@ -5,20 +5,20 @@ fn popover_never_hides_on_blur_by_default_or_when_pinned() {
     let t0 = Instant::now();
     let after_debounce = t0 + Duration::from_millis(600);
 
-    // 默认策略（auto_hide_on_blur = false, pinned = true）：绝不因失焦隐藏。
+    // 默认策略（auto_hide_on_blur = false, pinned = false）：绝不因失焦隐藏。
     let mut tracker = PopoverToggleTracker::default();
     tracker.mark_shown(t0);
     assert!(!decide_popover_blur_hide(
         false,
-        true,
+        false,
         &mut tracker,
         after_debounce
     ));
 
-    // 即使取消置顶但未开启自动收起（auto_hide_on_blur = false, pinned = false）：仍不隐藏。
+    // 手动置顶且未开启自动收起（auto_hide_on_blur = false, pinned = true）：仍不隐藏。
     assert!(!decide_popover_blur_hide(
         false,
-        false,
+        true,
         &mut tracker,
         after_debounce
     ));

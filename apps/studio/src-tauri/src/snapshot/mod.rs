@@ -564,7 +564,7 @@ impl StudioState {
     pub fn popover_pinned(&self) -> bool {
         self.inner
             .lock()
-            .map_or(true, |g| g.preferences.popover_pinned)
+            .is_ok_and(|g| g.preferences.popover_pinned)
     }
 
     #[cfg(desktop)]

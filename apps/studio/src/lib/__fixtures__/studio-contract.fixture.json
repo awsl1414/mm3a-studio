@@ -137,7 +137,7 @@
       "minimizeToTray": true,
       "launchAtLogin": false,
       "autoReconnectOnWake": true,
-      "popoverPinned": true,
+      "popoverPinned": false,
       "popoverAutoHideOnBlur": false,
       "notifications": {
         "enabled": true,
@@ -408,7 +408,7 @@
     "minimizeToTray": true,
     "launchAtLogin": false,
     "autoReconnectOnWake": true,
-    "popoverPinned": true,
+    "popoverPinned": false,
     "popoverAutoHideOnBlur": false,
     "notifications": {
       "enabled": true,

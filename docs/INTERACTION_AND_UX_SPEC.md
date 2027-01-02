@@ -62,7 +62,7 @@
    - 浮窗顶部标题条空白区与标题文字必须标记 `data-tauri-drag-region`（窗口 capability 显式授予 `core:window:allow-start-dragging`）；
    - 顶栏内的可点击图标按钮显式排除拖拽区（`data-tauri-drag-region="false"`），保证拖拽与点击互不抢占。
 2. **默认不粗暴失焦消失 + 置顶钉住开关（Pin）**：
-   - 持久化偏好新增两项：`popoverPinned: boolean`（窗口置顶状态，默认 `true`）与 `popoverAutoHideOnBlur: boolean`（点击外部自动收起，**默认 `false`**）；
+   - 持久化偏好新增两项：`popoverPinned: boolean`（窗口置顶状态，默认 `false`）与 `popoverAutoHideOnBlur: boolean`（点击外部自动收起，**默认 `false`**）；
    - 浮窗顶栏右侧提供清晰的两枚图标按钮：**「置顶 / 钉住（Pin）」** 与 **「关闭（×）」**；
    - 收起浮窗的明确路径：点击右上角 `×`、在浮窗内按 `Esc`、或再次点击系统托盘图标/菜单切换；
    - 仅当用户在「设置」中主动开启「点击外部自动收起」**且**当前未处于「钉住」态时，失焦才触发防抖（Linux 320 ms / 其他平台 180 ms）收起；正在拖拽或刚打开（< 防抖窗）期间绝不误收起。

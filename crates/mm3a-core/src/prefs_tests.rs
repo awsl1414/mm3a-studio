@@ -65,7 +65,8 @@ fn studio_locale_serializes_to_bcp47_and_defaults_backward_compatibly() {
     assert!(parsed.pure_monitor_mode);
     assert_eq!(parsed.active_theme_id, None);
     assert_eq!(parsed.custom_themes, Vec::new());
-    assert!(parsed.popover_pinned);
+    assert!(!StudioPreferences::default().popover_pinned);
+    assert!(!parsed.popover_pinned);
     assert!(!parsed.popover_auto_hide_on_blur);
     assert_eq!(parsed.notifications, NotificationPreferences::default());
     assert!(parsed.notifications.enabled);
@@ -183,7 +184,7 @@ fn custom_themes_and_popover_prefs_roundtrip_serde_and_migrate_single_variant() 
             name: "Nord Studio".to_owned(),
             variants: sample_variants(),
         }],
-        popover_pinned: false,
+        popover_pinned: true,
         popover_auto_hide_on_blur: true,
         ..StudioPreferences::default()
     };

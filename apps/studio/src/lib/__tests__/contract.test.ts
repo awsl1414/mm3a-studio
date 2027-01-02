@@ -44,7 +44,7 @@ describe('Rust ↔ TypeScript IPC 契约夹具防漂移校验', () => {
     expect(fixture.samplePreferences.appearanceMode).toBe('system');
     expect(fixture.samplePreferences.activeThemeId).toBeNull();
     expect(fixture.samplePreferences.customThemes).toEqual([]);
-    expect(fixture.samplePreferences.popoverPinned).toBe(true);
+    expect(fixture.samplePreferences.popoverPinned).toBe(false);
     expect(fixture.samplePreferences.popoverAutoHideOnBlur).toBe(false);
     expect(isNotificationPreferencesDto(fixture.samplePreferences.notifications)).toBe(true);
     expect(fixture.samplePreferences.notifications.enabled).toBe(true);

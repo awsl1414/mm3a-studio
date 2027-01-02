@@ -348,7 +348,7 @@ pub(crate) const fn should_prevent_exit_requested(
 }
 
 fn current_popover_prefs(app: &AppHandle) -> (bool, bool) {
-    app.try_state::<StudioState>().map_or((true, false), |st| {
+    app.try_state::<StudioState>().map_or((false, false), |st| {
         (st.popover_pinned(), st.popover_auto_hide_on_blur())
     })
 }

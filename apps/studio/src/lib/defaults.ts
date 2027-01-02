@@ -155,7 +155,7 @@ export function createMockSnapshot(track: FirmwareTrack = 'V2Full'): StudioSnaps
       minimizeToTray: true,
       launchAtLogin: false,
       autoReconnectOnWake: true,
-      popoverPinned: true,
+      popoverPinned: false,
       popoverAutoHideOnBlur: false,
       notifications: createDefaultNotificationPreferences(),
       ambientEffect: 'off',
