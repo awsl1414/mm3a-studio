@@ -57,10 +57,10 @@ describe('GlossaryModal 与声学/功能双分类词典', () => {
     host.remove();
   });
 
-  it('26 条双语词条完整覆盖两大分类、零禁用工程黑话且英文无中文残留', () => {
-    expect(GLOSSARY_TERMS).toHaveLength(26);
+  it('27 条双语词条完整覆盖两大分类、零禁用工程黑话且英文无中文残留', () => {
+    expect(GLOSSARY_TERMS).toHaveLength(27);
     expect(GLOSSARY_CATEGORY_COUNTS.audio_basics).toBe(14);
-    expect(GLOSSARY_CATEGORY_COUNTS.app_features).toBe(12);
+    expect(GLOSSARY_CATEGORY_COUNTS.app_features).toBe(13);
 
     const ids = new Set<string>();
     const violations: string[] = [];
@@ -142,7 +142,7 @@ describe('GlossaryModal 与声学/功能双分类词典', () => {
     expect(appTabBtn).not.toBeNull();
     appTabBtn?.click();
     flushSync();
-    expect(document.querySelectorAll('[data-testid="glossary-term-card"]')).toHaveLength(12);
+    expect(document.querySelectorAll('[data-testid="glossary-term-card"]')).toHaveLength(13);
 
     // 切回「通用音响与声学」并搜索 Q 值
     const audioTabBtn = document.querySelector<HTMLButtonElement>(
@@ -174,7 +174,7 @@ describe('GlossaryModal 与声学/功能双分类词典', () => {
       document
         .querySelector('[data-testid="glossary-tab-count-app_features"]')
         ?.textContent?.trim(),
-    ).toBe('1');
+    ).toBe('2');
 
     // 在 audio_basics 分类下搜索仅属于 app_features 的「蓝灯」，展示跨分类一键切换按钮
     setInputValue(searchInput, '蓝灯');
@@ -204,7 +204,7 @@ describe('GlossaryModal 与声学/功能双分类词典', () => {
     expect(document.querySelector('[data-testid="glossary-switch-other-category"]')).toBeNull();
     document.querySelector<HTMLButtonElement>('[data-testid="glossary-empty-clear-btn"]')?.click();
     flushSync();
-    expect(document.querySelectorAll('[data-testid="glossary-term-card"]')).toHaveLength(12);
+    expect(document.querySelectorAll('[data-testid="glossary-term-card"]')).toHaveLength(13);
 
     // 切换英文界面，确认无中文残留
     i18nStore.setLocale('en-US');
@@ -228,7 +228,7 @@ describe('GlossaryModal 与声学/功能双分类词典', () => {
     const entryCard = host.querySelector<HTMLElement>('[data-testid="glossary-entry-card"]');
     expect(entryCard).not.toBeNull();
     expect(entryCard?.textContent).toContain('查看音响与声学名词 (14)');
-    expect(entryCard?.textContent).toContain('查看软件与功能名词 (12)');
+    expect(entryCard?.textContent).toContain('查看软件与功能名词 (13)');
 
     const openAppBtn = host.querySelector<HTMLButtonElement>(
       '[data-testid="glossary-open-app-features"]',
@@ -239,7 +239,7 @@ describe('GlossaryModal 与声学/功能双分类词典', () => {
 
     expect(glossaryStore.open).toBe(true);
     expect(glossaryStore.activeCategory).toBe('app_features');
-    expect(document.querySelectorAll('[data-testid="glossary-term-card"]')).toHaveLength(12);
+    expect(document.querySelectorAll('[data-testid="glossary-term-card"]')).toHaveLength(13);
 
     glossaryStore.close();
     flushSync();

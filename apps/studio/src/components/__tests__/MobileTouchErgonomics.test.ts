@@ -253,7 +253,7 @@ describe('移动端 44px 滑块触控、词典底部抽屉与控制台单静音�
     expect(desktopModal).not.toBeNull();
     expect(desktopModal?.getAttribute('data-ui-primitive')).toBe('app-modal');
     expect(document.querySelector('[data-testid="glossary-modal-drag-region"]')).toBeNull();
-    expect(document.querySelectorAll('[data-testid="glossary-term-card"]')).toHaveLength(12);
+    expect(document.querySelectorAll('[data-testid="glossary-term-card"]')).toHaveLength(13);
   });
 
   it('ConsoleView 移动端主输出单静音对称 4 列对齐且快捷音效不折行，桌面端保持原状', () => {

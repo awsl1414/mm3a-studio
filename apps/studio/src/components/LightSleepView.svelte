@@ -14,6 +14,10 @@ import {
   Volume2,
 } from '@lucide/svelte';
 import {
+  deriveBluetoothFeatureAdvisories,
+  isBtStandbyInUsbMode,
+} from '../lib/bluetooth-feature-advisories';
+import {
   hexToRgb,
   INPUT_SOURCES,
   isHighLuminanceHex,
@@ -25,6 +29,7 @@ import {
 import { deviceStore, themeStore } from '../lib/stores';
 import type { InputSource, LedMode } from '../lib/types';
 import { createActiveGate, useViewActive, useViewI18n } from '../lib/view-active-context';
+import BluetoothAdvisoryBanners from './BluetoothAdvisoryBanners.svelte';
 import DangerPowerOffModal from './DangerPowerOffModal.svelte';
 import LightSleepConfirmModals from './LightSleepConfirmModals.svelte';
 import PersistencePolicyControl from './PersistencePolicyControl.svelte';
@@ -80,7 +85,7 @@ $effect(() => {
 });
 
 function handleMultipointToggle(nextEnabled: boolean): void {
-  if (!deviceStore.canUseBtAdvanced) return;
+  if (!lightState.canUseBtLiveActions) return;
   if (!nextEnabled) {
     void deviceStore.setMultipointLabs(false, true, false);
     return;
@@ -108,6 +113,23 @@ let lightState = $derived.by(
     const isLightScheme = themeStore.resolvedScheme === 'light';
     const isHighLumLedInLight =
       isLightScheme && !ledBlackout && isHighLuminanceHex(previewLedDotHex);
+    const usbKeepaliveEnabled = deviceStore.usbKeepaliveEnabled;
+    const btStandbyInUsb = isBtStandbyInUsbMode({
+      connected: snap.connected,
+      inputSource: snap.inputSource,
+      isPureBle: deviceStore.isPureBleConnection,
+      usbKeepaliveEnabled,
+    });
+    const btAdvisories = deriveBluetoothFeatureAdvisories({
+      connected: snap.connected,
+      firmwareTrack: snap.firmwareTrack,
+      inputSource: snap.inputSource,
+      isPureBle: deviceStore.isPureBleConnection,
+      btGameMode: snap.btGameMode,
+      multipointEnabled: snap.multipointEnabled,
+      usbKeepaliveEnabled,
+      ldacEnabled: snap.ldacEnabled,
+    });
     return {
       isMobileFormFactor: deviceStore.extendedPlatform.formFactor === 'mobile',
       isLightScheme,
@@ -119,8 +141,12 @@ let lightState = $derived.by(
       canControlAutoSleep: deviceStore.canControlAutoSleep,
       canControlOffTimer: deviceStore.canControlOffTimer,
       canControlBtGameMode: deviceStore.canControlBtGameMode,
+      canControlBtGameModeLive: deviceStore.canControlBtGameMode && !btStandbyInUsb,
       canToggleLdac: deviceStore.canToggleLdac,
       canUseBtAdvanced: deviceStore.canUseBtAdvanced,
+      canUseBtLiveActions: deviceStore.canUseBtAdvanced && !btStandbyInUsb,
+      btStandbyInUsb,
+      btAdvisories,
       displayedLedBrightness: deviceStore.displayedLedBrightness,
       displayedLedPercent: Math.round(
         (deviceStore.displayedLedBrightness / LED_DEFAULTS.BRIGHTNESS_MAX) * 100,
@@ -139,7 +165,7 @@ let lightState = $derived.by(
       promptToneMuted: snap.promptToneMuted,
       bootDefaultSource: (snap.bootConfig.boot_default_source ??
         'follow_last') as BootDefaultOptionId,
-      usbKeepaliveEnabled: deviceStore.usbKeepaliveEnabled,
+      usbKeepaliveEnabled,
       autoSleepEnabled: snap.sleep.auto_sleep_enabled,
       isStockDefaultSleep: snap.sleep.timeout_sec === 0 && draftSleepMinutes === null,
       displayedSleepMinutes: draftSleepMinutes ?? committedSleepMinutes,
@@ -362,7 +388,7 @@ async function handleOffTimerToggle(checked: boolean): Promise<void> {
                     onclick={() => void selectCustomHex(hex)}
                     aria-label={m.lightSleep.led.selectColorAriaLabel(hex)}
                     class={`studio-focus-ring rounded-full border-2 transition-transform enabled:hover:scale-110 disabled:cursor-not-allowed ${
-                      lightState.isMobileFormFactor ? 'h-10 w-10' : 'h-6 w-6'
+                      lightState.isMobileFormFactor ? 'h-11 w-11' : 'h-6 w-6'
                     } ${
                       (lightState.ledMode === 'custom_rgb' || lightState.ledMode === 'vu_rhythm') &&
                       lightState.displayedRgbHex === hex
@@ -378,7 +404,7 @@ async function handleOffTimerToggle(checked: boolean): Promise<void> {
 
               <label
                 class={`inline-flex items-center justify-center gap-1.5 rounded-full border border-[var(--studio-card-border)] bg-studio-panel px-2.5 text-xs text-studio-muted sm:px-3 ${
-                  lightState.isMobileFormFactor ? 'min-h-[40px] py-1.5' : 'py-1'
+                  lightState.isMobileFormFactor ? 'min-h-[44px] py-2' : 'py-1'
                 }`}
               >
                 <span>{m.lightSleep.led.rgbLabel}</span>
@@ -466,7 +492,7 @@ async function handleOffTimerToggle(checked: boolean): Promise<void> {
             disabled={!lightState.canControlBootConfig}
             trackClass="w-full gap-1 p-1"
             itemClass={lightState.isMobileFormFactor
-              ? 'flex min-h-[40px] flex-auto items-center justify-center whitespace-nowrap px-2.5 py-2 text-xs font-medium'
+              ? 'flex min-h-[44px] flex-auto items-center justify-center whitespace-nowrap px-2.5 py-2 text-xs font-medium'
               : 'flex flex-auto items-center justify-center whitespace-nowrap px-2 py-1 text-[11px] font-medium'}
             onChange={(next) =>
               void deviceStore.setBootDefaultInput(next === 'follow_last' ? null : next)}
@@ -490,7 +516,7 @@ async function handleOffTimerToggle(checked: boolean): Promise<void> {
         <SettingRow
           title={m.lightSleep.sleepAndLabs.usbKeepBleTitle}
           description={m.lightSleep.sleepAndLabs.usbKeepBleDesc}
-          infoTip={m.lightSleep.sleepAndLabs.usbKeepBleDualDeviceNotice}
+          infoTip={m.lightSleep.sleepAndLabs.usbKeepBleInfoTip}
         >
           {#snippet icon()}
             <Bluetooth class="h-4 w-4 text-accent-cyan" />
@@ -513,7 +539,7 @@ async function handleOffTimerToggle(checked: boolean): Promise<void> {
         </SettingRow>
 
         {#if lightState.usbKeepaliveEnabled}
-          <div data-testid="usb-keepalive-dual-device-notice" role="status" class="flex items-start gap-2 rounded-[var(--studio-radius-inner)] border border-accent-amber/35 bg-accent-amber/8 px-3 py-2 text-[11px] leading-relaxed text-studio-muted">
+          <div data-testid="usb-keepalive-dual-device-notice" role="status" class="flex items-start gap-2 rounded-[var(--studio-radius-inner)] border border-accent-amber/40 bg-accent-amber/10 px-3 py-2 text-[11px] leading-relaxed text-studio-ink">
             <Info class="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent-amber" />
             <span class="min-w-0 break-words">{m.lightSleep.sleepAndLabs.usbKeepBleDualDeviceNotice}</span>
           </div>
@@ -682,7 +708,7 @@ async function handleOffTimerToggle(checked: boolean): Promise<void> {
           {#snippet control()}
             <StudioSwitch
               checked={lightState.btGameMode}
-              disabled={!lightState.canControlBtGameMode}
+              disabled={!lightState.canControlBtGameModeLive}
               label={m.lightSleep.sleepAndLabs.btGameAriaLabel}
               onChange={() => void deviceStore.toggleBtGameMode()}
             />
@@ -694,6 +720,7 @@ async function handleOffTimerToggle(checked: boolean): Promise<void> {
           description={lightState.multipointEnabled
             ? m.lightSleep.sleepAndLabs.ldacMultipointDisabledHint
             : m.lightSleep.sleepAndLabs.ldacDesc}
+          infoTip={m.lightSleep.sleepAndLabs.ldacInfoTip}
         >
           {#snippet icon()}
             <Bluetooth class="h-4 w-4 text-led-bt" />
@@ -708,18 +735,12 @@ async function handleOffTimerToggle(checked: boolean): Promise<void> {
           {/snippet}
         </SettingRow>
 
-        {#if lightState.btGameMode && lightState.ldacEnabled}
-          <div data-testid="bt-ldac-low-latency-notice" role="status" class="flex items-start gap-2 rounded-[var(--studio-radius-inner)] border border-accent-amber/35 bg-accent-amber/8 px-3 py-2 text-[11px] leading-relaxed text-studio-muted">
-            <Info class="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent-amber" />
-            <span class="min-w-0 break-words">{m.lightSleep.sleepAndLabs.btLdacLowLatencyNotice}</span>
-          </div>
-        {/if}
-
         <SettingRow
           title={m.lightSleep.sleepAndLabs.multipointTitle}
           description={lightState.multipointEnabled
             ? m.lightSleep.sleepAndLabs.multipointActiveBadge
             : m.lightSleep.sleepAndLabs.multipointDesc}
+          infoTip={m.lightSleep.sleepAndLabs.multipointInfoTip}
         >
           {#snippet icon()}
             <Sparkles class="h-4 w-4 text-accent-cyan" />
@@ -737,12 +758,17 @@ async function handleOffTimerToggle(checked: boolean): Promise<void> {
           {#snippet control()}
             <StudioSwitch
               checked={lightState.multipointEnabled}
-              disabled={!lightState.canUseBtAdvanced}
+              disabled={!lightState.canUseBtLiveActions}
               label={m.lightSleep.sleepAndLabs.multipointAriaLabel}
               onChange={handleMultipointToggle}
             />
           {/snippet}
         </SettingRow>
+
+        <BluetoothAdvisoryBanners
+          advisories={lightState.btAdvisories}
+          btStandbyInUsb={lightState.btStandbyInUsb}
+        />
 
         <div class="space-y-2 border-t border-studio-border-soft pt-3">
           <div class="flex items-center justify-between text-xs font-medium text-studio-muted">
@@ -758,7 +784,7 @@ async function handleOffTimerToggle(checked: boolean): Promise<void> {
             <button
               type="button"
               data-testid="device-bt-pairing-btn"
-              disabled={!lightState.canUseBtAdvanced}
+              disabled={!lightState.canUseBtLiveActions}
               onclick={() => void deviceStore.btEnterPairing()}
               class={`studio-btn-secondary studio-focus-ring studio-disabled-surface inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--studio-card-border)] bg-studio-surface px-3 text-xs font-medium text-studio-ink hover:bg-studio-elevated sm:flex-1 ${
                 lightState.isMobileFormFactor ? 'min-h-[44px] py-2' : 'py-1.5'
@@ -771,9 +797,9 @@ async function handleOffTimerToggle(checked: boolean): Promise<void> {
             <button
               type="button"
               data-testid="device-bt-clear-pdl-btn"
-              disabled={!lightState.canUseBtAdvanced}
+              disabled={!lightState.canUseBtLiveActions}
               onclick={() => {
-                if (deviceStore.canUseBtAdvanced) showClearPdlModal = true;
+                if (lightState.canUseBtLiveActions) showClearPdlModal = true;
               }}
               class={`studio-btn-secondary studio-focus-ring studio-disabled-surface inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--studio-card-border)] bg-studio-surface px-3 text-xs font-medium text-studio-ink hover:bg-studio-elevated sm:flex-1 ${
                 lightState.isMobileFormFactor ? 'min-h-[44px] py-2' : 'py-1.5'
