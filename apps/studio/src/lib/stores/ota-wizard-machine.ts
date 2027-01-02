@@ -20,6 +20,7 @@ export interface OtaWizardInputs {
   readonly fotCheck: FotPrecheckResult | null;
   readonly inspectedPatch: PatchFotInspectDto | null;
   readonly preparedSource: PreparedFirmwareSource | null;
+  readonly xresSilentPack: boolean;
   readonly activeFotPath: string;
   readonly preflight: OtaPreflightDto | null;
   readonly isRunningPreflight: boolean;
@@ -47,6 +48,7 @@ export interface OtaWizardDerived {
   readonly keepStep3VisibleForResult: boolean;
   readonly detectedPatchProfile: OtaTargetProfile | null;
   readonly profileMismatch: boolean;
+  readonly silentPackOutOfSync: boolean;
   readonly step1Ready: boolean;
   readonly step2Ready: boolean;
   readonly step3Ready: boolean;
@@ -120,19 +122,27 @@ export function deriveOtaWizard(
   const detectedPatchProfile = detectPatchProfile(inputs);
   const profileMismatch =
     detectedPatchProfile !== null && detectedPatchProfile !== inputs.selectedTarget;
+  const silentPackOutOfSync =
+    inputs.selectedTarget !== 'stock-1.2.5' &&
+    Boolean(inputs.inspectedPatch?.valid) &&
+    inputs.preparedSource !== 'local_import' &&
+    Boolean(inputs.inspectedPatch?.xresSilentPack) !== inputs.xresSilentPack;
   // 终态（完成/失败/预览模拟）且前置镜像仍匹配时，断连不将用户踢离步骤 3，确保恢复指引可见。
   const hasTerminalResult =
     inputs.otaProgress.phase === 'completed' ||
     inputs.otaProgress.phase === 'failed' ||
     inputs.otaProgress.phase === 'preview_simulated';
-  const keepStep3VisibleForResult = hasTerminalResult && step1Ready && !profileMismatch;
+  const keepStep3VisibleForResult =
+    hasTerminalResult && step1Ready && !profileMismatch && !silentPackOutOfSync;
   const isOtaCompleted = inputs.otaProgress.phase === 'completed';
-  const canEnterStep2 = step1Ready && !profileMismatch && !isOtaLocked;
-  const canEnterStep3 = step1Ready && step2Ready && !profileMismatch && !isOtaLocked;
+  const canEnterStep2 = step1Ready && !profileMismatch && !silentPackOutOfSync && !isOtaLocked;
+  const canEnterStep3 =
+    step1Ready && step2Ready && !profileMismatch && !silentPackOutOfSync && !isOtaLocked;
   const canStartFlash =
     step1Ready &&
     step2Ready &&
     !profileMismatch &&
+    !silentPackOutOfSync &&
     step3Ready &&
     !isOtaLocked &&
     !isOtaCompleted &&
@@ -144,6 +154,7 @@ export function deriveOtaWizard(
     keepStep3VisibleForResult,
     detectedPatchProfile,
     profileMismatch,
+    silentPackOutOfSync,
     step1Ready,
     step2Ready,
     step3Ready,
@@ -153,7 +164,7 @@ export function deriveOtaWizard(
     canStartFlash,
     preflightAutoKey,
     steps: [
-      { stepNum: 1, disabled: isOtaLocked, done: step1Ready },
+      { stepNum: 1, disabled: isOtaLocked, done: step1Ready && !silentPackOutOfSync },
       { stepNum: 2, disabled: isOtaLocked || !canEnterStep2, done: step2Ready },
       { stepNum: 3, disabled: isOtaLocked || !canEnterStep3, done: step3Ready },
     ],
@@ -168,8 +179,13 @@ function clampActiveStep(requested: OtaWizardStep, derived: OtaWizardDerived): O
   if (derived.isOtaLocked) return 3;
   if (requested > 1 && !derived.step1Ready) return 1;
   if (requested === 3 && derived.keepStep3VisibleForResult) return 3;
-  if (requested === 3 && (!derived.step2Ready || derived.profileMismatch)) return 2;
-  if (requested === 2 && derived.profileMismatch) return 1;
+  if (
+    requested === 3 &&
+    (!derived.step2Ready || derived.profileMismatch || derived.silentPackOutOfSync)
+  ) {
+    return 2;
+  }
+  if (requested === 2 && (derived.profileMismatch || derived.silentPackOutOfSync)) return 1;
   return requested;
 }
 
@@ -241,6 +257,7 @@ export function transitionOtaWizard(
     Boolean(key) &&
     shouldInspect &&
     !baseDerived.profileMismatch &&
+    !baseDerived.silentPackOutOfSync &&
     !inputs.preflight &&
     !inputs.isRunningPreflight &&
     !baseDerived.isOtaLocked &&

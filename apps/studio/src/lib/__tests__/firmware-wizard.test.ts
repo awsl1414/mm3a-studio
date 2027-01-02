@@ -139,19 +139,42 @@ describe('FirmwareView 3 步向导门控与自动连接预检', () => {
     );
   }
 
-  it('未准备固件或目标轨道错配时禁用 Step 2/3 胶囊与底部下一步按钮', async () => {
+  it('未准备固件或目标轨道错配时禁用 Step 2/3 胶囊并保持单主 CTA；对齐目标后放行 Step 2', async () => {
     instance = mount(FirmwareView, { target: host });
     flushSync();
 
-    // 1. 初始未就绪：Step 1 可点，Step 2/3 胶囊与底部「下一步：连接预检」全部禁用
+    // 1. 初始未就绪（默认 auto 模式）：Step 1 可点，Step 2/3 胶囊禁用，底部为唯一主 CTA（准备并进入预检）
     expect(getStepPill(1)?.disabled).toBe(false);
     expect(getStepPill(2)?.disabled).toBe(true);
     expect(getStepPill(3)?.disabled).toBe(true);
+    expect(
+      host.querySelectorAll('[data-testid="firmware-step-1"] .studio-btn-primary'),
+    ).toHaveLength(1);
+    expect(host.querySelector('[data-testid="firmware-auto-prepare-btn"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="firmware-next-step2-btn"]')).toBeNull();
+
+    // 切至导入模式时，底部展示禁用的「下一步：连接预检」，且仍严格仅 1 个主 CTA（选择 .fot 文件）
+    host
+      .querySelector<HTMLButtonElement>(
+        '[data-testid="firmware-source-mode"] button[data-segment-id="import"]',
+      )
+      ?.click();
+    flushSync();
     const nextStep2Btn = host.querySelector<HTMLButtonElement>(
       '[data-testid="firmware-next-step2-btn"]',
     );
     expect(nextStep2Btn?.disabled).toBe(true);
     expect(nextStep2Btn?.classList.contains('studio-disabled-surface')).toBe(true);
+    expect(
+      host.querySelectorAll('[data-testid="firmware-step-1"] .studio-btn-primary'),
+    ).toHaveLength(1);
+
+    host
+      .querySelector<HTMLButtonElement>(
+        '[data-testid="firmware-source-mode"] button[data-segment-id="auto"]',
+      )
+      ?.click();
+    flushSync();
 
     // 强点 Step 2 / Step 3 胶囊仍停留在 Step 1
     getStepPill(2)?.click();
@@ -161,7 +184,7 @@ describe('FirmwareView 3 步向导门控与自动连接预检', () => {
     expect(host.querySelector('[data-testid="firmware-step-2"]')).toBeNull();
     expect(host.querySelector('[data-testid="firmware-step-3"]')).toBeNull();
 
-    // 2. 准备 v2-lite 固件但当前选中目标为 v2-full（profileMismatch=true）：仍禁进 Step 2/3
+    // 2. 准备 v2-lite 固件但当前选中目标为 v2-full（profileMismatch=true）：仍禁进 Step 2/3，且仅 1 个主 CTA
     otaStore.selectTarget('v2-lite');
     await otaStore.prepareOfficialFirmware();
     otaStore.selectTarget('v2-full');
@@ -169,12 +192,13 @@ describe('FirmwareView 3 步向导门控与自动连接预检', () => {
     expect(otaStore.fotValidated).toBe(true);
     expect(getStepPill(2)?.disabled).toBe(true);
     expect(getStepPill(3)?.disabled).toBe(true);
-    expect(
-      host.querySelector<HTMLButtonElement>('[data-testid="firmware-next-step2-btn"]')?.disabled,
-    ).toBe(true);
+    expect(host.querySelector('[data-testid="firmware-next-step2-btn"]')).toBeNull();
     expect(host.querySelector('[data-testid="firmware-profile-mismatch-banner"]')).not.toBeNull();
+    expect(
+      host.querySelectorAll('[data-testid="firmware-step-1"] .studio-btn-primary'),
+    ).toHaveLength(1);
 
-    // 3. 对齐目标轨道后放行 Step 2，但未预检前仍禁进 Step 3
+    // 3. 对齐目标轨道后放行 Step 2，底部切为「下一步：连接预检」单一主 CTA，未预检前仍禁进 Step 3
     otaStore.selectTarget('v2-lite');
     flushSync();
     expect(getStepPill(2)?.disabled).toBe(false);
@@ -182,6 +206,117 @@ describe('FirmwareView 3 步向导门控与自动连接预检', () => {
     expect(
       host.querySelector<HTMLButtonElement>('[data-testid="firmware-next-step2-btn"]')?.disabled,
     ).toBe(false);
+    expect(
+      host.querySelectorAll('[data-testid="firmware-step-1"] .studio-btn-primary'),
+    ).toHaveLength(1);
+  });
+
+  it('一键准备直达 Step 2 自动预检；回改 Step 1 切换静音提示音包自动失效就绪态并阻止携带陈旧镜像', async () => {
+    const preflightSpy = vi
+      .spyOn(transport, 'runOtaPreflight')
+      .mockResolvedValue(makeReadyPreflight());
+
+    instance = mount(FirmwareView, { target: host });
+    flushSync();
+
+    // 1. 点击底部唯一主 CTA「准备 v2-full 并进入预检」-> 1-click 直接进入 Step 2 并自动跑 1 次预检
+    expect(
+      host.querySelectorAll('[data-testid="firmware-step-1"] .studio-btn-primary'),
+    ).toHaveLength(1);
+    host.querySelector<HTMLButtonElement>('[data-testid="firmware-auto-prepare-btn"]')?.click();
+    await flushAsyncTicks(8);
+
+    expect(host.querySelector('[data-testid="firmware-step-2"]')).not.toBeNull();
+    expect(getStepPill(2)?.dataset.active).toBe('1');
+    expect(preflightSpy).toHaveBeenCalledTimes(1);
+
+    // 2. 通过折叠 Step 1 条回改 -> 显示绿卡 + 次级「重新生成」+ 唯一主 CTA「下一步：连接预检」
+    host.querySelector<HTMLButtonElement>('[data-testid="firmware-collapsed-step-1"]')?.click();
+    flushSync();
+    expect(host.querySelector('[data-testid="firmware-auto-ready-card"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="firmware-auto-rebuild-btn"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="firmware-next-step2-btn"]')).not.toBeNull();
+    expect(
+      host.querySelectorAll('[data-testid="firmware-step-1"] .studio-btn-primary'),
+    ).toHaveLength(1);
+
+    // 3. 展开高级合成选项并勾选静音提示音包 -> 立即隐藏假绿卡、展示琥珀提示、锁定 Step 2 并将底部主 CTA 切为「重新生成」
+    host.querySelector<HTMLButtonElement>('[data-testid="firmware-auto-advanced-toggle"]')?.click();
+    flushSync();
+    const silentCheckbox = host.querySelector<HTMLInputElement>(
+      '[data-testid="firmware-auto-advanced-panel"] input[type="checkbox"]',
+    );
+    expect(silentCheckbox).not.toBeNull();
+    silentCheckbox?.click();
+    flushSync();
+
+    expect(otaStore.xresSilentPack).toBe(true);
+    expect(host.querySelector('[data-testid="firmware-auto-ready-card"]')).toBeNull();
+    expect(host.querySelector('[data-testid="firmware-silent-pack-stale-hint"]')).not.toBeNull();
+    expect(getStepPill(2)?.disabled).toBe(true);
+    expect(host.querySelector('[data-testid="firmware-next-step2-btn"]')).toBeNull();
+    const regenBtn = host.querySelector<HTMLButtonElement>(
+      '[data-testid="firmware-auto-prepare-btn"]',
+    );
+    expect(regenBtn?.textContent).toContain('重新生成 v2-full 并进入预检');
+    expect(
+      host.querySelectorAll('[data-testid="firmware-step-1"] .studio-btn-primary'),
+    ).toHaveLength(1);
+
+    // 4. 点击重新生成 -> 产出静音包镜像并一键直达 Step 2
+    regenBtn?.click();
+    await flushAsyncTicks(8);
+    expect(otaStore.inspectedPatch?.xresSilentPack).toBe(true);
+    expect(host.querySelector('[data-testid="firmware-step-2"]')).not.toBeNull();
+    expect(getStepPill(2)?.dataset.active).toBe('1');
+  });
+
+  it('离线构建模式点击「离线合成并进入预检」一键直达 Step 2；回改后降级为次级「重新合成」', async () => {
+    vi.spyOn(transport, 'runOtaPreflight').mockResolvedValue(makeReadyPreflight());
+    otaStore.baselineFotPath = '/mock/firmware/official/MM3A-1.2.5.fot';
+
+    instance = mount(FirmwareView, { target: host });
+    flushSync();
+
+    host
+      .querySelector<HTMLButtonElement>(
+        '[data-testid="firmware-source-mode"] button[data-segment-id="build"]',
+      )
+      ?.click();
+    flushSync();
+
+    expect(
+      host.querySelectorAll('[data-testid="firmware-step-1"] .studio-btn-primary'),
+    ).toHaveLength(1);
+    const buildBtn = host.querySelector<HTMLButtonElement>(
+      '[data-testid="firmware-offline-build-btn"]',
+    );
+    expect(buildBtn?.textContent).toContain('离线合成 v2-full 并进入预检');
+    buildBtn?.click();
+    await flushAsyncTicks(8);
+
+    expect(host.querySelector('[data-testid="firmware-step-2"]')).not.toBeNull();
+
+    // 回到 Step 1：离线合成降级为次级「重新合成」，底部「下一步：连接预检」成为唯一主 CTA
+    host.querySelector<HTMLButtonElement>('[data-testid="firmware-collapsed-step-1"]')?.click();
+    flushSync();
+    expect(
+      host.querySelector<HTMLButtonElement>('[data-testid="firmware-offline-build-btn"]')
+        ?.textContent,
+    ).toContain('重新合成');
+    expect(
+      host
+        .querySelector<HTMLButtonElement>('[data-testid="firmware-offline-build-btn"]')
+        ?.classList.contains('studio-btn-primary'),
+    ).toBe(false);
+    expect(
+      host
+        .querySelector<HTMLButtonElement>('[data-testid="firmware-next-step2-btn"]')
+        ?.classList.contains('studio-btn-primary'),
+    ).toBe(true);
+    expect(
+      host.querySelectorAll('[data-testid="firmware-step-1"] .studio-btn-primary'),
+    ).toHaveLength(1);
   });
 
   it('进入 Step 2 自动触发 1 次预检；阻塞时升级为「重新预检」且禁进 Step 3，通过后放行 Step 3', async () => {
@@ -210,8 +345,12 @@ describe('FirmwareView 3 步向导门控与自动连接预检', () => {
       '[data-testid="firmware-next-step3-btn"]',
     );
     expect(runBtn?.textContent?.trim()).toBe('重新预检');
+    expect(runBtn?.classList.contains('studio-btn-primary')).toBe(true);
     expect(nextStep3Btn?.disabled).toBe(true);
     expect(nextStep3Btn?.classList.contains('studio-disabled-surface')).toBe(true);
+    expect(
+      host.querySelectorAll('[data-testid="firmware-step-2"] .studio-btn-primary'),
+    ).toHaveLength(1);
     expect(getStepPill(3)?.disabled).toBe(true);
 
     // 切回 Step 1 再回到 Step 2：已有预检结果，绝不自动重跑
@@ -221,14 +360,27 @@ describe('FirmwareView 3 步向导门控与自动连接预检', () => {
     await flushAsyncTicks();
     expect(preflightSpy).toHaveBeenCalledTimes(1);
 
-    // 手动点击「重新预检」并通过后，放行 Step 3
+    // 手动点击「重新预检」并通过后，放行 Step 3，主 CTA 切换至底部「下一步：安全确认」
     host.querySelector<HTMLButtonElement>('[data-testid="firmware-run-preflight-btn"]')?.click();
     await flushAsyncTicks();
 
     expect(preflightSpy).toHaveBeenCalledTimes(2);
     expect(
+      host
+        .querySelector<HTMLButtonElement>('[data-testid="firmware-run-preflight-btn"]')
+        ?.classList.contains('studio-btn-primary'),
+    ).toBe(false);
+    expect(
       host.querySelector<HTMLButtonElement>('[data-testid="firmware-next-step3-btn"]')?.disabled,
     ).toBe(false);
+    expect(
+      host
+        .querySelector<HTMLButtonElement>('[data-testid="firmware-next-step3-btn"]')
+        ?.classList.contains('studio-btn-primary'),
+    ).toBe(true);
+    expect(
+      host.querySelectorAll('[data-testid="firmware-step-2"] .studio-btn-primary'),
+    ).toHaveLength(1);
     expect(getStepPill(3)?.disabled).toBe(false);
 
     // 切换英文验证「Re-run Precheck」按钮文案

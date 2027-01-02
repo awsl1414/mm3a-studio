@@ -1,15 +1,11 @@
 <script lang="ts">
 import {
   AlertTriangle,
-  ArrowRight,
   CheckCircle2,
   ChevronDown,
-  DownloadCloud,
   FileCheck2,
   FolderOpen,
   Info,
-  Loader2,
-  RefreshCw,
   VolumeX,
 } from '@lucide/svelte';
 import { onMount } from 'svelte';
@@ -34,6 +30,7 @@ import {
 import { useViewI18n } from '../../lib/view-active-context';
 import { LiquidCardSelector, LiquidGlassSegment, SectionCard, StatusBanner } from '../ui';
 import FirmwareOfflineBuilderPanel from './FirmwareOfflineBuilderPanel.svelte';
+import FirmwarePrepareActionBar from './FirmwarePrepareActionBar.svelte';
 import FirmwareUpdateHighlightsCard from './FirmwareUpdateHighlightsCard.svelte';
 
 type FirmwareSourceMode = 'auto' | 'import' | 'build';
@@ -42,6 +39,7 @@ interface Props {
   isOtaLocked: boolean;
   isMobileFormFactor: boolean;
   profileMismatch: boolean;
+  silentPackOutOfSync: boolean;
   detectedPatchProfile: OtaTargetProfile | null;
   onAlignTarget: () => void;
   onNextStep: () => void;
@@ -51,6 +49,7 @@ let {
   isOtaLocked,
   isMobileFormFactor,
   profileMismatch,
+  silentPackOutOfSync,
   detectedPatchProfile,
   onAlignTarget,
   onNextStep,
@@ -94,11 +93,13 @@ let isStockTarget = $derived(otaStore.selectedTarget === 'stock-1.2.5');
 let controlsDisabled = $derived(
   isOtaLocked || otaStore.isPreparingOfficial || otaStore.isBuildingPatch,
 );
-let showAutoReadyCard = $derived(
+let autoImageSyncedReady = $derived(
   Boolean(otaStore.inspectedPatch?.valid) &&
     (otaStore.preparedSource === 'auto_cache' || otaStore.preparedSource === 'auto_download') &&
-    !profileMismatch,
+    !profileMismatch &&
+    !silentPackOutOfSync,
 );
+let bundledTag = $derived(deviceStore.snapshot.firmwareUpdate.bundledReleaseTag);
 let showNewerDeviceStockBanner = $derived(
   deviceStore.snapshot.connected &&
     deviceStore.snapshot.firmwareTrack === 'Stock125' &&
@@ -152,26 +153,52 @@ let fotErrorMessage = $derived(
 let otaCommandErrorMessage = $derived(
   otaStore.lastError ? formatCommandError(otaStore.lastError, m, viewI18n.locale) : null,
 );
-let autoPrimaryLabel = $derived.by(() => {
-  if (otaStore.isPreparingOfficial) return m.firmware.autoFetch.actionPreparing;
-  if (isStockTarget) return m.firmware.autoFetch.actionDownloadStock;
-  return hasCachedBaseline
-    ? m.firmware.autoFetch.actionBuildCached(otaStore.selectedTarget)
-    : m.firmware.autoFetch.actionBuildFresh(otaStore.selectedTarget);
-});
 let step1Ready = $derived(otaStore.fotValidated);
-let canGoNext = $derived(step1Ready && !isOtaLocked && !profileMismatch);
+let canGoNext = $derived(step1Ready && !isOtaLocked && !profileMismatch && !silentPackOutOfSync);
+let showFooterActionBar = $derived(
+  effectiveSourceMode === 'auto' ||
+    (!isMobileFormFactor && (effectiveSourceMode === 'import' || canGoNext || isStockTarget)),
+);
 
 onMount(() => {
   void otaStore.refreshOfficialCacheStatus();
 });
 
+function advanceAfterPrepare(): void {
+  const detected =
+    otaStore.inspectedPatch?.valid && otaStore.inspectedPatch.detectedProfile !== 'unknown'
+      ? otaStore.inspectedPatch.detectedProfile
+      : null;
+  const mismatch = detected !== null && detected !== otaStore.selectedTarget;
+  const silentStale =
+    otaStore.selectedTarget !== 'stock-1.2.5' &&
+    Boolean(otaStore.inspectedPatch?.valid) &&
+    otaStore.preparedSource !== 'local_import' &&
+    Boolean(otaStore.inspectedPatch?.xresSilentPack) !== otaStore.xresSilentPack;
+  if (!otaStore.fotValidated || mismatch || silentStale || isOtaLocked) return;
+
+  if (!isMobileFormFactor) {
+    onNextStep();
+    return;
+  }
+  queueMicrotask(() => {
+    const step2El = document.querySelector('[data-testid="firmware-step-2"]');
+    if (step2El && typeof step2El.scrollIntoView === 'function') {
+      step2El.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+  });
+}
+
 async function handleAutoPrepare(options?: {
   forceRedownload?: boolean;
   preferLatestStock?: boolean;
+  advanceOnSuccess?: boolean;
 }): Promise<void> {
   if (controlsDisabled) return;
-  await otaStore.prepareOfficialFirmware(options);
+  const prepared = await otaStore.prepareOfficialFirmware(options);
+  if (prepared && options?.advanceOnSuccess) {
+    advanceAfterPrepare();
+  }
 }
 
 async function openFotPicker(): Promise<void> {
@@ -203,7 +230,10 @@ async function handleOneClickPrepareSameTrack(target: OtaTargetProfile): Promise
     otaStore.selectTarget(target);
   }
   sourceMode = 'auto';
-  await otaStore.prepareOfficialFirmware();
+  const prepared = await otaStore.prepareOfficialFirmware();
+  if (prepared) {
+    advanceAfterPrepare();
+  }
 }
 </script>
 
@@ -313,6 +343,8 @@ async function handleOneClickPrepareSameTrack(target: OtaTargetProfile): Promise
   <FirmwareUpdateHighlightsCard
     {controlsDisabled}
     {isMobileFormFactor}
+    selectedTarget={otaStore.selectedTarget}
+    {effectiveSourceMode}
     legacyVolumeNote={hasBundledSameTrackUpdate ? legacyVolumeInlineNote : null}
     onOneClickPrepareSameTrack={(target) => void handleOneClickPrepareSameTrack(target)}
   />
@@ -386,60 +418,7 @@ async function handleOneClickPrepareSameTrack(target: OtaTargetProfile): Promise
         </p>
       {/if}
 
-      <div class="flex flex-wrap items-center justify-end gap-2">
-        {#if hasCachedBaseline}
-          <button
-            type="button"
-            data-testid="firmware-auto-redownload-btn"
-            disabled={controlsDisabled}
-            onclick={() => void handleAutoPrepare({ forceRedownload: true })}
-            class={`studio-btn-secondary studio-focus-ring studio-disabled-surface inline-flex items-center gap-1.5 rounded-full border border-[var(--studio-card-border)] bg-studio-panel px-3.5 text-xs font-medium text-studio-ink hover:bg-studio-elevated ${
-              isMobileFormFactor ? 'min-h-[44px] py-2' : 'py-1.5'
-            }`}
-          >
-            <RefreshCw class="h-3.5 w-3.5 text-accent-cyan" />
-            <span>
-              {isStockTarget
-                ? m.firmware.autoFetch.actionCheckUpdates
-                : m.firmware.autoFetch.actionRedownload}
-            </span>
-          </button>
-        {/if}
-
-        {#if isStockTarget && otaStore.hasNewerOfficialVersion && otaStore.latestOfficialVersion}
-          <button
-            type="button"
-            data-testid="firmware-auto-latest-stock-btn"
-            disabled={controlsDisabled}
-            onclick={() => void handleAutoPrepare({ preferLatestStock: true })}
-            class={`studio-btn-secondary studio-focus-ring studio-disabled-surface inline-flex items-center gap-1.5 rounded-full border border-[var(--studio-card-border)] bg-studio-panel px-3.5 text-xs font-medium text-studio-ink hover:bg-studio-elevated ${
-              isMobileFormFactor ? 'min-h-[44px] py-2' : 'py-1.5'
-            }`}
-          >
-            <DownloadCloud class="h-3.5 w-3.5 text-accent-cyan" />
-            <span>{m.firmware.autoFetch.actionDownloadLatestStock(otaStore.latestOfficialVersion)}</span>
-          </button>
-        {/if}
-
-        <button
-          type="button"
-          data-testid="firmware-auto-prepare-btn"
-          disabled={controlsDisabled}
-          onclick={() => void handleAutoPrepare()}
-          class={`studio-btn-primary studio-focus-ring studio-disabled-accent inline-flex items-center gap-1.5 rounded-full bg-accent-amber px-4 text-xs font-semibold text-studio-on-accent ${
-            isMobileFormFactor ? 'min-h-[44px] py-2' : 'py-2'
-          }`}
-        >
-          {#if otaStore.isPreparingOfficial}
-            <Loader2 class="h-3.5 w-3.5 animate-spin" />
-          {:else}
-            <DownloadCloud class="h-3.5 w-3.5" />
-          {/if}
-          <span>{autoPrimaryLabel}</span>
-        </button>
-      </div>
-
-      {#if showAutoReadyCard && otaStore.inspectedPatch}
+      {#if autoImageSyncedReady && otaStore.inspectedPatch}
         <div
           data-testid="firmware-auto-ready-card"
           class="flex flex-wrap items-center justify-between gap-2 rounded-[var(--studio-radius-control)] border border-accent-emerald/45 bg-accent-emerald/10 px-3.5 py-2.5"
@@ -462,6 +441,14 @@ async function handleOneClickPrepareSameTrack(target: OtaTargetProfile): Promise
             </p>
           </div>
         </div>
+      {:else if silentPackOutOfSync}
+        <p
+          data-testid="firmware-silent-pack-stale-hint"
+          class="flex items-center gap-1.5 text-[11px] font-medium text-accent-amber"
+        >
+          <AlertTriangle class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          <span>{m.firmware.autoFetch.silentPackStaleHint}</span>
+        </p>
       {/if}
 
       {#if !isStockTarget}
@@ -570,14 +557,19 @@ async function handleOneClickPrepareSameTrack(target: OtaTargetProfile): Promise
 
         <button
           type="button"
+          data-testid="firmware-import-choose-btn"
           disabled={controlsDisabled}
           onclick={() => void openFotPicker()}
-          class={`studio-btn-secondary studio-focus-ring studio-disabled-surface inline-flex shrink-0 items-center gap-1.5 rounded-full border border-[var(--studio-card-border)] bg-studio-panel px-3.5 text-xs font-medium text-studio-ink hover:bg-studio-elevated ${
-            isMobileFormFactor ? 'min-h-[44px] py-2' : 'py-1.5'
-          }`}
+          class={`studio-focus-ring inline-flex shrink-0 items-center gap-1.5 rounded-full px-3.5 text-xs ${
+            canGoNext
+              ? 'studio-btn-secondary studio-disabled-surface border border-[var(--studio-card-border)] bg-studio-panel font-medium text-studio-ink hover:bg-studio-elevated'
+              : 'studio-btn-primary studio-disabled-accent border border-transparent bg-accent-amber font-semibold text-studio-on-accent'
+          } ${isMobileFormFactor ? 'min-h-[44px] py-2' : 'py-1.5'}`}
         >
-          <FolderOpen class="h-3.5 w-3.5 text-accent-cyan" />
-          <span>{m.firmware.step1.chooseFileButton}</span>
+          <FolderOpen class={`h-3.5 w-3.5 ${canGoNext ? 'text-accent-cyan' : ''}`} />
+          <span>
+            {canGoNext ? m.firmware.step1.rechooseFileButton : m.firmware.step1.chooseFileButton}
+          </span>
         </button>
       </div>
 
@@ -586,7 +578,15 @@ async function handleOneClickPrepareSameTrack(target: OtaTargetProfile): Promise
       {/if}
     </div>
   {:else}
-    <FirmwareOfflineBuilderPanel {controlsDisabled} {isStockTarget} {cachedBaselinePath} />
+    <FirmwareOfflineBuilderPanel
+      {controlsDisabled}
+      {isMobileFormFactor}
+      {isStockTarget}
+      isSyncedReady={canGoNext}
+      {silentPackOutOfSync}
+      {cachedBaselinePath}
+      onBuildComplete={advanceAfterPrepare}
+    />
   {/if}
 
   {#if profileMismatch && detectedPatchProfile}
@@ -605,7 +605,7 @@ async function handleOneClickPrepareSameTrack(target: OtaTargetProfile): Promise
           type="button"
           disabled={isOtaLocked}
           onclick={onAlignTarget}
-          class="studio-btn-primary studio-focus-ring shrink-0 rounded-full bg-accent-amber px-3 py-1 text-[11px] font-semibold text-studio-on-accent"
+          class="studio-btn-secondary studio-focus-ring studio-disabled-surface shrink-0 rounded-full border border-accent-amber/50 bg-studio-panel px-3 py-1 text-[11px] font-medium text-accent-amber hover:bg-accent-amber/12"
         >
           {m.firmware.flow.alignTargetButton(detectedPatchProfile)}
         </button>
@@ -650,18 +650,21 @@ async function handleOneClickPrepareSameTrack(target: OtaTargetProfile): Promise
     </p>
   {/if}
 
-  {#if !isMobileFormFactor}
-    <div class="flex justify-end border-t border-studio-border-soft pt-3">
-      <button
-        type="button"
-        data-testid="firmware-next-step2-btn"
-        disabled={!canGoNext}
-        onclick={onNextStep}
-        class="studio-btn-primary studio-focus-ring studio-disabled-surface inline-flex items-center gap-1.5 rounded-full border border-transparent bg-accent-amber px-4 py-1.5 text-xs font-semibold text-studio-on-accent"
-      >
-        <span>{m.firmware.flow.nextToPreflight}</span>
-        <ArrowRight class="h-3.5 w-3.5" />
-      </button>
-    </div>
+  {#if showFooterActionBar}
+    <FirmwarePrepareActionBar
+      {effectiveSourceMode}
+      {isMobileFormFactor}
+      {controlsDisabled}
+      {isStockTarget}
+      {hasCachedBaseline}
+      {autoImageSyncedReady}
+      {silentPackOutOfSync}
+      {canGoNext}
+      {hasBundledSameTrackUpdate}
+      {installedTargetProfile}
+      {bundledTag}
+      onAutoPrepare={(options) => void handleAutoPrepare(options)}
+      {onNextStep}
+    />
   {/if}
 </SectionCard>

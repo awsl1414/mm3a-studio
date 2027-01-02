@@ -792,7 +792,10 @@ describe('W152-R10 组件层真实 DOM 行为与安全门禁回归', () => {
         target: builderHost,
         props: {
           controlsDisabled: false,
+          isMobileFormFactor: false,
           isStockTarget: true,
+          isSyncedReady: true,
+          silentPackOutOfSync: false,
           cachedBaselinePath: null,
         },
       }),

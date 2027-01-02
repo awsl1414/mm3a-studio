@@ -254,6 +254,7 @@ function wizardInputsFromOta(otaStore: OtaStore, deviceStore: DeviceStore): OtaW
     fotCheck: otaStore.fotCheck,
     inspectedPatch: otaStore.inspectedPatch,
     preparedSource: otaStore.preparedSource,
+    xresSilentPack: otaStore.xresSilentPack,
     activeFotPath: otaStore.activeFotPath,
     preflight: otaStore.preflight,
     isRunningPreflight: otaStore.isRunningPreflight,

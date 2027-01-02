@@ -128,13 +128,28 @@ describe('同轨道自定义固件更新感知 UI 端到端行为回归', () => 
       host.querySelector('[data-testid="firmware-bundled-version-badge"]')?.textContent,
     ).toContain('本机内置固件：v2-r3');
 
-    const oneClickBtn = host.querySelector<HTMLButtonElement>(
-      '[data-testid="firmware-one-click-same-track-btn"]',
+    // 同轨 + auto 模式：高亮卡不重复渲染构建按钮，Step 1 仅存在 1 个主 CTA（底部一键准备并进入预检）
+    expect(host.querySelector('[data-testid="firmware-one-click-same-track-btn"]')).toBeNull();
+    expect(
+      host.querySelectorAll('[data-testid="firmware-step-1"] .studio-btn-primary'),
+    ).toHaveLength(1);
+    const prepareBtn = host.querySelector<HTMLButtonElement>(
+      '[data-testid="firmware-auto-prepare-btn"]',
     );
-    expect(oneClickBtn?.textContent).toContain('一键生成最新 v2-full（v2-r3）');
+    expect(prepareBtn?.textContent).toContain('一键准备 v2-full（v2-r3）并进入预检');
+
+    // 切换至其他轨道（v2-lite）时：高亮卡出现紧凑次级快捷切换按钮，Step 1 仍严格至多 1 个主 CTA
     otaStore.selectTarget('v2-lite');
     flushSync();
-    oneClickBtn?.click();
+    expect(
+      host.querySelectorAll('[data-testid="firmware-step-1"] .studio-btn-primary'),
+    ).toHaveLength(1);
+    const switchBtn = host.querySelector<HTMLButtonElement>(
+      '[data-testid="firmware-one-click-same-track-btn"]',
+    );
+    expect(switchBtn?.textContent).toContain('切换到 v2-full（v2-r3）并准备');
+    expect(switchBtn?.classList.contains('studio-btn-primary')).toBe(false);
+    switchBtn?.click();
     flushSync();
     expect(otaStore.selectedTarget).toBe('v2-full');
     expect(prepareSpy).toHaveBeenCalledTimes(1);
@@ -331,9 +346,22 @@ describe('同轨道自定义固件更新感知 UI 端到端行为回归', () => 
       host.querySelector('[data-testid="firmware-bundled-version-badge"]')?.textContent,
     ).toContain('本机内置固件：v2-r3');
 
-    // 支持直接一键生成最新 v2-full 覆盖升级
-    host.querySelector<HTMLButtonElement>('[data-testid="firmware-unverified-build-btn"]')?.click();
+    // 已处于匹配轨道 + auto 模式时绝不重复渲染 firmware-unverified-build-btn，全页严格单主 CTA
+    expect(host.querySelector('[data-testid="firmware-unverified-build-btn"]')).toBeNull();
+    expect(
+      host.querySelectorAll('[data-testid="firmware-step-1"] .studio-btn-primary'),
+    ).toHaveLength(1);
+
+    // 切至其他轨道后才展示快捷切换按钮，点击后切回 v2-full 并触发准备
+    otaStore.selectTarget('v2-lite');
     flushSync();
+    const unverifiedSwitchBtn = host.querySelector<HTMLButtonElement>(
+      '[data-testid="firmware-unverified-build-btn"]',
+    );
+    expect(unverifiedSwitchBtn?.textContent).toContain('切换到 v2-full（v2-r3）并准备');
+    unverifiedSwitchBtn?.click();
+    flushSync();
+    expect(otaStore.selectedTarget).toBe('v2-full');
     expect(prepareSpy).toHaveBeenCalledTimes(1);
 
     void unmount(instance);

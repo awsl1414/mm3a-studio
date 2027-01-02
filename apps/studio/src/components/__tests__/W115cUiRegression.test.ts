@@ -413,6 +413,7 @@ describe('W115C 前端 UI 与安全锁回归测试', () => {
         isOtaLocked: false,
         isMobileFormFactor: false,
         profileMismatch: false,
+        silentPackOutOfSync: false,
         detectedPatchProfile: null,
         onAlignTarget: () => {},
         onNextStep: () => {},

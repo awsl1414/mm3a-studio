@@ -42,14 +42,28 @@ export async function runFirmwareCuj2Suite({ cdp, record, saveShot }) {
   await realClick(cdp, '[data-testid="firmware-source-mode"] button[data-segment-id="auto"]', {
     waitMs: 100,
   });
+  const fwStep1BeforePrepare = await cdp.evaluate(`({
+    primaryCtaCount: document.querySelectorAll('[data-testid="firmware-step-1"] .studio-btn-primary').length,
+  })`);
   await realClick(cdp, '[data-testid="firmware-auto-prepare-btn"]', { waitMs: 180 });
+  await waitForSelector(cdp, '[data-testid="firmware-step-2"]', 5_000);
+  await waitForSelector(cdp, '[data-testid="firmware-next-step3-btn"]:not([disabled])', 5_000);
+
+  // 通过折叠 Step 1 条回改，确认绿卡、单主 CTA 与「下一步：连接预检」放行
+  await realClick(cdp, '[data-testid="firmware-collapsed-step-1"]', { waitMs: 120 });
   await waitForSelector(cdp, '[data-testid="firmware-auto-ready-card"]', 5_000);
+  const fwStep1AfterReturn = await cdp.evaluate(`({
+    hasReadyCard: Boolean(document.querySelector('[data-testid="firmware-auto-ready-card"]')),
+    hasNextStep2Btn: Boolean(document.querySelector('[data-testid="firmware-next-step2-btn"]:not([disabled])')),
+    primaryCtaCount: document.querySelectorAll('[data-testid="firmware-step-1"] .studio-btn-primary').length,
+  })`);
   await realClick(cdp, '[data-testid="firmware-next-step2-btn"]', { waitMs: 120 });
   await waitForSelector(cdp, '[data-testid="firmware-step-2"]', 5_000);
   await waitForSelector(cdp, '[data-testid="firmware-next-step3-btn"]:not([disabled])', 5_000);
   const fwStep2AfterAutoPreflight = await cdp.evaluate(`({
     rerunLabel: (document.querySelector('[data-testid="firmware-run-preflight-btn"]')?.textContent || '').trim(),
     nextStep3Disabled: Boolean(document.querySelector('[data-testid="firmware-next-step3-btn"]')?.disabled),
+    primaryCtaCount: document.querySelectorAll('[data-testid="firmware-step-2"] .studio-btn-primary').length,
   })`);
   await realClick(cdp, '[data-testid="firmware-next-step3-btn"]', { waitMs: 140 });
   const fwSafetyInitial = await cdp.evaluate(`(() => {
@@ -61,13 +75,18 @@ export async function runFirmwareCuj2Suite({ cdp, record, saveShot }) {
 
   record(
     'Firmware',
-    'Strict 3-step gating & auto precheck on entering Step 2',
+    'Strict 3-step gating, 1-click prepare & auto precheck on Step 2',
     fwInitialGating.step2Disabled &&
       fwInitialGating.step3Disabled &&
       fwInitialGating.nextStep2Disabled &&
+      fwStep1BeforePrepare.primaryCtaCount === 1 &&
+      fwStep1AfterReturn.hasReadyCard &&
+      fwStep1AfterReturn.hasNextStep2Btn &&
+      fwStep1AfterReturn.primaryCtaCount === 1 &&
       fwStep2AfterAutoPreflight.rerunLabel === '重新预检' &&
-      !fwStep2AfterAutoPreflight.nextStep3Disabled,
-    `init=${JSON.stringify(fwInitialGating)}; step2=${JSON.stringify(fwStep2AfterAutoPreflight)}`,
+      !fwStep2AfterAutoPreflight.nextStep3Disabled &&
+      fwStep2AfterAutoPreflight.primaryCtaCount === 1,
+    `init=${JSON.stringify(fwInitialGating)}; step1=${JSON.stringify(fwStep1AfterReturn)}; step2=${JSON.stringify(fwStep2AfterAutoPreflight)}`,
   );
   record(
     'Firmware',
@@ -106,8 +125,10 @@ export async function runFirmwareCuj2Suite({ cdp, record, saveShot }) {
   await waitFrames(cdp, 4);
   const fwMismatchGate = await cdp.evaluate(`({
     hasMismatchBanner: Boolean(document.querySelector('[data-testid="firmware-profile-mismatch-banner"]')),
-    nextStep2Disabled: Boolean(document.querySelector('[data-testid="firmware-next-step2-btn"]')?.disabled),
+    step2Disabled: Boolean(document.querySelector('[data-testid="firmware-wizard-stepper"] button[data-wizard-step="2"]')?.disabled),
     step3Disabled: Boolean(document.querySelector('[data-testid="firmware-wizard-stepper"] button[data-wizard-step="3"]')?.disabled),
+    hasNextStep2Btn: Boolean(document.querySelector('[data-testid="firmware-next-step2-btn"]')),
+    primaryCtaCount: document.querySelectorAll('[data-testid="firmware-step-1"] .studio-btn-primary').length,
   })`);
   record(
     'Firmware',
@@ -115,8 +136,10 @@ export async function runFirmwareCuj2Suite({ cdp, record, saveShot }) {
     fwOfflineFallback.step3Disabled &&
       !fwOfflineFallback.hasStep3Panel &&
       fwMismatchGate.hasMismatchBanner &&
-      fwMismatchGate.nextStep2Disabled &&
-      fwMismatchGate.step3Disabled,
+      fwMismatchGate.step2Disabled &&
+      fwMismatchGate.step3Disabled &&
+      !fwMismatchGate.hasNextStep2Btn &&
+      fwMismatchGate.primaryCtaCount === 1,
     `offlineFallback=${JSON.stringify(fwOfflineFallback)}; mismatch=${JSON.stringify(fwMismatchGate)}`,
   );
 
@@ -201,8 +224,7 @@ export async function runFirmwareCuj2Suite({ cdp, record, saveShot }) {
   })()`);
   await waitFrames(cdp, 3);
   await realClick(cdp, '[data-testid="firmware-auto-prepare-btn"]', { waitMs: 180 });
-  await waitForSelector(cdp, '[data-testid="firmware-auto-ready-card"]', 5_000);
-  await realClick(cdp, '[data-testid="firmware-next-step2-btn"]', { waitMs: 120 });
+  await waitForSelector(cdp, '[data-testid="firmware-step-2"]', 5_000);
   await waitForSelector(cdp, '[data-testid="firmware-next-step3-btn"]:not([disabled])', 5_000);
   await realClick(cdp, '[data-testid="firmware-next-step3-btn"]', { waitMs: 140 });
   await waitForSelector(cdp, '[data-testid="firmware-step-3"]', 5_000);

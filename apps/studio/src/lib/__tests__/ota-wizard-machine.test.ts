@@ -63,6 +63,7 @@ function makeInputs(overrides: Partial<OtaWizardInputs> = {}): OtaWizardInputs {
     fotCheck: null,
     inspectedPatch: makeInspect('v2-full'),
     preparedSource: 'auto_cache',
+    xresSilentPack: false,
     activeFotPath: '/tmp/mm3a-v2-full.fot',
     preflight: makePreflight(true),
     isRunningPreflight: false,
@@ -303,5 +304,72 @@ describe('ota-wizard-machine 状态机全矩阵（桌面 + 移动）', () => {
       pendingPostOtaLinkReset: true,
     });
     expect(deriveOtaWizard(pendingResetIdle, 3).canStartFlash).toBe(false);
+  });
+
+  it('静音提示音包（xresSilentPack）与已准备镜像不同步时锁定 Step 2/3、禁止刷机并阻断自动预检', () => {
+    const staleSilentInputs = makeInputs({
+      selectedTarget: 'v2-full',
+      preparedSource: 'auto_cache',
+      inspectedPatch: { ...makeInspect('v2-full'), xresSilentPack: false },
+      xresSilentPack: true,
+      preflight: makePreflight(true),
+    });
+    const derived = deriveOtaWizard(staleSilentInputs, 1);
+    expect(derived.silentPackOutOfSync).toBe(true);
+    expect(derived.canEnterStep2).toBe(false);
+    expect(derived.canEnterStep3).toBe(false);
+    expect(derived.canStartFlash).toBe(false);
+    expect(derived.steps[0].done).toBe(false);
+    expect(derived.steps[1].disabled).toBe(true);
+    expect(derived.steps[2].disabled).toBe(true);
+
+    // 处于 Step 2 时切换静音提示音选项立即退回 Step 1，且移动端不跑自动预检
+    const clampedFromStep2 = transitionOtaWizard(
+      { ...createInitialOtaWizardState(), activeStep: 2 },
+      { type: 'reconcile_inputs' },
+      staleSilentInputs,
+    );
+    expect(clampedFromStep2.state.activeStep).toBe(1);
+    expect(clampedFromStep2.shouldRunAutoPreflight).toBe(false);
+
+    const mobileStale = transitionOtaWizard(
+      createInitialOtaWizardState(),
+      { type: 'reconcile_inputs' },
+      { ...staleSilentInputs, isMobileFormFactor: true, preflight: null },
+    );
+    expect(mobileStale.derived.silentPackOutOfSync).toBe(true);
+    expect(mobileStale.shouldRunAutoPreflight).toBe(false);
+
+    // 重新生成静音镜像后恢复同步并放行
+    const syncedSilent = deriveOtaWizard(
+      {
+        ...staleSilentInputs,
+        inspectedPatch: { ...makeInspect('v2-full'), xresSilentPack: true },
+      },
+      1,
+    );
+    expect(syncedSilent.silentPackOutOfSync).toBe(false);
+    expect(syncedSilent.canEnterStep2).toBe(true);
+    expect(syncedSilent.canStartFlash).toBe(true);
+
+    // 本地导入（local_import）与原厂回滚（stock-1.2.5）不受静音包不同步影响
+    const localImport = deriveOtaWizard(
+      { ...staleSilentInputs, preparedSource: 'local_import' },
+      1,
+    );
+    expect(localImport.silentPackOutOfSync).toBe(false);
+    expect(localImport.canEnterStep2).toBe(true);
+
+    const stockRollback = deriveOtaWizard(
+      {
+        ...staleSilentInputs,
+        selectedTarget: 'stock-1.2.5',
+        inspectedPatch: { ...makeInspect('stock-1.2.5'), xresSilentPack: false },
+        xresSilentPack: true,
+      },
+      1,
+    );
+    expect(stockRollback.silentPackOutOfSync).toBe(false);
+    expect(stockRollback.canEnterStep2).toBe(true);
   });
 });

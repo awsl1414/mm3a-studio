@@ -12,6 +12,8 @@ import { useViewI18n } from '../../lib/view-active-context';
 interface Props {
   controlsDisabled: boolean;
   isMobileFormFactor: boolean;
+  selectedTarget: OtaTargetProfile;
+  effectiveSourceMode: 'auto' | 'import' | 'build';
   legacyVolumeNote?: string | null;
   onOneClickPrepareSameTrack: (target: OtaTargetProfile) => void;
 }
@@ -19,6 +21,8 @@ interface Props {
 let {
   controlsDisabled,
   isMobileFormFactor,
+  selectedTarget,
+  effectiveSourceMode,
   legacyVolumeNote = null,
   onOneClickPrepareSameTrack,
 }: Props = $props();
@@ -45,6 +49,10 @@ let currentV2Target = $derived<OtaTargetProfile | null>(
   snapshot.connected && isV2FirmwareTrack(snapshot.firmwareTrack)
     ? firmwareTrackToOtaTarget(snapshot.firmwareTrack)
     : null,
+);
+let showQuickSwitchAction = $derived(
+  Boolean(currentV2Target) &&
+    (selectedTarget !== currentV2Target || effectiveSourceMode !== 'auto'),
 );
 let installedRevLabel = $derived.by(() => {
   const rev = firmwareUpdate.installedBuildRev;
@@ -83,13 +91,13 @@ let isExpanded = $derived(isUpdateAvailable || isUnverifiedInBackground || discl
             </span>
           </div>
 
-          {#if currentV2Target}
+          {#if showQuickSwitchAction && currentV2Target}
             <button
               type="button"
               data-testid="firmware-one-click-same-track-btn"
               disabled={controlsDisabled}
               onclick={() => onOneClickPrepareSameTrack(currentV2Target)}
-              class={`studio-btn-primary studio-focus-ring studio-disabled-accent inline-flex items-center gap-1.5 rounded-full bg-accent-amber px-3.5 text-xs font-semibold text-studio-on-accent ${
+              class={`studio-btn-secondary studio-focus-ring studio-disabled-surface inline-flex items-center gap-1.5 rounded-full border border-accent-amber/50 bg-studio-panel px-3.5 text-xs font-medium text-accent-amber hover:bg-accent-amber/12 ${
                 isMobileFormFactor ? 'min-h-[44px] py-2' : 'py-1.5'
               }`}
             >
@@ -99,7 +107,7 @@ let isExpanded = $derived(isUpdateAvailable || isUnverifiedInBackground || discl
                 <DownloadCloud class="h-3.5 w-3.5" aria-hidden="true" />
               {/if}
               <span>
-                {m.firmware.bundledStatus.oneClickBuildButton(currentV2Target, bundledTag)}
+                {m.firmware.bundledStatus.switchAndPrepareButton(currentV2Target, bundledTag)}
               </span>
             </button>
           {/if}
@@ -131,7 +139,7 @@ let isExpanded = $derived(isUpdateAvailable || isUnverifiedInBackground || discl
             <span>{m.firmware.bundledStatus.unverifiedTitle(bundledTag)}</span>
           </div>
 
-          {#if currentV2Target}
+          {#if showQuickSwitchAction && currentV2Target}
             <button
               type="button"
               data-testid="firmware-unverified-build-btn"
@@ -147,7 +155,7 @@ let isExpanded = $derived(isUpdateAvailable || isUnverifiedInBackground || discl
                 <DownloadCloud class="h-3.5 w-3.5 text-accent-cyan" aria-hidden="true" />
               {/if}
               <span>
-                {m.firmware.bundledStatus.oneClickBuildButton(currentV2Target, bundledTag)}
+                {m.firmware.bundledStatus.switchAndPrepareButton(currentV2Target, bundledTag)}
               </span>
             </button>
           {/if}

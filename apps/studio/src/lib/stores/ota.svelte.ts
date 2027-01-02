@@ -119,11 +119,18 @@ export class OtaStore {
   profileMismatch = $derived(
     this.detectedPatchProfile !== null && this.detectedPatchProfile !== this.selectedTarget,
   );
+  silentPackOutOfSync = $derived(
+    this.selectedTarget !== 'stock-1.2.5' &&
+      Boolean(this.inspectedPatch?.valid) &&
+      this.preparedSource !== 'local_import' &&
+      Boolean(this.inspectedPatch?.xresSilentPack) !== this.xresSilentPack,
+  );
   canStartFlash = $derived(
     this.allChecked &&
       this.fotValidated &&
       Boolean(this.preflight?.ready) &&
       !this.profileMismatch &&
+      !this.silentPackOutOfSync &&
       !this.isOtaLocked &&
       this.otaProgress.phase !== 'completed' &&
       !this.pendingPostOtaLinkReset,

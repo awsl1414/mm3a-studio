@@ -52,6 +52,7 @@ let wizardInputs = $derived<OtaWizardInputs>({
   fotCheck: otaStore.fotCheck,
   inspectedPatch: otaStore.inspectedPatch,
   preparedSource: otaStore.preparedSource,
+  xresSilentPack: otaStore.xresSilentPack,
   activeFotPath: otaStore.activeFotPath,
   preflight: otaStore.preflight,
   isRunningPreflight: otaStore.isRunningPreflight,
@@ -95,7 +96,13 @@ let wizardSteps = $derived(
 );
 let detectedPatchProfile = $derived(wizard.detectedPatchProfile);
 let profileMismatch = $derived(wizard.profileMismatch);
+let silentPackOutOfSync = $derived(wizard.silentPackOutOfSync);
 let canEnterStep3 = $derived(wizard.canEnterStep3);
+let isPreflightActionPrimary = $derived(
+  !profileMismatch &&
+    !silentPackOutOfSync &&
+    (Boolean(otaStore.preflight && !otaStore.preflight.ready) || Boolean(lastPreflightError)),
+);
 let preflightButtonLabel = $derived(
   otaStore.isRunningPreflight
     ? m.firmware.preflight.runningButton
@@ -310,6 +317,7 @@ async function handleStartOta(): Promise<void> {
   {#if !isMobileFormFactor && activeStep > 1}
     <button
       type="button"
+      data-testid="firmware-collapsed-step-1"
       disabled={isStepDisabled(1)}
       onclick={() => selectStep(1)}
       class={`studio-focus-ring flex w-full items-center justify-between gap-2 rounded-[var(--studio-radius-inner)] border px-4 py-2.5 text-left text-xs transition-colors ${
@@ -391,6 +399,7 @@ async function handleStartOta(): Promise<void> {
       {isOtaLocked}
       {isMobileFormFactor}
       {profileMismatch}
+      {silentPackOutOfSync}
       {detectedPatchProfile}
       onAlignTarget={alignTargetToDetectedProfile}
       onNextStep={() => selectStep(2)}
@@ -410,9 +419,11 @@ async function handleStartOta(): Promise<void> {
           data-testid="firmware-run-preflight-btn"
           disabled={isOtaLocked || !otaStore.fotValidated || otaStore.isRunningPreflight}
           onclick={() => void handleRunPreflight()}
-          class={`studio-btn-glass studio-focus-ring studio-disabled-surface inline-flex items-center gap-1.5 rounded-full border border-accent-emerald/50 bg-accent-emerald/12 px-3.5 text-xs font-medium text-accent-emerald hover:bg-accent-emerald/20 ${
-            isMobileFormFactor ? 'min-h-[44px] py-2' : 'py-1.5'
-          }`}
+          class={`studio-focus-ring inline-flex items-center gap-1.5 rounded-full border px-3.5 text-xs ${
+            isPreflightActionPrimary
+              ? 'studio-btn-primary studio-disabled-accent border-transparent bg-accent-amber font-semibold text-studio-on-accent'
+              : 'studio-btn-glass studio-disabled-surface border-accent-emerald/50 bg-accent-emerald/12 font-medium text-accent-emerald hover:bg-accent-emerald/20'
+          } ${isMobileFormFactor ? 'min-h-[44px] py-2' : 'py-1.5'}`}
         >
           <ShieldCheck class="h-3.5 w-3.5" />
           <span>{preflightButtonLabel}</span>
@@ -430,7 +441,7 @@ async function handleStartOta(): Promise<void> {
               type="button"
               disabled={isOtaLocked}
               onclick={alignTargetToDetectedProfile}
-              class="studio-btn-primary studio-focus-ring shrink-0 rounded-full bg-accent-amber px-3 py-1 text-[11px] font-semibold text-studio-on-accent"
+              class="studio-btn-secondary studio-focus-ring studio-disabled-surface shrink-0 rounded-full border border-accent-amber/50 bg-studio-panel px-3 py-1 text-[11px] font-medium text-accent-amber hover:bg-accent-amber/12"
             >
               {m.firmware.flow.alignTargetButton(detectedPatchProfile)}
             </button>
@@ -525,7 +536,11 @@ async function handleStartOta(): Promise<void> {
             data-testid="firmware-next-step3-btn"
             disabled={!canEnterStep3 || otaStore.isRunningPreflight}
             onclick={() => selectStep(3)}
-            class="studio-btn-primary studio-focus-ring studio-disabled-surface inline-flex items-center gap-1.5 rounded-full border border-transparent bg-accent-amber px-4 py-1.5 text-xs font-semibold text-studio-on-accent"
+            class={`studio-focus-ring studio-disabled-surface inline-flex items-center gap-1.5 rounded-full border px-4 py-1.5 text-xs ${
+              canEnterStep3 && !otaStore.isRunningPreflight
+                ? 'studio-btn-primary border-transparent bg-accent-amber font-semibold text-studio-on-accent'
+                : 'studio-btn-secondary border-[var(--studio-card-border)] bg-studio-panel font-medium text-studio-muted'
+            }`}
           >
             <span>{m.firmware.flow.nextToConfirm}</span>
             <ArrowRight class="h-3.5 w-3.5" />

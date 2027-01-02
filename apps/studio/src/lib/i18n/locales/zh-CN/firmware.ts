@@ -50,12 +50,23 @@ export const firmware = {
     descriptionStock:
       '自动从水月雨官方源下载 1.2.5 原厂固件并完成完整性校验，适合安全恢复出厂状态。',
     cachedHint: (version: string) => `已检测到本机缓存的官方 ${version} 基础固件，可直接离线合成。`,
-    actionBuildFresh: (profile: string) => `一键获取并生成 ${profile}`,
-    actionBuildCached: (profile: string) => `使用已缓存基线生成 ${profile}`,
-    actionDownloadStock: '一键下载官方 1.2.5 固件',
+    actionUpdateAndNext: (profile: string, tag: string) =>
+      `一键准备 ${profile}（${tag}）并进入预检`,
+    actionUpdateMobile: (profile: string, tag: string) => `一键准备最新 ${profile}（${tag}）`,
+    actionRegenerateAndNext: (profile: string) => `重新生成 ${profile} 并进入预检`,
+    actionRegenerateMobile: (profile: string) => `重新生成 ${profile}`,
+    actionBuildFreshAndNext: (profile: string) => `准备 ${profile} 并进入预检`,
+    actionBuildCachedAndNext: (profile: string) => `使用缓存生成 ${profile} 并进入预检`,
+    actionBuildFresh: (profile: string) => `下载并生成 ${profile}`,
+    actionBuildCached: (profile: string) => `使用缓存生成 ${profile}`,
+    actionDownloadStockAndNext: '获取原厂 1.2.5 并进入预检',
+    actionDownloadStock: '自动获取原厂 1.2.5',
     actionDownloadLatestStock: (version: string) => `下载官方最新原厂 ${version}`,
     actionRedownload: '重新下载',
+    actionRebuild: '重新生成',
+    actionReloadStock: '重新获取',
     actionCheckUpdates: '检查官方更新',
+    silentPackStaleHint: '提示音选项已变更，点击下方按钮重新生成后生效。',
     stockVersionLabel: (version: string) => `原厂 ${version}`,
     actionPreparing: '正在获取并校验固件…',
     readyTitle: '固件已就绪',
@@ -111,7 +122,7 @@ export const firmware = {
     unverifiedHint:
       '当前处于有线输入蓝牙控制态，切至蓝牙模式或恢复 USB 连接可自动比对音箱版本；也可查看本次更新直接覆盖升级。',
     whatsNewTitle: (tag: string) => `本版内置固件更新要点（${tag}）`,
-    oneClickBuildButton: (track: string, tag: string) => `一键生成最新 ${track}（${tag}）`,
+    switchAndPrepareButton: (track: string, tag: string) => `切换到 ${track}（${tag}）并准备`,
     sameTrackUpToDateInlineNote: (target: string) =>
       `音箱已是最新 ${target}，如需调整静音提示音包等高级选项仍可重新生成覆盖刷写。`,
     sameTrackStockInlineNote: '音箱当前已是原厂 1.2.5，通常无需重复刷写。',
@@ -135,8 +146,10 @@ export const firmware = {
       '日常静音推荐在「设备偏好 → 静音提示音」随时切换；仅在需要恢复出厂仍彻底无声时勾选',
     silentPackTitle: '静音提示音包（永久写死）',
     silentPackDesc: '将镜像内 7 项提示音（开关机、切源、蓝牙配对/连断、最大音量）永久替换为静音',
-    buildButton: (profile: string) => `构建 ${profile}`,
-    buildingButton: '构建校验中…',
+    buildButton: (profile: string) => `离线合成 ${profile}`,
+    buildAndNextButton: (profile: string) => `离线合成 ${profile} 并进入预检`,
+    rebuildButton: '重新合成',
+    buildingButton: '合成校验中…',
     inspectPathButton: '校验文件',
     rollbackStockButton: '官方 1.2.5 回滚',
     verifiedMeta: (profile: string, size: string, _pid: string, _bootTag: string) =>
@@ -219,6 +232,7 @@ export const firmware = {
   step1: {
     title: '准备固件镜像',
     chooseFileButton: '选择 .fot 文件',
+    rechooseFileButton: '重新选择',
     passedBadge: '已校验',
     rejectedBadge: '校验未通过',
     emptyPrompt: (expectedSizeFormatted: string, blocksFormatted: string) =>

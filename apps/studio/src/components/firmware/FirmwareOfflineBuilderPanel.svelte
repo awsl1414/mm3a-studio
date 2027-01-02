@@ -1,16 +1,37 @@
 <script lang="ts">
-import { ChevronDown, FileCheck2, FolderOpen, Hammer, VolumeX } from '@lucide/svelte';
+import {
+  AlertTriangle,
+  ArrowRight,
+  ChevronDown,
+  FileCheck2,
+  FolderOpen,
+  Hammer,
+  Loader2,
+  VolumeX,
+} from '@lucide/svelte';
 import { formatOtaDetectedProfileLabel } from '../../lib/i18n/ota-formatter';
 import { otaStore } from '../../lib/stores';
 import { useViewI18n } from '../../lib/view-active-context';
 
 interface Props {
   controlsDisabled: boolean;
+  isMobileFormFactor: boolean;
   isStockTarget: boolean;
+  isSyncedReady: boolean;
+  silentPackOutOfSync: boolean;
   cachedBaselinePath: string | null;
+  onBuildComplete?: () => void;
 }
 
-let { controlsDisabled, isStockTarget, cachedBaselinePath }: Props = $props();
+let {
+  controlsDisabled,
+  isMobileFormFactor,
+  isStockTarget,
+  isSyncedReady,
+  silentPackOutOfSync,
+  cachedBaselinePath,
+  onBuildComplete,
+}: Props = $props();
 
 const viewI18n = useViewI18n();
 let m = $derived(viewI18n.m);
@@ -34,11 +55,15 @@ async function handleInspectPath(): Promise<void> {
 
 async function handleBuildOfflinePatch(): Promise<void> {
   if (busyDisabled || otaStore.selectedTarget === 'stock-1.2.5') return;
-  await otaStore.buildOfflinePatch(
+  const shouldAdvance = !isSyncedReady;
+  const built = await otaStore.buildOfflinePatch(
     otaStore.selectedTarget,
     otaStore.baselineFotPath,
     otaStore.xresSilentPack,
   );
+  if (built?.valid && shouldAdvance) {
+    onBuildComplete?.();
+  }
 }
 </script>
 
@@ -101,21 +126,45 @@ async function handleBuildOfflinePatch(): Promise<void> {
     {#if !isStockTarget}
       <button
         type="button"
+        data-testid="firmware-offline-build-btn"
         disabled={busyDisabled || !otaStore.baselineFotPath.trim()}
         onclick={() => void handleBuildOfflinePatch()}
-        class="studio-btn-primary studio-focus-ring studio-disabled-accent inline-flex items-center gap-1.5 rounded-full bg-accent-amber px-4 py-1.5 text-xs font-semibold text-studio-on-accent"
+        class={`studio-focus-ring inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs ${
+          isSyncedReady
+            ? 'studio-btn-secondary studio-disabled-surface border border-[var(--studio-card-border)] bg-studio-panel font-medium text-studio-ink hover:bg-studio-elevated'
+            : 'studio-btn-primary studio-disabled-accent border border-transparent bg-accent-amber font-semibold text-studio-on-accent'
+        }`}
       >
-        <Hammer class="h-3.5 w-3.5" />
+        {#if otaStore.isBuildingPatch}
+          <Loader2 class="h-3.5 w-3.5 animate-spin" />
+        {:else}
+          <Hammer class="h-3.5 w-3.5" />
+        {/if}
         <span>
           {otaStore.isBuildingPatch
             ? m.firmware.builder.buildingButton
-            : m.firmware.builder.buildButton(otaStore.selectedTarget)}
+            : isSyncedReady
+              ? m.firmware.builder.rebuildButton
+              : isMobileFormFactor
+                ? m.firmware.builder.buildButton(otaStore.selectedTarget)
+                : m.firmware.builder.buildAndNextButton(otaStore.selectedTarget)}
         </span>
+        {#if !otaStore.isBuildingPatch && !isSyncedReady && !isMobileFormFactor}
+          <ArrowRight class="h-3.5 w-3.5" />
+        {/if}
       </button>
     {/if}
   </div>
 
-  {#if otaStore.inspectedPatch}
+  {#if silentPackOutOfSync}
+    <p
+      data-testid="firmware-silent-pack-stale-hint"
+      class="flex items-center gap-1.5 text-[11px] font-medium text-accent-amber"
+    >
+      <AlertTriangle class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+      <span>{m.firmware.autoFetch.silentPackStaleHint}</span>
+    </p>
+  {:else if otaStore.inspectedPatch}
     <p class="font-mono text-[11px] text-accent-cyan tabular-nums">
       {m.firmware.builder.verifiedMeta(
         formatOtaDetectedProfileLabel(

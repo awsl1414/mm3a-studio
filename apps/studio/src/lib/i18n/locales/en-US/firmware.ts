@@ -54,12 +54,22 @@ export const firmware = {
       'Automatically download and verify the official 1.2.5 factory firmware from MOONDROP for safe restoration.',
     cachedHint: (version: string) =>
       `Cached official ${version} baseline found locally; ready to build offline.`,
-    actionBuildFresh: (profile: string) => `Fetch & Build ${profile}`,
+    actionUpdateAndNext: (profile: string, tag: string) => `Prepare ${profile} (${tag}) & Precheck`,
+    actionUpdateMobile: (profile: string, tag: string) => `Prepare Latest ${profile} (${tag})`,
+    actionRegenerateAndNext: (profile: string) => `Regenerate ${profile} & Precheck`,
+    actionRegenerateMobile: (profile: string) => `Regenerate ${profile}`,
+    actionBuildFreshAndNext: (profile: string) => `Prepare ${profile} & Precheck`,
+    actionBuildCachedAndNext: (profile: string) => `Build ${profile} from Cache & Precheck`,
+    actionBuildFresh: (profile: string) => `Download & Build ${profile}`,
     actionBuildCached: (profile: string) => `Build ${profile} from Cache`,
-    actionDownloadStock: 'Download Official 1.2.5',
+    actionDownloadStockAndNext: 'Fetch Stock 1.2.5 & Precheck',
+    actionDownloadStock: 'Auto-fetch Stock 1.2.5',
     actionDownloadLatestStock: (version: string) => `Download Official ${version}`,
     actionRedownload: 'Redownload',
+    actionRebuild: 'Rebuild',
+    actionReloadStock: 'Reload',
     actionCheckUpdates: 'Check Official Updates',
+    silentPackStaleHint: 'Prompt tone option changed; regenerate below to apply.',
     stockVersionLabel: (version: string) => `Stock ${version}`,
     actionPreparing: 'Fetching and verifying firmware...',
     readyTitle: 'Firmware Ready',
@@ -118,7 +128,7 @@ export const firmware = {
     unverifiedHint:
       'Controlling via Bluetooth while on a wired input. Switch to Bluetooth mode or reconnect USB to verify version, or review changes and update directly.',
     whatsNewTitle: (tag: string) => `Bundled Firmware Highlights (${tag})`,
-    oneClickBuildButton: (track: string, tag: string) => `Build Latest ${track} (${tag})`,
+    switchAndPrepareButton: (track: string, tag: string) => `Switch to ${track} (${tag}) & Prepare`,
     sameTrackUpToDateInlineNote: (target: string) =>
       `Speaker already runs the latest ${target}. You can still rebuild anytime to change advanced options such as the silent prompt pack.`,
     sameTrackStockInlineNote:
@@ -144,7 +154,9 @@ export const firmware = {
     silentPackTitle: 'Silent Prompt Pack (Baked-in)',
     silentPackDesc:
       'Permanently replace 7 built-in prompt chimes (power, mode change, Bluetooth pairing/connect/disconnect, max volume) with silence',
-    buildButton: (profile: string) => `Build ${profile}`,
+    buildButton: (profile: string) => `Build ${profile} Offline`,
+    buildAndNextButton: (profile: string) => `Build ${profile} & Precheck`,
+    rebuildButton: 'Rebuild',
     buildingButton: 'Building...',
     inspectPathButton: 'Verify File',
     rollbackStockButton: 'Stock 1.2.5 Rollback',
@@ -232,6 +244,7 @@ export const firmware = {
   step1: {
     title: 'Prepare Firmware Image',
     chooseFileButton: 'Choose .fot File',
+    rechooseFileButton: 'Choose Another',
     passedBadge: 'Verified',
     rejectedBadge: 'Rejected',
     emptyPrompt: (expectedSizeFormatted: string, blocksFormatted: string) =>
