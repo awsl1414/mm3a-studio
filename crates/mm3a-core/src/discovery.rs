@@ -153,6 +153,8 @@ pub struct ReconnectCoordinator {
     source: Arc<dyn DeviceDiscoverySource>,
     policy: ReconnectPolicy,
     active_unit_key: Mutex<Option<String>>,
+    /// 序列化热插拔挂载/卸载与休眠事件状态迁移，避免并发探测与休眠交错导致状态撕裂。
+    lifecycle_lock: tokio::sync::Mutex<()>,
 }
 
 impl std::fmt::Debug for ReconnectCoordinator {
@@ -175,6 +177,7 @@ impl ReconnectCoordinator {
             source,
             policy,
             active_unit_key: Mutex::new(None),
+            lifecycle_lock: tokio::sync::Mutex::new(()),
         }
     }
 
@@ -218,6 +221,7 @@ impl ReconnectCoordinator {
         match event {
             DiscoveryEvent::Attached(bundle) => self.attach_and_probe(bundle).await,
             DiscoveryEvent::Detached { unit_key } => {
+                let _lifecycle = self.lifecycle_lock.lock().await;
                 let prev = {
                     let mut active = self
                         .active_unit_key
@@ -244,7 +248,10 @@ impl ReconnectCoordinator {
                     generation,
                 })
             }
-            DiscoveryEvent::SystemSleep => Ok(self.handle_sleep()),
+            DiscoveryEvent::SystemSleep => {
+                let _lifecycle = self.lifecycle_lock.lock().await;
+                Ok(self.handle_sleep())
+            }
             DiscoveryEvent::SystemWake => self.handle_wake_and_reconnect().await,
         }
     }
@@ -315,6 +322,7 @@ impl ReconnectCoordinator {
         bundle: DiscoveredTransports,
     ) -> Result<ReconnectOutcome, CoreError> {
         verify_candidate_fail_closed(&bundle)?;
+        let _lifecycle = self.lifecycle_lock.lock().await;
 
         match bundle.hid {
             Some(hid) => self.controller.attach_hid(hid).await,
@@ -325,10 +333,32 @@ impl ReconnectCoordinator {
             None => self.controller.detach_ble().await,
         }
 
-        let generation = self.controller.reactivate();
-        let capabilities = self.controller.probe_capabilities().await?;
-
         let unit_key = bundle.info.unit_key;
+        let generation = self.controller.reactivate();
+        let capabilities = match self.controller.probe_capabilities().await {
+            Ok(caps) => caps,
+            Err(err) => {
+                let (_, ble_live) = self.controller.transport_status().await;
+                if matches!(err, CoreError::BleResponseTimeout { .. }) && ble_live {
+                    // 仅对“BLE 仍在线且首次探测瞬态超时”保留句柄供下轮补探，并同步写入 active_unit_key，
+                    // 确保后续 Detached 事件能准确卸载，不会出现 active_unit_key=None 的句柄泄漏。
+                    *self
+                        .active_unit_key
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(unit_key);
+                } else {
+                    // 其余探针失败（断连/身份拒收/USB 超时/串包等）立即回滚卸载刚挂载的句柄。
+                    self.controller.detach_hid().await;
+                    self.controller.detach_ble().await;
+                    *self
+                        .active_unit_key
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+                }
+                return Err(err);
+            }
+        };
+
         *self
             .active_unit_key
             .lock()

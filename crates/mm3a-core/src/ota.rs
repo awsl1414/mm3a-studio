@@ -15,20 +15,17 @@ use mm3a_fot::ota::{BleFf15OtaMachine, OtaAction, OtaMachineConfig, OtaMachineEr
 use mm3a_fot::{FOT_BLOCKS, FotError, FotInspection, detect_fot_profile_from_bytes, inspect_fot};
 use mm3a_protocol::constants::{
     BLE_ATT_HEADER_LEN, HID_STALE_DRAIN_LIMIT, OTA_DEFAULT_TOKEN, OTA_MAX_ATT_PAYLOAD,
-    OTA_MIN_ATT_PAYLOAD, OTA_MIN_POST_COMMIT_HOLD_MS, PEQ_FREQ_MAX_HZ, PEQ_FREQ_MIN_HZ,
-    PEQ_GAIN_MAX_DB, PEQ_GAIN_MIN_DB, PEQ_Q_MAX, PEQ_Q_MIN, PRE_GAIN_MAX_DB, PRE_GAIN_MIN_DB,
+    OTA_MIN_ATT_PAYLOAD, OTA_MIN_POST_COMMIT_HOLD_MS,
 };
-use mm3a_protocol::types::{
-    STOCK_SAFE_BYPASS_FREQ_HZ, STOCK_SAFE_BYPASS_Q, sanitize_band_for_stock_shared_slot,
-};
-use mm3a_protocol::{
-    EqPreset, FilterType, FirmwareTrack, InputSource, PeqBand, ProtocolError, gaia,
-};
+use mm3a_protocol::{DeviceCapabilities, InputSource, ProtocolError, gaia};
 use mm3a_transport::{BleTransport, IdentityRejection, TransportError};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tokio::sync::watch;
 use tokio::time::Instant;
+
+#[path = "ota_rollback.rs"]
+mod rollback;
 
 /// BLE `FF15` 相邻 Write-Without-Response 分片默认节流间隔（ms）。
 ///
@@ -256,6 +253,14 @@ fn write_and_fsync_receipt(path: &Path, receipt: &OtaReceipt) -> Result<(), OtaE
     Ok(())
 }
 
+async fn write_and_fsync_receipt_async(path: PathBuf, receipt: OtaReceipt) -> Result<(), OtaError> {
+    tokio::task::spawn_blocking(move || write_and_fsync_receipt(&path, &receipt))
+        .await
+        .map_err(|err| OtaError::ReceiptIo {
+            message: format!("异步落盘刷机回执任务异常：{err}"),
+        })?
+}
+
 fn publish_progress(
     tx: Option<&watch::Sender<OtaProgress>>,
     started: Instant,
@@ -290,17 +295,29 @@ pub async fn run_ble_ota(
 ///
 /// 安全保证：
 /// 1. 强制 BLE Fail-Closed 身份校验 + ADR-005 预检（蓝牙模式、已拔 USB-C、交流供电稳定、`.fot` 四重校验）；
-/// 2. 通过 GAIA `F0 CORE` 核验目标设备型号 `"MOONDROP MM3A"` 与当前版本；
-/// 3. 在发送首字节 `FF15` 前通过 `File::sync_all()`（`fsync`）落盘刷机回执；
+/// 2. 通过 GAIA `F0 CORE` 核验目标设备型号 `"MOONDROP MM3A"` 与当前版本，并实时查核硬件输入源确为蓝牙；
+/// 3. 在发送首字节 `FF15` 前经 `spawn_blocking` + `File::sync_all()`（`fsync`）落盘刷机回执；
 /// 4. 收到 `90 8B FF` 后启动**独立不可取消的保连守卫任务**持有 `Arc<dyn BleTransport>` 至少 `>= 5_000 ms`，
-///    即便调用方取消外部 Future 也绝不主动调用 `disconnect()`，彻底规避原厂 `1.2.5` 蓝灯死机。
-#[allow(clippy::too_many_lines)]
+///    即便调用方取消外部 Future 也绝不主动调用 `disconnect()`，且保连期满后必定在守卫内发布 `Completed` 终态，
+///    彻底规避原厂 `1.2.5` 蓝灯死机与前端锁死在 `post_commit_hold`（ADR-005 / CRIT-03）。
 pub async fn run_ble_ota_with_progress(
     ble: Arc<dyn BleTransport>,
     fot_bytes: &[u8],
     ctx: OtaPreFlightContext,
     cfg: &OtaConfig,
     progress_tx: Option<watch::Sender<OtaProgress>>,
+) -> Result<OtaReport, OtaError> {
+    run_ble_ota_with_progress_and_caps(ble, fot_bytes, ctx, cfg, progress_tx, None).await
+}
+
+#[allow(clippy::too_many_lines)]
+pub(crate) async fn run_ble_ota_with_progress_and_caps(
+    ble: Arc<dyn BleTransport>,
+    fot_bytes: &[u8],
+    ctx: OtaPreFlightContext,
+    cfg: &OtaConfig,
+    progress_tx: Option<watch::Sender<OtaProgress>>,
+    known_caps: Option<DeviceCapabilities>,
 ) -> Result<OtaReport, OtaError> {
     let started = Instant::now();
 
@@ -339,18 +356,11 @@ pub async fn run_ble_ota_with_progress(
     let _ = ble
         .drain_stale_gaia_notifications(HID_STALE_DRAIN_LIMIT)
         .await?;
-    let map_ble_err = |err: crate::error::CoreError| match err {
-        crate::error::CoreError::Transport(t) => OtaError::Transport(t),
-        crate::error::CoreError::Protocol(p) => OtaError::Protocol(p),
-        other => OtaError::Transport(TransportError::Io {
-            message: other.to_string(),
-        }),
-    };
     let name_req = gaia::f0_get_device_name();
     let name_rsp =
         crate::session::ble_gaia_exchange_locked(ble.as_ref(), &name_req, cfg.ack_timeout_ms)
             .await
-            .map_err(map_ble_err)?
+            .map_err(rollback::map_ble_core_err)?
             .ok_or(OtaError::Transport(TransportError::Timeout {
                 timeout_ms: cfg.ack_timeout_ms,
             }))?;
@@ -365,27 +375,38 @@ pub async fn run_ble_ota_with_progress(
     let ver_rsp =
         crate::session::ble_gaia_exchange_locked(ble.as_ref(), &ver_req, cfg.ack_timeout_ms)
             .await
-            .map_err(map_ble_err)?
+            .map_err(rollback::map_ble_core_err)?
             .ok_or(OtaError::Transport(TransportError::Timeout {
                 timeout_ms: cfg.ack_timeout_ms,
             }))?;
     let source_firmware_version = gaia::decode_f0_firmware_version_response(&ver_rsp)?;
 
+    // 刷前实时核验硬件输入源确为蓝牙（防止调用方伪造/缓存过期的 current_source 导致非 BT 态刷机）。
+    let cached_f31_snap = rollback::verify_live_bluetooth_source_before_ota(
+        ble.as_ref(),
+        &source_firmware_version,
+        known_caps.as_ref(),
+        cfg.ack_timeout_ms,
+    )
+    .await?;
+
     // 目标镜像为 Stock125（或未知原厂新版）/ V2Lite 时，发首字节 FF15 前强制执行 NVRAM 安全清洗：
     // 消除共享槽位 0..7 中的 Off (0xFF) 与 -128 dB 静音 PRE_GAIN，并切回 Monitor (0x00)。
     let (detected_target, _) = detect_fot_profile_from_bytes(fot_bytes)?;
     if !matches!(detected_target, Some("v2-full" | "v2-debug")) {
-        sanitize_nvram_before_rollback(
+        rollback::sanitize_nvram_before_rollback(
             ble.as_ref(),
             &source_firmware_version,
+            known_caps.as_ref(),
+            cached_f31_snap.as_ref(),
             cfg.ack_timeout_ms,
             cfg.packet_pacing_ms,
         )
         .await?;
     }
 
-    // 首字节 FF15 写入前先 fsync 落盘 transfer_pending 刷机回执。
-    let mut receipt = OtaReceipt {
+    // 首字节 FF15 写入前先在阻塞线程池 fsync 落盘 transfer_pending 刷机回执。
+    let receipt = OtaReceipt {
         state: "transfer_pending".to_owned(),
         device_model: device_model.clone(),
         source_firmware_version: source_firmware_version.clone(),
@@ -393,7 +414,7 @@ pub async fn run_ble_ota_with_progress(
         token: cfg.token,
         blocks_total: FOT_BLOCKS,
     };
-    write_and_fsync_receipt(&receipt_path, &receipt)?;
+    write_and_fsync_receipt_async(receipt_path.clone(), receipt.clone()).await?;
     history.push(OtaState::ReceiptSynced);
     publish_progress(progress_tx.as_ref(), started, OtaState::ReceiptSynced, 0, 0);
 
@@ -506,25 +527,31 @@ pub async fn run_ble_ota_with_progress(
     history.push(OtaState::HoldingPostCommit {
         hold_ms: required_hold_ms,
     });
-    publish_progress(
-        progress_tx.as_ref(),
-        started,
-        OtaState::HoldingPostCommit {
-            hold_ms: required_hold_ms,
-        },
-        FOT_BLOCKS,
-        required_hold_ms,
-    );
 
-    // 收到 90 8B FF 后必须先启动独立不可取消的 >= 5_000 ms 保连守卫任务，再执行回执落盘：
-    // 即使回执写盘异常或外层调用方取消/drop 本 Future，该任务仍会持有 Arc<dyn BleTransport>
-    // 完整走完保连期，绝不提前主动调用 disconnect()，彻底消除原厂 1.2.5 蓝灯死机风险（ADR-005）。
+    // 收到 90 8B FF 后先启动不可取消的独立保连守卫任务（再由守卫自身发布 HoldingPostCommit），
+    // 确保任何观察到 HoldingPostCommit 的调用方即使立即取消/drop 外层 Future，
+    // 守卫也已在运行并完整走完 >= 5_000 ms 保连、disconnect 与 Completed 终态（CRIT-03 / ADR-005）。
     let guard_ble = Arc::clone(&ble);
-    let guard_progress = progress_tx.clone();
+    let guard_progress = progress_tx;
+    let guard_receipt_path = receipt_path.clone();
+    let mut commit_receipt = receipt;
+    "commit_confirmed".clone_into(&mut commit_receipt.state);
+    let receipt_task = tokio::task::spawn_blocking(move || {
+        write_and_fsync_receipt(&guard_receipt_path, &commit_receipt)
+    });
     let hold_guard = tokio::spawn(async move {
         let hold_start = Instant::now();
         let target = Duration::from_millis(required_hold_ms);
         let tick = Duration::from_millis(OTA_POST_COMMIT_POLL_INTERVAL_MS);
+        publish_progress(
+            guard_progress.as_ref(),
+            started,
+            OtaState::HoldingPostCommit {
+                hold_ms: required_hold_ms,
+            },
+            FOT_BLOCKS,
+            required_hold_ms,
+        );
         while hold_start.elapsed() < target {
             if !guard_ble.is_connected() {
                 // 设备已自主断连冷启，立即安全退出。
@@ -547,28 +574,29 @@ pub async fn run_ble_ota_with_progress(
         // 保连期满（或设备已自主断连退出保连循环）后统一执行幂等断开，
         // 确保底层 CoreBluetooth 外设句柄与通知泵彻底释放，避免残留状态干扰下一次重连。
         let _ = guard_ble.disconnect().await;
+        publish_progress(
+            guard_progress.as_ref(),
+            started,
+            OtaState::Completed {
+                blocks_written: FOT_BLOCKS,
+            },
+            FOT_BLOCKS,
+            0,
+        );
+        receipt_task.await.map_err(|err| OtaError::ReceiptIo {
+            message: format!("异步落盘刷机回执任务异常：{err}"),
+        })?
     });
 
-    // 保连守卫已生效后再更新回执为 commit_confirmed 并 fsync；若写盘失败仍先等满保连期再报错。
-    "commit_confirmed".clone_into(&mut receipt.state);
-    let receipt_result = write_and_fsync_receipt(&receipt_path, &receipt);
-
-    // 等待保连守卫结束；即便本 .await 被取消，hold_guard 仍独立运行直至保连期满。
-    let _ = hold_guard.await;
+    // 等待保连守卫结束；即便本 .await 被取消，hold_guard 仍独立运行直至保连期满并发布 Completed。
+    let receipt_result = hold_guard.await.map_err(|err| OtaError::ReceiptIo {
+        message: format!("保连守卫任务异常中止：{err}"),
+    })?;
     receipt_result?;
 
     history.push(OtaState::Completed {
         blocks_written: FOT_BLOCKS,
     });
-    publish_progress(
-        progress_tx.as_ref(),
-        started,
-        OtaState::Completed {
-            blocks_written: FOT_BLOCKS,
-        },
-        FOT_BLOCKS,
-        0,
-    );
 
     let mut final_ack_hex = String::with_capacity(final_ack.len() * 2);
     for b in final_ack {
@@ -586,124 +614,4 @@ pub async fn run_ble_ota_with_progress(
         receipt_path,
         state_history: history,
     })
-}
-
-fn is_unsafe_stock_shared_band(band: &PeqBand) -> bool {
-    band.filter_type == FilterType::Off
-        || !(PEQ_FREQ_MIN_HZ..=PEQ_FREQ_MAX_HZ).contains(&band.freq_hz)
-        || !band.q.is_finite()
-        || !(PEQ_Q_MIN..=PEQ_Q_MAX).contains(&band.q)
-        || !band.gain_db.is_finite()
-        || !(PEQ_GAIN_MIN_DB..=PEQ_GAIN_MAX_DB).contains(&band.gain_db)
-}
-
-fn to_safe_rollback_band(band: &PeqBand) -> PeqBand {
-    let sanitized = sanitize_band_for_stock_shared_slot(band);
-    if is_unsafe_stock_shared_band(&sanitized) {
-        PeqBand {
-            index: band.index,
-            freq_hz: STOCK_SAFE_BYPASS_FREQ_HZ,
-            q: STOCK_SAFE_BYPASS_Q,
-            gain_db: 0.0,
-            filter_type: FilterType::Peaking,
-        }
-    } else {
-        sanitized
-    }
-}
-
-async fn sanitize_nvram_before_rollback(
-    ble: &dyn BleTransport,
-    source_firmware_version: &str,
-    timeout_ms: u64,
-    pacing_ms: u64,
-) -> Result<(), OtaError> {
-    let map_err = |op: &str, err: crate::error::CoreError| OtaError::PreRollbackSanitizeFailed {
-        reason: format!("{op}：{err}"),
-    };
-
-    let peq_req = gaia::f5_get_peq_all();
-    let peq_rsp = crate::session::ble_gaia_exchange_locked(ble, &peq_req, timeout_ms)
-        .await
-        .map_err(|err| map_err("读取当前 0..7 段 PEQ 失败", err))?
-        .ok_or_else(|| OtaError::PreRollbackSanitizeFailed {
-            reason: format!("读取当前 0..7 段 PEQ 超时（{timeout_ms} ms）"),
-        })?;
-    let (pre_gain_db, bands) = gaia::decode_f5_peq_all_response(&peq_rsp).map_err(|err| {
-        OtaError::PreRollbackSanitizeFailed {
-            reason: format!("解码当前 0..7 段 PEQ 响应失败：{err}"),
-        }
-    })?;
-
-    let stuck_mute = pre_gain_db <= PRE_GAIN_MIN_DB + 0.5;
-    let safe_pre_gain_db = if stuck_mute {
-        0.0
-    } else {
-        pre_gain_db.clamp(PRE_GAIN_MIN_DB, PRE_GAIN_MAX_DB)
-    };
-    let needs_band_rewrite = stuck_mute || bands.iter().any(is_unsafe_stock_shared_band);
-
-    if needs_band_rewrite {
-        // 先探测当前运行固件是否支持 F31 op 0x10（v2-full/v2-debug），以决定清洗后是否需显式落盘。
-        let snap_req = gaia::f31_get_compact_snapshot();
-        let probe_timeout = timeout_ms.min(2_000);
-        let supports_f31_save =
-            match crate::session::ble_gaia_exchange_locked(ble, &snap_req, probe_timeout).await {
-                Ok(Some(rsp)) => {
-                    gaia::decode_f31_compact_snapshot_response(&rsp, source_firmware_version)
-                        .is_ok_and(|snap| {
-                            matches!(snap.track, FirmwareTrack::V2Full | FirmwareTrack::V2Debug)
-                        })
-                }
-                _ => false,
-            };
-
-        for band in &bands {
-            let safe_band = to_safe_rollback_band(band);
-            let pdu =
-                gaia::f5_set_peq_band_ext(&safe_band, safe_pre_gain_db, false).map_err(|err| {
-                    OtaError::PreRollbackSanitizeFailed {
-                        reason: format!("编码清洗频段 {} 失败：{err}", band.index),
-                    }
-                })?;
-            crate::session::ble_gaia_write_locked(ble, &pdu)
-                .await
-                .map_err(|err| map_err("写入清洗频段失败", err))?;
-            if pacing_ms > 0 {
-                tokio::time::sleep(Duration::from_millis(pacing_ms)).await;
-            }
-        }
-
-        if supports_f31_save {
-            let save_req = gaia::f31_eq_save_flash();
-            let save_rsp = crate::session::ble_gaia_exchange_locked(ble, &save_req, timeout_ms)
-                .await
-                .map_err(|err| map_err("执行 F31 op 0x10 落盘失败", err))?
-                .ok_or_else(|| OtaError::PreRollbackSanitizeFailed {
-                    reason: format!("执行 F31 op 0x10 落盘超时（{timeout_ms} ms）"),
-                })?;
-            gaia::decode_f31_eq_save_flash_response(&save_rsp).map_err(|err| {
-                OtaError::PreRollbackSanitizeFailed {
-                    reason: format!("校验 F31 op 0x10 落盘确认失败：{err}"),
-                }
-            })?;
-        }
-    }
-
-    // 无论 0..7 段是否含脏数据，回滚前一律将 EQ_ACTIVE (0xF3) 切至 Monitor (0x00)，
-    // 确保刷完冷启绝不会自动挂载旧 CustomPeq。
-    let monitor_req = gaia::f5_set_eq_preset(EqPreset::Monitor);
-    let monitor_rsp = crate::session::ble_gaia_exchange_locked(ble, &monitor_req, timeout_ms)
-        .await
-        .map_err(|err| map_err("切换 Monitor 预设失败", err))?
-        .ok_or_else(|| OtaError::PreRollbackSanitizeFailed {
-            reason: format!("切换 Monitor 预设超时（{timeout_ms} ms）"),
-        })?;
-    gaia::decode_f5_set_eq_preset_ack_response(&monitor_rsp).map_err(|err| {
-        OtaError::PreRollbackSanitizeFailed {
-            reason: format!("校验 Monitor 预设 ACK 失败：{err}"),
-        }
-    })?;
-
-    Ok(())
 }

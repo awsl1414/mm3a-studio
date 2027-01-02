@@ -283,6 +283,7 @@ async fn set_sleep_timeout_roundtrips_over_usb_hid_and_pure_ble_and_v2debug_acm_
     ble_ctrl.set_sleep_timeout(1_200).await.unwrap();
     let ble_snap = ble_ctrl.read_v2_snapshot("1.2.5-v2-full").await.unwrap();
     assert!(ble_snap.sleep.auto_sleep_enabled);
+    assert_eq!(ble_snap.sleep.timeout_sec, 1_200);
 }
 
 #[tokio::test]

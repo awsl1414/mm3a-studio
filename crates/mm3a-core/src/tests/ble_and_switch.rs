@@ -955,14 +955,14 @@ async fn bug_h2_stock125_pure_ble_static_config_cache_cuts_poll_pdus_and_invalid
     );
     stock_ctrl.probe_capabilities().await.unwrap();
 
-    let _ = stock_ctrl.read_device_snapshot("1.2.5").await.unwrap();
+    let cold_snap = stock_ctrl.read_device_snapshot("1.2.5").await.unwrap();
     stock_ble
         .recorded_pdus
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clear();
 
-    let _ = stock_ctrl.read_device_snapshot("1.2.5").await.unwrap();
+    let warm_snap = stock_ctrl.read_device_snapshot("1.2.5").await.unwrap();
     let stock_warm_ops: Vec<(u8, u8)> = stock_ble
         .recorded()
         .iter()
@@ -973,6 +973,55 @@ async fn bug_h2_stock125_pure_ble_static_config_cache_cuts_poll_pdus_and_invalid
         stock_warm_ops,
         vec![(GaiaFeature::Eq.request_byte(), gaia_ops::F5_GET_EQ_PRESET)],
         "Stock125 纯 BLE 命中静态缓存后背景快照仅应发单包 F5 GET"
+    );
+    assert_eq!(warm_snap.lr_reverse, cold_snap.lr_reverse);
+    assert_eq!(warm_snap.prompt_tone_muted, cold_snap.prompt_tone_muted);
+    assert_eq!(warm_snap.ldac_hires, cold_snap.ldac_hires);
+
+    // 写命令与显式缓存失效必须触发重拉，且读回更新后的硬件值。
+    stock_ctrl.set_lr_reverse(true).await.unwrap();
+    stock_ctrl.set_prompt_tone(true, 0).await.unwrap();
+    stock_ble
+        .recorded_pdus
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clear();
+    let after_write = stock_ctrl.read_device_snapshot("1.2.5").await.unwrap();
+    assert!(after_write.lr_reverse);
+    assert!(after_write.prompt_tone_muted);
+    let after_write_ops: Vec<(u8, u8)> = stock_ble
+        .recorded()
+        .iter()
+        .filter(|p| p.len() >= 4)
+        .map(|p| (p[2], p[3]))
+        .collect();
+    assert!(
+        after_write_ops.contains(&(
+            GaiaFeature::PromptTone.request_byte(),
+            gaia_ops::F14_GET_PROMPT_TONE
+        )),
+        "set_prompt_tone 写后必须失效 legacy_prompt_tone_muted 并重拉 F14：{after_write_ops:?}"
+    );
+
+    stock_ctrl.invalidate_ble_static_cache().await;
+    stock_ble
+        .recorded_pdus
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clear();
+    let _ = stock_ctrl.read_device_snapshot("1.2.5").await.unwrap();
+    let after_inv_ops: Vec<(u8, u8)> = stock_ble
+        .recorded()
+        .iter()
+        .filter(|p| p.len() >= 4)
+        .map(|p| (p[2], p[3]))
+        .collect();
+    assert!(
+        after_inv_ops.contains(&(
+            GaiaFeature::LrReverse.request_byte(),
+            gaia_ops::F30_GET_LR_REVERSE
+        )) && after_inv_ops.contains(&(GaiaFeature::Ldac.request_byte(), gaia_ops::F16_GET_LDAC)),
+        "invalidate_ble_static_cache 后必须完整重拉 F30/F14/F16：{after_inv_ops:?}"
     );
 }
 

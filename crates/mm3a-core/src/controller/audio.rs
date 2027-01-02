@@ -17,10 +17,11 @@ impl Mm3aController {
     /// 读取 `v2.1` 0.05 dB L/R 声道平衡衰减值（`HID 0x3D` / `GAIA F31 op 0x0F`）。
     pub async fn read_lr_balance(&self) -> Result<(f32, f32), CoreError> {
         self.session.verify_current_live()?;
-        let caps = self.capabilities();
         let st = self.session.state.lock().await;
         self.session.verify_current_live()?;
-        commands::read_lr_balance_locked(&st, &caps, self.timing).await
+        let caps = self.capabilities();
+        let res = commands::read_lr_balance_locked(&st, &caps, self.timing).await;
+        self.finish_ble_op(st, res).await
     }
 
     /// 设置 `v2.1` 0.05 dB L/R 声道平衡衰减（严格校验 `[-24.0, 0.0] dB`，严禁正增益）。
@@ -42,10 +43,10 @@ impl Mm3aController {
         persistence: PersistenceMode,
     ) -> Result<(f32, f32), CoreError> {
         self.session.verify_current_live()?;
-        let caps = self.capabilities();
         let st = self.session.state.lock().await;
         self.session.verify_current_live()?;
-        commands::set_lr_balance_with_persistence_locked(
+        let caps = self.capabilities();
+        let res = commands::set_lr_balance_with_persistence_locked(
             &st,
             &caps,
             self.timing,
@@ -53,16 +54,18 @@ impl Mm3aController {
             right_db,
             persistence,
         )
-        .await
+        .await;
+        self.finish_ble_op(st, res).await
     }
 
     /// 开关 `v2.1` 一键单声道 `-3 dB` 下混（严格保持 2.5 kHz 分频 Ch2 180° 相位关系）。
     pub async fn set_mono_downmix(&self, enabled: bool) -> Result<bool, CoreError> {
         self.session.verify_current_live()?;
-        let caps = self.capabilities();
         let st = self.session.state.lock().await;
         self.session.verify_current_live()?;
-        commands::set_mono_downmix_locked(&st, &caps, self.timing, enabled).await
+        let caps = self.capabilities();
+        let res = commands::set_mono_downmix_locked(&st, &caps, self.timing, enabled).await;
+        self.finish_ble_op(st, res).await
     }
 
     /// 求解房间校准安全 AutoEQ（支持 `1..=18` 段，委托 `mm3a_protocol::autoeq`，保证 `PRE_GAIN <= 0.0 dB`）。
@@ -102,14 +105,11 @@ impl Mm3aController {
     /// 按设备真实 `capabilities.max_peq_bands` 读取全部硬件 `PEQ` 频段（USB `0x09` 或 BLE `F5 0x0A05 page=0/1`）。
     pub async fn read_all_peq_bands(&self) -> Result<Vec<PeqBand>, CoreError> {
         self.session.verify_current_live()?;
-        let caps = self.capabilities();
-        let mut st = self.session.state.lock().await;
+        let st = self.session.state.lock().await;
         self.session.verify_current_live()?;
+        let caps = self.capabilities();
         let res = commands::read_all_peq_bands_locked(&st, &caps, self.timing).await;
-        if let Err(ref err) = res {
-            self.evict_ble_if_disconnected(&mut st, err);
-        }
-        res
+        self.finish_ble_op(st, res).await
     }
 
     /// 写入 `PRE_GAIN`（`HID 0x23`），执行 ADR-002 磨损防护与写后读回对账。
@@ -129,9 +129,9 @@ impl Mm3aController {
         purpose: PreGainWritePurpose,
     ) -> Result<f32, CoreError> {
         self.session.verify_current_live()?;
-        let caps = self.capabilities();
         let mut st = self.session.state.lock().await;
         self.session.verify_current_live()?;
+        let caps = self.capabilities();
         commands::step_pre_gain_db_locked(&mut st, &caps, self.timing, delta_db, purpose)
             .await
             .map_err(|err| err.with_transport_channel(TransportChannel::Hid))
@@ -145,9 +145,9 @@ impl Mm3aController {
         purpose: PreGainWritePurpose,
     ) -> Result<(), CoreError> {
         self.session.verify_live(gen_token.0)?;
-        let caps = self.capabilities();
         let mut st = self.session.state.lock().await;
         self.session.verify_live(gen_token.0)?;
+        let caps = self.capabilities();
         commands::set_pre_gain_db_locked(&mut st, &caps, self.timing, db, purpose)
             .await
             .map_err(|err| err.with_transport_channel(TransportChannel::Hid))
@@ -174,9 +174,9 @@ impl Mm3aController {
         persist: bool,
     ) -> Result<f32, CoreError> {
         self.session.verify_current_live()?;
-        let caps = self.capabilities();
         let mut st = self.session.state.lock().await;
         self.session.verify_current_live()?;
+        let caps = self.capabilities();
         tracing::debug!(
             band_count = bands.len(),
             sample_rate_hz,
@@ -195,19 +195,17 @@ impl Mm3aController {
             persist,
         )
         .await;
-        if let Err(ref err) = res {
-            self.evict_ble_if_disconnected(&mut st, err);
-        }
-        res
+        self.finish_ble_op(st, res).await
     }
 
     /// 切换硬件安全的左右声道反转（USB `v2` 走 `0x30` + 对账，其余走 BLE GAIA `F30` + 响应校验）。
     pub async fn set_lr_reverse(&self, reversed: bool) -> Result<(), CoreError> {
         self.session.verify_current_live()?;
-        let caps = self.capabilities();
-        let mut st = self.session.state.lock().await;
+        let mut st = self.lock_session_state().await;
         self.session.verify_current_live()?;
-        commands::set_lr_reverse_locked(&mut st, &caps, self.timing, reversed).await
+        let caps = self.capabilities();
+        let res = commands::set_lr_reverse_locked(&mut st, &caps, self.timing, reversed).await;
+        self.finish_ble_op(st, res).await
     }
 
     /// 使用强类型 [`PersistenceMode`] 切换硬件安全的左右声道反转。
@@ -217,17 +215,18 @@ impl Mm3aController {
         persistence: PersistenceMode,
     ) -> Result<(), CoreError> {
         self.session.verify_current_live()?;
-        let caps = self.capabilities();
-        let mut st = self.session.state.lock().await;
+        let mut st = self.lock_session_state().await;
         self.session.verify_current_live()?;
-        commands::set_lr_reverse_with_persistence_locked(
+        let caps = self.capabilities();
+        let res = commands::set_lr_reverse_with_persistence_locked(
             &mut st,
             &caps,
             self.timing,
             reversed,
             persistence,
         )
-        .await
+        .await;
+        self.finish_ble_op(st, res).await
     }
 
     /// 在获取 `session.state` 异步大锁前计算纯 BLE 连续切源的剩余冷却时长。
@@ -257,13 +256,13 @@ impl Mm3aController {
         const MAX_COOLDOWN_YIELDS: usize = 3;
 
         self.session.verify_current_live()?;
-        let caps = self.capabilities();
+        let pre_caps = self.capabilities();
 
         // 若预期直接走 BLE F23，在获取 session.state 大锁之前完成 850/1,150 ms 冷却等待，
         // 避免长睡期间饿死并发状态读取、音量与 PEQ 调节。
-        if (!self.hid_attached.load(Ordering::Acquire) || !caps.supports_hid_input_switch)
+        if (!self.hid_attached.load(Ordering::Acquire) || !pre_caps.supports_hid_input_switch)
             && self.ble_attached.load(Ordering::Acquire)
-            && caps.supports_ble_gaia_f23
+            && pre_caps.supports_ble_gaia_f23
         {
             let remaining = self.pending_ble_switch_cooldown_unlocked();
             if !remaining.is_zero() {
@@ -275,8 +274,9 @@ impl Mm3aController {
         }
 
         for attempt in 0..=MAX_COOLDOWN_YIELDS {
-            let mut st = self.session.state.lock().await;
+            let mut st = self.lock_session_state().await;
             self.session.verify_current_live()?;
+            let caps = self.capabilities();
             let had_hid = st.hid.is_some();
             let allow_yield = attempt < MAX_COOLDOWN_YIELDS;
             tracing::debug!(?source, track = ?caps.track, attempt, "mm3a-core 下发输入源切换");
@@ -309,7 +309,11 @@ impl Mm3aController {
                 }
                 Err(err) => {
                     tracing::warn!(?source, error = %err, "mm3a-core 输入源切换失败");
-                    self.evict_ble_if_disconnected(&mut st, &err);
+                    let evicted = self.evict_ble_if_disconnected(&mut st, &err);
+                    drop(st);
+                    if let Some(ble) = evicted {
+                        let _ = ble.disconnect().await;
+                    }
                     return Err(err);
                 }
             }
@@ -321,26 +325,20 @@ impl Mm3aController {
     /// 切换 EQ 预设槽位。
     pub async fn set_eq_preset(&self, preset: EqPreset) -> Result<(), CoreError> {
         self.session.verify_current_live()?;
-        let mut st = self.session.state.lock().await;
+        let st = self.session.state.lock().await;
         self.session.verify_current_live()?;
         let res = commands::set_eq_preset_locked(&st, self.timing, preset).await;
-        if let Err(ref err) = res {
-            self.evict_ble_if_disconnected(&mut st, err);
-        }
-        res
+        self.finish_ble_op(st, res).await
     }
 
     /// 通过强类型 [`VolumeCommand`] 执行绝对设定、相对步进或仅静音翻转，返回更新后的 `(volume, muted)`。
     pub async fn apply_volume_command(&self, cmd: VolumeCommand) -> Result<(u8, bool), CoreError> {
         self.session.verify_current_live()?;
-        let caps = self.capabilities();
-        let mut st = self.session.state.lock().await;
+        let st = self.session.state.lock().await;
         self.session.verify_current_live()?;
+        let caps = self.capabilities();
         let res = commands::apply_volume_command_locked(&st, &caps, self.timing, cmd).await;
-        if let Err(ref err) = res {
-            self.evict_ble_if_disconnected(&mut st, err);
-        }
-        res
+        self.finish_ble_op(st, res).await
     }
 
     /// 相对步进 `v2-full` 易失硬件主音量（按设备实测 `master_vol_max` 严格校验 `-max_vol..=+max_vol`，零 Flash 擦写）。
@@ -365,13 +363,10 @@ impl Mm3aController {
     /// 调节 `v2-full` 易失硬件主音量（按设备实测 `0..=master_vol_max`）与静音状态（零 Flash 擦写）。
     pub async fn set_master_volume(&self, volume: u8, mute: Option<bool>) -> Result<(), CoreError> {
         self.session.verify_current_live()?;
-        let caps = self.capabilities();
-        let mut st = self.session.state.lock().await;
+        let st = self.session.state.lock().await;
         self.session.verify_current_live()?;
+        let caps = self.capabilities();
         let res = commands::set_master_volume_locked(&st, &caps, self.timing, volume, mute).await;
-        if let Err(ref err) = res {
-            self.evict_ble_if_disconnected(&mut st, err);
-        }
-        res
+        self.finish_ble_op(st, res).await
     }
 }

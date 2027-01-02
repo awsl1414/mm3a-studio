@@ -9,7 +9,7 @@ use mm3a_protocol::{
 };
 use mm3a_transport::TransportError;
 
-use crate::error::CoreError;
+use crate::error::{CoreError, TransportChannel};
 use crate::probe::ble_mandatory_read_timeout_ms;
 use crate::session::{
     ControllerTiming, HID_VU_V21_SUPPORTED, HID_VU_V21_UNSUPPORTED, SessionState,
@@ -82,12 +82,14 @@ pub(crate) async fn read_v2_snapshot_locked(
         })?;
     let mut snap = gaia::decode_f31_compact_snapshot_response(&rsp, fw_version)?;
 
-    // 纯 BLE 动静分离（BUG-H2）：op 0x01（自动休眠超时）与 op 0x08（开机配置）均不自变，
-    // 同代际命中缓存直接复用，将纯 BLE 后台轮询从 3~4 次 WithResponse GATT 压缩至 1~2 次。
-    if let Some((auto_sleep_enabled, timeout_sec)) = state.ble_static_cache.v2_auto_sleep {
-        snap.sleep.auto_sleep_enabled = auto_sleep_enabled;
+    // 纯 BLE 动静分离（BUG-H2）：仅当缓存中的布尔状态与本次实时 op 0x07 标志位一致时才复用静态字段，
+    // 防止外部/切配置导致 op 0x07 标志位变化后被旧缓存覆盖。
+    if let Some((cached_enabled, timeout_sec)) = state.ble_static_cache.v2_auto_sleep
+        && cached_enabled == snap.sleep.auto_sleep_enabled
+    {
         snap.sleep.timeout_sec = timeout_sec;
     } else {
+        state.ble_static_cache.v2_auto_sleep = None;
         let sleep_req = gaia::f31_get_auto_sleep();
         match ble_gaia_exchange_locked(ble, &sleep_req, timeout_ms).await {
             Ok(Some(sleep_rsp)) => {
@@ -104,11 +106,13 @@ pub(crate) async fn read_v2_snapshot_locked(
         }
     }
 
-    if let Some(boot_cfg) = state.ble_static_cache.v2_boot_config.as_ref() {
+    if let Some(boot_cfg) = state.ble_static_cache.v2_boot_config.as_ref()
+        && boot_cfg.prompt_tone_muted == snap.prompt_tone_muted
+        && boot_cfg.usb_keepalive_enabled() == snap.usb_keepalive_enabled
+    {
         snap.boot_default_source = boot_cfg.boot_default_source;
-        snap.prompt_tone_muted = boot_cfg.prompt_tone_muted;
-        snap.usb_keepalive_enabled = boot_cfg.usb_keepalive_enabled();
     } else {
+        state.ble_static_cache.v2_boot_config = None;
         let boot_req = gaia::f31_get_boot_config();
         match ble_gaia_exchange_locked(ble, &boot_req, timeout_ms).await {
             Ok(Some(boot_rsp)) => {
@@ -132,7 +136,7 @@ fn apply_stock_or_lite_ble_query_response(
     cache: Option<&mut crate::session::BleStaticConfigCache>,
     snap: &mut DeviceSnapshot,
     ble_read_lr_reverse: &mut bool,
-) {
+) -> bool {
     match idx {
         0 => {
             if let Ok(ver) = gaia::decode_f0_firmware_version_response(rsp) {
@@ -140,11 +144,13 @@ fn apply_stock_or_lite_ble_query_response(
                     c.legacy_firmware_version = Some(ver.clone());
                 }
                 snap.firmware_version = ver;
+                return true;
             }
         }
         1 => {
             if let Ok(preset) = gaia::decode_f5_eq_preset_response(rsp) {
                 snap.eq_preset = preset;
+                return true;
             }
         }
         2 => {
@@ -154,6 +160,7 @@ fn apply_stock_or_lite_ble_query_response(
                 }
                 snap.lr_reverse = lr;
                 *ble_read_lr_reverse = true;
+                return true;
             }
         }
         3 => {
@@ -163,6 +170,7 @@ fn apply_stock_or_lite_ble_query_response(
                     c.legacy_prompt_tone_muted = Some(muted);
                 }
                 snap.prompt_tone_muted = muted;
+                return true;
             }
         }
         4 => {
@@ -171,10 +179,12 @@ fn apply_stock_or_lite_ble_query_response(
                     c.legacy_ldac_hires = Some(ldac);
                 }
                 snap.ldac_hires = ldac;
+                return true;
             }
         }
         _ => {}
     }
+    false
 }
 
 fn plan_stock_or_lite_ble_queries(
@@ -224,31 +234,47 @@ async fn populate_stock_or_lite_ble_snapshot(
     ble: &dyn mm3a_transport::BleTransport,
     caps: &DeviceCapabilities,
     timeout_ms: u64,
+    has_hid: bool,
     mut cache: Option<&mut crate::session::BleStaticConfigCache>,
     snap: &mut DeviceSnapshot,
 ) -> Result<bool, CoreError> {
     let mut ble_read_lr_reverse = false;
     let mut lite_non_bt_bg = false;
+    let mut guard_grace_skipped = false;
+    let mut queries_issued = 0_usize;
+    let mut queries_succeeded = 0_usize;
 
-    if caps.supports_ble_gaia_f23
-        && let Some(rsp) =
-            ble_gaia_exchange_locked(ble, &gaia::f23_get_input_source(), timeout_ms).await?
-    {
-        match gaia::decode_f23_input_source_response(&rsp) {
-            Ok(src) => {
-                snap.source = src;
-                snap.internal_mode = src.internal_mode();
-                if caps.track == FirmwareTrack::V2Lite && src != InputSource::Bluetooth {
-                    lite_non_bt_bg = true;
+    if caps.supports_ble_gaia_f23 {
+        queries_issued += 1;
+        match ble_gaia_exchange_locked(ble, &gaia::f23_get_input_source(), timeout_ms).await {
+            Ok(Some(rsp)) => match gaia::decode_f23_input_source_response(&rsp) {
+                Ok(src) => {
+                    queries_succeeded += 1;
+                    snap.source = src;
+                    snap.internal_mode = src.internal_mode();
+                    if caps.track == FirmwareTrack::V2Lite && src != InputSource::Bluetooth {
+                        lite_non_bt_bg = true;
+                        guard_grace_skipped = true;
+                    }
                 }
-            }
-            Err(ProtocolError::GaiaOperationInProgress { .. })
-                if caps.track == FirmwareTrack::V2Lite =>
+                Err(ProtocolError::GaiaOperationInProgress { .. })
+                    if caps.track == FirmwareTrack::V2Lite =>
+                {
+                    // 切源过渡窗口中固件 M1 同样拦截非 F23 指令，避免触发级联失败。
+                    queries_succeeded += 1;
+                    lite_non_bt_bg = true;
+                    guard_grace_skipped = true;
+                }
+                Err(_) => {}
+            },
+            Ok(None) => {}
+            Err(err)
+                if caps.track == FirmwareTrack::V2Lite && err.is_ble_guard_non_bt_rejected() =>
             {
-                // 切源过渡窗口中固件 M1 同样拦截非 F23 指令，避免触发级联失败。
                 lite_non_bt_bg = true;
+                guard_grace_skipped = true;
             }
-            Err(_) => {}
+            Err(err) => return Err(err),
         }
     }
 
@@ -263,19 +289,32 @@ async fn populate_stock_or_lite_ble_snapshot(
         if !should_run {
             continue;
         }
+        queries_issued += 1;
         let rsp = match ble_gaia_exchange_locked(ble, &req, timeout_ms).await {
             Ok(Some(rsp)) => rsp,
             Ok(None) => continue,
-            Err(err) if allow_guard_grace && err.is_ble_guard_non_bt_rejected() => break,
+            Err(err) if allow_guard_grace && err.is_ble_guard_non_bt_rejected() => {
+                guard_grace_skipped = true;
+                break;
+            }
             Err(err) => return Err(err),
         };
-        apply_stock_or_lite_ble_query_response(
+        if apply_stock_or_lite_ble_query_response(
             idx,
             &rsp,
             cache.as_deref_mut(),
             snap,
             &mut ble_read_lr_reverse,
-        );
+        ) {
+            queries_succeeded += 1;
+        }
+    }
+
+    if !has_hid && !guard_grace_skipped && queries_issued > 0 && queries_succeeded == 0 {
+        return Err(CoreError::BleResponseTimeout {
+            operation: "GAIA 只读设备快照",
+            timeout_ms,
+        });
     }
 
     Ok(ble_read_lr_reverse)
@@ -335,35 +374,51 @@ pub(crate) async fn read_stock_or_lite_snapshot_locked(
         vu: None,
     };
 
-    let ble_read_lr_reverse =
-        if let Some(ble) = state.ble.as_deref().filter(|ble| ble.is_connected()) {
-            let timeout_ms = ble_mandatory_read_timeout_ms(timing.hid_read_timeout_ms);
-            let cache_opt = (!has_hid).then_some(&mut state.ble_static_cache);
-            populate_stock_or_lite_ble_snapshot(ble, caps, timeout_ms, cache_opt, &mut snap).await?
-        } else {
-            false
-        };
+    let ble_read_lr_reverse = if let Some(ble) =
+        state.ble.as_deref().filter(|ble| ble.is_connected())
+    {
+        let timeout_ms = ble_mandatory_read_timeout_ms(timing.hid_read_timeout_ms);
+        let cache_opt = (!has_hid).then_some(&mut state.ble_static_cache);
+        populate_stock_or_lite_ble_snapshot(ble, caps, timeout_ms, has_hid, cache_opt, &mut snap)
+            .await?
+    } else {
+        false
+    };
 
-    if !ble_read_lr_reverse && let Some(hid) = state.hid.as_deref() {
-        if caps.supports_hid_lr_reverse {
-            if let Ok(lr_req) = hid::encode_hid_read(HidCommand::LrReverse, &[])
-                && let Some(lr_rsp) =
-                    hid_exchange_locked(hid, &lr_req, timing.hid_read_timeout_ms).await?
-                && let Ok(lr) = hid::decode_lr_reverse_v2_response(&lr_rsp)
-            {
-                snap.lr_reverse = lr;
+    if let Some(hid) = state.hid.as_deref() {
+        if !ble_read_lr_reverse && caps.supports_hid_lr_reverse {
+            let lr_req = hid::encode_hid_read(HidCommand::LrReverse, &[])?;
+            match hid_exchange_locked(hid, &lr_req, timing.hid_read_timeout_ms).await? {
+                Some(lr_rsp) => {
+                    if let Ok(lr) = hid::decode_lr_reverse_v2_response(&lr_rsp) {
+                        snap.lr_reverse = lr;
+                    }
+                }
+                None if !has_ble => {
+                    return Err(CoreError::transport_on(
+                        TransportChannel::Hid,
+                        TransportError::Timeout {
+                            timeout_ms: timing.hid_read_timeout_ms,
+                        },
+                    ));
+                }
+                None => {}
             }
-        } else {
-            // 原厂 1.2.5 纯 USB 至少执行一次只读 HID 0x23 回读（零 Flash 磨损），
-            // 同步获取真实 PRE_GAIN 并自然触发物理身份校验与拔线断连检测。
-            let pg_req = hid::encode_hid_read(HidCommand::PreGain, &[])?;
-            let pg_rsp = hid_exchange_locked(hid, &pg_req, timing.hid_read_timeout_ms)
-                .await?
-                .ok_or(CoreError::Transport(TransportError::Timeout {
-                    timeout_ms: timing.hid_read_timeout_ms,
-                }))?;
-            snap.pre_gain_db = q88_to_db(hid::decode_pre_gain_response(&pg_rsp)?);
         }
+        // 无论 Stock125 还是 V2Lite（纯 USB 或双链），只要 USB HID 挂载就执行只读 HID 0x23 回读（零 Flash 磨损），
+        // 同步获取真实 PRE_GAIN 并触发物理身份校验与拔线断连检测。
+        let pg_req = hid::encode_hid_read(HidCommand::PreGain, &[])?;
+        let pg_rsp = hid_exchange_locked(hid, &pg_req, timing.hid_read_timeout_ms)
+            .await?
+            .ok_or_else(|| {
+                CoreError::transport_on(
+                    TransportChannel::Hid,
+                    TransportError::Timeout {
+                        timeout_ms: timing.hid_read_timeout_ms,
+                    },
+                )
+            })?;
+        snap.pre_gain_db = q88_to_db(hid::decode_pre_gain_response(&pg_rsp)?);
     }
 
     Ok(snap)

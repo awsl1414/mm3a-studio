@@ -140,6 +140,8 @@ impl AutomationEngine {
     pub fn set_rules(&mut self, mut rules: Vec<SceneRule>) {
         sort_rules(&mut rules);
         self.rules = rules;
+        self.active_rule_id = None;
+        self.active_state = None;
         self.pending = None;
     }
 
@@ -182,17 +184,22 @@ impl AutomationEngine {
             return None;
         }
 
-        let matched_rule = self
+        let Some(matched_rule) = self
             .rules
             .iter()
-            .find(|rule| rule_matches(rule, trimmed_proc, ctx.audio_output.as_deref()))?
-            .clone();
+            .find(|rule| rule_matches(rule, trimmed_proc, ctx.audio_output.as_deref()))
+            .cloned()
+        else {
+            self.pending = None;
+            return None;
+        };
 
-        // 若该规则没有任何实际动作（三项全为 None），跳过。
+        // 若该规则没有任何实际动作（三项全为 None），清空待定防抖候选并跳过。
         if matched_rule.input_source.is_none()
             && matched_rule.eq_preset.is_none()
             && matched_rule.bt_game_mode.is_none()
         {
+            self.pending = None;
             return None;
         }
 

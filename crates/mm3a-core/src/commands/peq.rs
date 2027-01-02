@@ -15,11 +15,11 @@ use mm3a_transport::{HidTransport, TransportError};
 use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
 
-use crate::error::CoreError;
+use crate::error::{CoreError, TransportChannel};
 use crate::probe::ble_mandatory_read_timeout_ms;
 use crate::session::{
-    ControllerTiming, SessionState, ble_gaia_exchange_locked, ble_gaia_write_locked,
-    hid_exchange_locked, hid_write_locked,
+    ControllerTiming, SessionState, ble_gaia_exchange_locked, ble_gaia_write_exchange_locked,
+    ble_gaia_write_locked, hid_exchange_locked, hid_write_locked,
 };
 
 /// 纯 BLE 多段 PEQ 写入中间帧（含越过触发 `stock_eq_apply` 的第 8 段 `index=7`）的防削波预闪避基线（dB）。
@@ -306,7 +306,7 @@ async fn apply_peq_bands_usb(
         return Ok(final_pre_gain_db);
     }
 
-    // 进入闪避前读取当前 PRE_GAIN，确保任一段失败都能可靠恢复而非遗留 -128 dB 静音。
+    // 进入闪避前读取当前 PRE_GAIN，超时立即中止而非假定 0 dB，防止异常回滚触发突然爆响。
     let prev_pre_gain_db = {
         let read_req = hid::encode_hid_read(HidCommand::PreGain, &[])?;
         match hid_exchange_locked(hid, &read_req, timing.hid_read_timeout_ms).await? {
@@ -314,7 +314,14 @@ async fn apply_peq_bands_usb(
                 let q88 = hid::decode_pre_gain_response(&buf)?;
                 q88_to_db(q88).clamp(PRE_GAIN_MIN_DB, PRE_GAIN_MAX_DB)
             }
-            None => PRE_GAIN_MAX_DB,
+            None => {
+                return Err(CoreError::transport_on(
+                    TransportChannel::Hid,
+                    TransportError::Timeout {
+                        timeout_ms: timing.hid_read_timeout_ms,
+                    },
+                ));
+            }
         }
     };
 
@@ -386,8 +393,20 @@ async fn apply_peq_bands_ble(
         };
         encoded_pdus.push(gaia::f5_set_peq_band_ext(band, frame_pre_gain_db, false)?);
     }
-    for pdu in &encoded_pdus {
-        ble_gaia_write_locked(ble, pdu).await?;
+    for (idx, pdu) in encoded_pdus.iter().enumerate() {
+        if let Err(err) = ble_gaia_write_locked(ble, pdu).await {
+            // 18 段 V2Full/V2Debug 写至 index=7 时固件已以预闪避余量（<= -24 dB）触发 stock_eq_apply；
+            // 若后续扩展段（idx > 7）遇到非断连错误且链路仍在线，尽力补发 apply_now=true 恢复 PRE_GAIN。
+            if idx >= PEQ_BAND_COUNT
+                && ble.is_connected()
+                && let Some(anchor_band) = full_bands.get(idx - 1)
+                && let Ok(restore_pdu) =
+                    gaia::f5_set_peq_band_ext(anchor_band, final_pre_gain_db, true)
+            {
+                let _ = ble_gaia_write_locked(ble, &restore_pdu).await;
+            }
+            return Err(err);
+        }
         if timing.peq_band_delay_ms > 0 {
             tokio::time::sleep(Duration::from_millis(timing.peq_band_delay_ms)).await;
         }
@@ -395,7 +414,7 @@ async fn apply_peq_bands_ble(
     if persist && caps.supports_ble_gaia_f31 && caps.supports_explicit_flash_save {
         let save_pdu = gaia::f31_eq_save_flash();
         let timeout_ms = ble_mandatory_read_timeout_ms(timing.hid_read_timeout_ms);
-        let rsp = ble_gaia_exchange_locked(ble, &save_pdu, timeout_ms)
+        let rsp = ble_gaia_write_exchange_locked(ble, &save_pdu, timeout_ms)
             .await?
             .ok_or(CoreError::BleResponseTimeout {
                 operation: "GAIA F31 op 0x10 EQ_SAVE_FLASH",
@@ -410,7 +429,7 @@ async fn apply_peq_bands_ble(
         // 必须补发 F5 0x0A03 0x3F 激活 CustomPeq，确保硬件真实状态与 UI 一致。
         let activate_pdu = gaia::f5_set_eq_preset(EqPreset::CustomPeq);
         let timeout_ms = ble_mandatory_read_timeout_ms(timing.hid_read_timeout_ms);
-        let rsp = ble_gaia_exchange_locked(ble, &activate_pdu, timeout_ms)
+        let rsp = ble_gaia_write_exchange_locked(ble, &activate_pdu, timeout_ms)
             .await?
             .ok_or(CoreError::BleResponseTimeout {
                 operation: "GAIA F5 EQ_PRESET (CustomPeq)",
@@ -477,7 +496,7 @@ pub(crate) async fn set_eq_preset_locked(
     let ble = state.ble.as_deref().ok_or(CoreError::BleNotConnected)?;
     let pdu = gaia::f5_set_eq_preset(preset);
     let timeout_ms = ble_mandatory_read_timeout_ms(timing.hid_read_timeout_ms);
-    let rsp = ble_gaia_exchange_locked(ble, &pdu, timeout_ms)
+    let rsp = ble_gaia_write_exchange_locked(ble, &pdu, timeout_ms)
         .await?
         .ok_or(CoreError::BleResponseTimeout {
             operation: "GAIA F5 EQ_PRESET",

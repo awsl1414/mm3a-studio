@@ -3,13 +3,13 @@
 use std::time::Duration;
 
 use mm3a_protocol::constants::{
-    HID_CAP_PEQ_18BAND, HID_SNAPSHOT_PAGE_STATUS, HID_SNAPSHOT_PAGE_VU, MASTER_VOL_MAX_LEGACY,
-    PEQ_BAND_COUNT, PEQ_BAND_COUNT_MAX,
+    HID_CAP_PEQ_18BAND, HID_SNAPSHOT_PAGE_STATUS, HID_SNAPSHOT_PAGE_VU, PEQ_BAND_COUNT,
+    PEQ_BAND_COUNT_MAX,
 };
 use mm3a_protocol::{DeviceCapabilities, FirmwareTrack, HidCommand, ProtocolError, gaia, hid};
-use mm3a_transport::{BleTransport, HidTransport};
+use mm3a_transport::{BleTransport, HidTransport, TransportError};
 
-use crate::error::CoreError;
+use crate::error::{CoreError, TransportChannel};
 use crate::session::{
     ControllerTiming, DEFAULT_HID_READ_TIMEOUT_MS, ble_gaia_exchange_locked, hid_exchange_locked,
 };
@@ -59,9 +59,13 @@ pub(crate) async fn probe_via_usb(
     hid: &dyn HidTransport,
     timing: ControllerTiming,
 ) -> Result<ProbeOutcome, CoreError> {
+    let mut any_hid_response = false;
     let fw_req = hid::encode_hid_read(HidCommand::FirmwareVersion, &[])?;
     let fw_version = match hid_exchange_locked(hid, &fw_req, timing.hid_read_timeout_ms).await? {
-        Some(buf) => hid::decode_firmware_version_response(&buf)?,
+        Some(buf) => {
+            any_hid_response = true;
+            hid::decode_firmware_version_response(&buf)?
+        }
         None => "unknown".to_owned(),
     };
     let probed_fw = (fw_version != "unknown").then(|| fw_version.clone());
@@ -75,6 +79,7 @@ pub(crate) async fn probe_via_usb(
     // 1. 优先探测 HID 0x26 原子快照（可精确区分 V2Lite / V2Full / V2Debug）。
     let snap_req = hid::encode_status_snapshot_read(HID_SNAPSHOT_PAGE_STATUS)?;
     if let Some(snap_buf) = hid_exchange_locked(hid, &snap_req, timing.hid_read_timeout_ms).await? {
+        any_hid_response = true;
         match hid::decode_status_snapshot_response(&snap_buf, &fw_version) {
             Ok(snapshot) => {
                 let mut capabilities = DeviceCapabilities::for_track(snapshot.track);
@@ -120,7 +125,9 @@ pub(crate) async fn probe_via_usb(
                     }
                     if let Some(max_vol) = probed_vol_max {
                         capabilities.master_vol_max = max_vol;
-                    } else if snapshot.master_volume > MASTER_VOL_MAX_LEGACY {
+                    } else {
+                        // 即使当前音量 <= 16，0x26 page=1 超时时仍须显式读 HID 0x24，
+                        // 防止 v2.2+ 设备被误钳位至 16 档上限。
                         let vol_req = hid::encode_hid_read(HidCommand::MasterVol, &[])?;
                         if let Some(vol_buf) =
                             hid_exchange_locked(hid, &vol_req, timing.hid_read_timeout_ms).await?
@@ -154,6 +161,7 @@ pub(crate) async fn probe_via_usb(
     if let Some(sleep_buf) =
         hid_exchange_locked(hid, &sleep_req, timing.hid_read_timeout_ms).await?
     {
+        any_hid_response = true;
         match hid::decode_auto_sleep_response(&sleep_buf) {
             Ok(_) => {
                 let mut capabilities = DeviceCapabilities::for_track(FirmwareTrack::V2Full);
@@ -190,6 +198,7 @@ pub(crate) async fn probe_via_usb(
     // 3. 最后探测 HID 0x30 LR_REVERSE 是否修复为 LEN==1（原厂 1.2.5 返回 LEN==0）。
     let lr_req = hid::encode_hid_read(HidCommand::LrReverse, &[])?;
     if let Some(lr_buf) = hid_exchange_locked(hid, &lr_req, timing.hid_read_timeout_ms).await? {
+        any_hid_response = true;
         match hid::decode_lr_reverse_v2_response(&lr_buf) {
             Ok(_) => {
                 return Ok(ProbeOutcome {
@@ -207,6 +216,15 @@ pub(crate) async fn probe_via_usb(
             }) if expected_cmd == actual_cmd => {}
             Err(err) => return Err(CoreError::Protocol(err)),
         }
+    }
+
+    if !any_hid_response {
+        return Err(CoreError::transport_on(
+            TransportChannel::Hid,
+            TransportError::Timeout {
+                timeout_ms: timing.hid_read_timeout_ms,
+            },
+        ));
     }
 
     Ok(ProbeOutcome {
@@ -369,6 +387,12 @@ pub(crate) async fn probe_via_ble(
         .await
         {
             Ok(Some(outcome)) => Ok(outcome),
+            Err(err)
+                if matches!(err, CoreError::Transport(TransportError::Disconnected))
+                    || err.is_identity_rejected() =>
+            {
+                Err(err)
+            }
             Ok(None) | Err(_) => Err(orig_guard_err),
         };
     }

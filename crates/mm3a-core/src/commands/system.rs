@@ -2,15 +2,16 @@
 
 use mm3a_protocol::{
     BootConfig, DeviceCapabilities, FirmwareTrack, InputSource, LedConfig, PersistenceMode,
-    SwitchFeature, V2_FLAG_PROMPT_TONE_MUTED, gaia, hid, switch_persistence_policy,
+    SwitchFeature, V2_FLAG_AUTO_SLEEP, V2_FLAG_PROMPT_TONE_MUTED, gaia, hid,
+    switch_persistence_policy,
 };
 use mm3a_transport::TransportError;
 
 use crate::error::CoreError;
 use crate::probe::ble_mandatory_read_timeout_ms;
 use crate::session::{
-    ControllerTiming, SessionState, ble_gaia_exchange_locked, ble_gaia_write_locked,
-    hid_exchange_locked, hid_write_locked,
+    ControllerTiming, SessionState, ble_gaia_exchange_locked, ble_gaia_write_exchange_locked,
+    ble_gaia_write_locked, hid_exchange_locked, hid_write_locked,
 };
 
 pub(crate) async fn read_boot_config_locked(
@@ -70,7 +71,7 @@ pub(crate) async fn set_led_config_locked(
     let ble = state.ble.as_deref().ok_or(CoreError::BleNotConnected)?;
     let timeout_ms = ble_mandatory_read_timeout_ms(timing.hid_read_timeout_ms);
     let pdu = gaia::f31_set_led_ctrl(cfg)?;
-    let rsp = ble_gaia_exchange_locked(ble, &pdu, timeout_ms)
+    let rsp = ble_gaia_write_exchange_locked(ble, &pdu, timeout_ms)
         .await?
         .ok_or(CoreError::BleResponseTimeout {
             operation: "GAIA F31 LED_CTRL",
@@ -120,7 +121,7 @@ pub(crate) async fn set_auto_sleep_with_persistence_locked(
     state.ble_static_cache.v2_auto_sleep = None;
     let ble = state.ble.as_deref().ok_or(CoreError::BleNotConnected)?;
     let pdu = gaia::f31_set_auto_sleep_with_persistence(enabled, current_timeout, resolved)?;
-    let rsp = ble_gaia_exchange_locked(ble, &pdu, timeout_ms)
+    let rsp = ble_gaia_write_exchange_locked(ble, &pdu, timeout_ms)
         .await?
         .ok_or(CoreError::BleResponseTimeout {
             operation: "GAIA F31 AUTO_SLEEP",
@@ -190,7 +191,7 @@ pub(crate) async fn set_sleep_timeout_with_persistence_locked(
     let ble = state.ble.as_deref().ok_or(CoreError::BleNotConnected)?;
     let set_pdu =
         gaia::f31_set_auto_sleep_with_persistence(current_enabled, timeout_sec, resolved)?;
-    let set_rsp = ble_gaia_exchange_locked(ble, &set_pdu, timeout_ms)
+    let set_rsp = ble_gaia_write_exchange_locked(ble, &set_pdu, timeout_ms)
         .await?
         .ok_or(CoreError::BleResponseTimeout {
             operation: "GAIA F31 op 0x02 SLEEP_TIMEOUT",
@@ -237,6 +238,9 @@ pub(crate) async fn set_boot_config_with_persistence_locked(
         });
     }
     state.ble_static_cache.v2_boot_config = None;
+    if (flags_mask & V2_FLAG_AUTO_SLEEP) != 0 {
+        state.ble_static_cache.v2_auto_sleep = None;
+    }
     if let Some(hid) = state.hid.as_deref() {
         let frame = hid::encode_boot_config_write_with_persistence(
             boot_default_source,
@@ -261,7 +265,7 @@ pub(crate) async fn set_boot_config_with_persistence_locked(
         flags_val,
         resolved,
     )?;
-    let rsp = ble_gaia_exchange_locked(ble, &pdu, timeout_ms)
+    let rsp = ble_gaia_write_exchange_locked(ble, &pdu, timeout_ms)
         .await?
         .ok_or(CoreError::BleResponseTimeout {
             operation: "GAIA F31 op 0x09 BOOT_CONFIG",
@@ -325,6 +329,8 @@ pub(crate) async fn set_prompt_tone_with_persistence_locked(
     if state.hid.is_none() && state.ble.is_none() {
         return Err(CoreError::NoTransportConnected);
     }
+    // 任何 Flash/boot_config 写入之前先校验 volume 合法性，防止非法音量（>100）白白磨损 Flash。
+    let _ = hid::encode_prompt_tone_write_stock_hid(muted, volume)?;
     state.ble_static_cache.legacy_prompt_tone_muted = None;
     if caps.supports_hid_boot_config || caps.supports_ble_gaia_f31 {
         let boot_default_source = if state.hid.is_none()
@@ -355,7 +361,17 @@ pub(crate) async fn set_prompt_tone_with_persistence_locked(
             && let Some(ble) = state.ble.as_deref()
         {
             let pdu = gaia::f14_set_prompt_tone(!muted, volume, 0)?;
-            ble_gaia_write_locked(ble, &pdu).await?;
+            match ble_gaia_write_locked(ble, &pdu).await {
+                Ok(()) => {}
+                // 非蓝牙输入源背景态下固件 Guard v2 拒绝 F14（ATT 0x08）；
+                // 上一步 F31 op 0x09 已完成 V2_FLAG_PROMPT_TONE_MUTED 持久化，优雅忽略二次 F14 拒绝。
+                Err(err) if err.is_ble_guard_non_bt_rejected() => {
+                    tracing::debug!(
+                        "纯 BLE 非蓝牙背景态下 F14 提示音音量同步被 Guard v2 拦截（ATT 0x08），已由 F31 op 0x09 持久化静音标志"
+                    );
+                }
+                Err(err) => return Err(err),
+            }
         }
         return Ok(());
     }

@@ -197,18 +197,21 @@ impl Mm3aController {
         if self.session.verify_current_live().is_err() {
             return false;
         }
-        let caps = self.capabilities();
         let mut st = self.session.state.lock().await;
         if self.session.verify_current_live().is_err() {
             return false;
         }
-        match commands::probe_ble_liveness_locked(&st, &caps, self.timing).await {
-            Ok(alive) => alive,
-            Err(err) => {
-                self.evict_ble_if_disconnected(&mut st, &err);
-                false
-            }
+        let caps = self.capabilities();
+        let (alive, evicted) =
+            match commands::probe_ble_liveness_locked(&st, &caps, self.timing).await {
+                Ok(alive) => (alive, None),
+                Err(err) => (false, self.evict_ble_if_disconnected(&mut st, &err)),
+            };
+        drop(st);
+        if let Some(ble) = evicted {
+            let _ = ble.disconnect().await;
         }
+        alive
     }
 
     pub(super) fn clear_ble_switch_cooldown(&self) {
@@ -378,23 +381,18 @@ impl Mm3aController {
         }
     }
 
-    pub(super) fn prune_disconnected_ble_locked(&self, st: &mut session::SessionState) -> bool {
-        self.take_disconnected_ble_locked(st).is_some()
-    }
-
-    /// 当控制命令遇到真实 BLE 断连时，立即从会话槽位驱逐陈旧外设句柄，防止持续向死句柄写入。
+    /// 当控制命令遇到真实 BLE 断连时，立即从会话槽位驱逐陈旧外设句柄并返回供锁外 `disconnect()` 清理。
     pub(super) fn evict_ble_if_disconnected(
         &self,
         st: &mut session::SessionState,
         err: &CoreError,
-    ) {
+    ) -> Option<Arc<dyn BleTransport>> {
         // 严禁将 USB HID 通道传输错误误判为 BLE 断连而连杀健康 BLE 句柄。
         if err.is_hid_transport_error() {
-            let _ = self.prune_disconnected_ble_locked(st);
-            return;
+            return self.take_disconnected_ble_locked(st);
         }
         if matches!(err, CoreError::Transport(TransportError::Disconnected)) {
-            st.ble = None;
+            let prev = st.ble.take();
             st.last_ble_input_switch_at = None;
             st.last_ble_input_switch_target = None;
             self.clear_ble_switch_cooldown();
@@ -404,9 +402,27 @@ impl Mm3aController {
             }
             self.last_input_switch_ms.store(0, Ordering::Release);
             self.sync_transport_mirrors_locked(st);
+            prev
         } else {
-            let _ = self.prune_disconnected_ble_locked(st);
+            self.take_disconnected_ble_locked(st)
         }
+    }
+
+    /// 统一收尾可走 BLE 通道的控制/查询操作：在持锁期内驱逐失效 BLE 句柄并在锁外调用幂等 `disconnect()`。
+    pub(super) async fn finish_ble_op<T>(
+        &self,
+        mut st: tokio::sync::MutexGuard<'_, session::SessionState>,
+        res: Result<T, CoreError>,
+    ) -> Result<T, CoreError> {
+        let evicted = match &res {
+            Err(err) => self.evict_ble_if_disconnected(&mut st, err),
+            Ok(_) => None,
+        };
+        drop(st);
+        if let Some(ble) = evicted {
+            let _ = ble.disconnect().await;
+        }
+        res
     }
 
     /// 清理已断开但仍滞留在会话槽位中的 BLE 传输句柄，并在锁外触发幂等 `disconnect()` 释放底层外设资源。
@@ -488,7 +504,8 @@ impl Mm3aController {
         self.session.verify_current_live()?;
         let mut st = self.session.state.lock().await;
         self.session.verify_current_live()?;
-        self.probe_capabilities_locked(&mut st).await
+        let res = self.probe_capabilities_locked(&mut st).await;
+        self.finish_ble_op(st, res).await
     }
 
     /// 仅在当前连接代际尚未完成有效能力探测（`needs_capability_probe() == true`）时执行探测；
@@ -503,6 +520,7 @@ impl Mm3aController {
         if !self.needs_capability_probe() {
             return Ok(self.capabilities());
         }
-        self.probe_capabilities_locked(&mut st).await
+        let res = self.probe_capabilities_locked(&mut st).await;
+        self.finish_ble_op(st, res).await
     }
 }

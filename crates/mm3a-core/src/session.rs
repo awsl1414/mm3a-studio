@@ -15,7 +15,7 @@ use mm3a_transport::{
 use tokio::sync::Mutex;
 use tokio::time::Instant;
 
-use crate::error::CoreError;
+use crate::error::{CoreError, TransportChannel};
 
 /// 单次 HID 读默认超时（ms）。
 pub const DEFAULT_HID_READ_TIMEOUT_MS: u64 = 250;
@@ -315,6 +315,8 @@ pub(crate) struct SessionManager {
     pub state: Mutex<SessionState>,
     pub fence: ActivationFence,
     pub bound_generation: AtomicU64,
+    /// 序列化 `fence.activate()` 与 `bound_generation` 更新及读取，消除并发 `reactivate()` 倒退与半更新窗口。
+    reactivate_lock: std::sync::Mutex<()>,
 }
 
 impl SessionManager {
@@ -339,6 +341,7 @@ impl SessionManager {
             }),
             fence,
             bound_generation: AtomicU64::new(initial_gen),
+            reactivate_lock: std::sync::Mutex::new(()),
         }
     }
 
@@ -347,8 +350,12 @@ impl SessionManager {
     }
 
     pub fn reactivate(&self) -> u64 {
+        let _guard = self
+            .reactivate_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let next = self.fence.activate();
-        self.bound_generation.store(next, Ordering::Release);
+        self.bound_generation.fetch_max(next, Ordering::AcqRel);
         next
     }
 
@@ -365,6 +372,10 @@ impl SessionManager {
     }
 
     pub fn verify_current_live(&self) -> Result<(), CoreError> {
+        let _guard = self
+            .reactivate_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.verify_live(self.current_bound_generation())
     }
 }
@@ -405,9 +416,17 @@ pub(crate) async fn hid_exchange_locked(
     if request[1] == HID_OP_WRITE {
         record_user_control_op();
     }
-    let _ = hid.drain_stale_reports(HID_STALE_DRAIN_LIMIT).await?;
-    hid.write_report(request).await?;
-    let reply = hid.read_report(timeout_ms).await?;
+    let _ = hid
+        .drain_stale_reports(HID_STALE_DRAIN_LIMIT)
+        .await
+        .map_err(|err| CoreError::transport_on(TransportChannel::Hid, err))?;
+    hid.write_report(request)
+        .await
+        .map_err(|err| CoreError::transport_on(TransportChannel::Hid, err))?;
+    let reply = hid
+        .read_report(timeout_ms)
+        .await
+        .map_err(|err| CoreError::transport_on(TransportChannel::Hid, err))?;
     if let Some(buf) = reply {
         let expected_cmd = request[2];
         if buf[0] == HID_REPORT_ID && buf[1] == HID_OP_READ && buf[2] != expected_cmd {
@@ -438,7 +457,9 @@ pub(crate) async fn hid_write_locked(
 ) -> Result<(), CoreError> {
     verify_hid_identity(hid)?;
     record_user_control_op();
-    hid.write_report(request).await?;
+    hid.write_report(request)
+        .await
+        .map_err(|err| CoreError::transport_on(TransportChannel::Hid, err))?;
     Ok(())
 }
 
@@ -452,8 +473,20 @@ pub(crate) async fn ble_gaia_write_locked(
         return Err(CoreError::Transport(TransportError::Disconnected));
     }
     record_user_control_op();
-    ble.write_gaia(pdu).await?;
+    ble.write_gaia(pdu)
+        .await
+        .map_err(|err| CoreError::transport_on(TransportChannel::Ble, err))?;
     Ok(())
+}
+
+/// 在已持有单拥有者会话锁的前提下执行一次 BLE GAIA 控制写入-确认交换，并记录用户操作退避时间戳。
+pub(crate) async fn ble_gaia_write_exchange_locked(
+    ble: &dyn BleTransport,
+    pdu: &[u8],
+    timeout_ms: u64,
+) -> Result<Option<Vec<u8>>, CoreError> {
+    record_user_control_op();
+    ble_gaia_exchange_locked(ble, pdu, timeout_ms).await
 }
 
 /// 判断收到的 BLE GAIA 下行通知是否与当前在途请求的 `(vendor, feature, op[, sub_op])` 匹配。
@@ -501,8 +534,11 @@ pub(crate) async fn ble_gaia_exchange_locked(
     }
     let _ = ble
         .drain_stale_gaia_notifications(HID_STALE_DRAIN_LIMIT)
-        .await?;
-    ble.write_gaia(pdu).await?;
+        .await
+        .map_err(|err| CoreError::transport_on(TransportChannel::Ble, err))?;
+    ble.write_gaia(pdu)
+        .await
+        .map_err(|err| CoreError::transport_on(TransportChannel::Ble, err))?;
 
     let deadline = Instant::now() + Duration::from_millis(timeout_ms);
     for attempt in 0..HID_STALE_DRAIN_LIMIT {
@@ -522,7 +558,11 @@ pub(crate) async fn ble_gaia_exchange_locked(
                 .max(1)
         };
 
-        let Some(rsp) = ble.read_gaia_notification(wait_ms).await? else {
+        let Some(rsp) = ble
+            .read_gaia_notification(wait_ms)
+            .await
+            .map_err(|err| CoreError::transport_on(TransportChannel::Ble, err))?
+        else {
             tracing::debug!(
                 feature = format_args!("0x{:02X}", pdu.get(2).copied().unwrap_or(0)),
                 op = format_args!("0x{:02X}", pdu.get(3).copied().unwrap_or(0)),

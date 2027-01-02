@@ -791,11 +791,12 @@ struct BlackoutFirmwareMockBle {
     f31_boot_read_count: AtomicUsize,
     f31_boot_write_count: AtomicUsize,
     usb_keepalive_armed: AtomicBool,
+    simulate_f23_firmware_keepalive: bool,
     bt_off_triggered: AtomicBool,
 }
 
 impl BlackoutFirmwareMockBle {
-    fn new() -> Self {
+    fn new(simulate_f23_firmware_keepalive: bool) -> Self {
         Self {
             inner: InMemoryMockTransport::new(FirmwareTrack::V2Full),
             connected: AtomicBool::new(true),
@@ -803,6 +804,7 @@ impl BlackoutFirmwareMockBle {
             f31_boot_read_count: AtomicUsize::new(0),
             f31_boot_write_count: AtomicUsize::new(0),
             usb_keepalive_armed: AtomicBool::new(false),
+            simulate_f23_firmware_keepalive,
             bt_off_triggered: AtomicBool::new(false),
         }
     }
@@ -848,9 +850,16 @@ impl BleTransport for BlackoutFirmwareMockBle {
                 && pdu_vec[3] == gaia_ops::F23_SET_INPUT_SOURCE
                 && pdu_vec[4] == InputSource::Usb.as_u8()
             {
-                // 对齐实机 v2-full 固件 module_pop_guard.S::v2_f23_ble_usb_keepalive（W149-FW）：
-                // BLE F23 SET USB 路径内原子武装易失 USB 保活，不依赖宿主额外下发 F31 op 0x09。
-                self.usb_keepalive_armed.store(true, Ordering::Release);
+                if self.simulate_f23_firmware_keepalive {
+                    // 对齐实机 v2-full 固件 module_pop_guard.S::v2_f23_ble_usb_keepalive（W149-FW）：
+                    // BLE F23 SET USB 路径内原子武装易失 USB 保活，不依赖宿主额外下发 F31 op 0x09。
+                    self.usb_keepalive_armed.store(true, Ordering::Release);
+                } else if !self.usb_keepalive_armed.load(Ordering::Acquire) {
+                    // 未武装 USB 保活时模拟固件 bt_off() 主动断开 BLE。
+                    self.bt_off_triggered.store(true, Ordering::Release);
+                    self.connected.store(false, Ordering::Release);
+                    return Err(TransportError::Disconnected);
+                }
             }
 
             BleTransport::write_gaia(&self.inner, &pdu_vec).await?;
@@ -926,7 +935,7 @@ impl BleTransport for BlackoutFirmwareMockBle {
 
 #[tokio::test(start_paused = true)]
 async fn pure_ble_rapid_20_switches_under_950ms_blackout_reuses_keepalive_without_disconnect() {
-    let ble = Arc::new(BlackoutFirmwareMockBle::new());
+    let ble = Arc::new(BlackoutFirmwareMockBle::new(true));
     let ctrl = Mm3aController::with_timing(None, Some(ble.clone()), ControllerTiming::default());
     assert!(ctrl.needs_capability_probe());
     let caps = ctrl.probe_capabilities().await.unwrap();

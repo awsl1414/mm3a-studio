@@ -478,10 +478,10 @@ async fn stock125_usb_apply_peq_never_writes_minus_128db_mute_to_flash() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn read_all_peq_bands_spaces_consecutive_hid_reads_cooperatively() {
     use std::sync::Mutex;
-    use std::time::Instant;
+    use tokio::time::Instant;
 
     use mm3a_transport::{BoxFuture, HidTransport, PhysicalDeviceIdentity};
 

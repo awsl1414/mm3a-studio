@@ -17,8 +17,8 @@ use crate::session::{
     ControllerTiming, DEFAULT_BT_INPUT_SWITCH_SETTLE_MS, DEFAULT_FLASH_COMMIT_SETTLE_MS,
     DEFAULT_HID_READ_TIMEOUT_MS, DEFAULT_INPUT_SWITCH_SETTLE_MS,
     DEFAULT_NON_BT_INPUT_SWITCH_SETTLE_MS, HID_VU_V21_UNKNOWN, SessionState,
-    ble_gaia_exchange_locked, hid_exchange_locked, hid_write_locked, record_input_switch_op,
-    record_user_control_op,
+    ble_gaia_exchange_locked, ble_gaia_write_exchange_locked, hid_exchange_locked,
+    hid_write_locked, record_input_switch_op, record_user_control_op,
 };
 
 /// 纯 BLE 切源路径（`F31 op 0x08`/`op 0x09`/`F23 SET`）最小读超时（ms），覆盖真实固件切源主循环黑洞。
@@ -194,7 +194,7 @@ pub(crate) async fn set_lr_reverse_with_persistence_locked(
     let pdu = gaia::f30_set_lr_reverse(reversed);
     // F30 SET 会触发双 ACM8625S 1,845 对 I2C 寄存器重刷，物理耗时常超过 250 ms。
     let timeout_ms = ble_i2c_reinit_timeout_ms(timing);
-    let rsp = ble_gaia_exchange_locked(ble, &pdu, timeout_ms)
+    let rsp = ble_gaia_write_exchange_locked(ble, &pdu, timeout_ms)
         .await
         .map_err(|err| err.with_transport_channel(TransportChannel::Ble))?
         .ok_or(CoreError::BleResponseTimeout {
@@ -403,7 +403,7 @@ pub(crate) async fn set_lr_balance_with_persistence_locked(
     // F31 op 0x0F LR_BALANCE 写后会经 I2C 重写双片 ACM8625S 衰减寄存器，配置专用长超时。
     let timeout_ms = ble_i2c_reinit_timeout_ms(timing);
     let pdu = gaia::f31_set_lr_balance_with_persistence(left_db, right_db, resolved)?;
-    let rsp = ble_gaia_exchange_locked(ble, &pdu, timeout_ms)
+    let rsp = ble_gaia_write_exchange_locked(ble, &pdu, timeout_ms)
         .await
         .map_err(|err| err.with_transport_channel(TransportChannel::Ble))?
         .ok_or(CoreError::BleResponseTimeout {
@@ -449,7 +449,7 @@ pub(crate) async fn set_mono_downmix_locked(
     // 关闭单声道下混会触发 v2_acm_reinit_with_bal 重刷双片 ACM8625S 全部 1,845 对 I2C 寄存器。
     let timeout_ms = ble_i2c_reinit_timeout_ms(timing);
     let pdu = gaia::f31_set_mono_downmix(enabled)?;
-    let rsp = ble_gaia_exchange_locked(ble, &pdu, timeout_ms)
+    let rsp = ble_gaia_write_exchange_locked(ble, &pdu, timeout_ms)
         .await
         .map_err(|err| err.with_transport_channel(TransportChannel::Ble))?
         .ok_or(CoreError::BleResponseTimeout {

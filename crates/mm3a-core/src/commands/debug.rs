@@ -4,7 +4,7 @@ use std::fmt::Write as _;
 
 use mm3a_protocol::constants::{
     HID_CMD_BT_CLEAR_POWEROFF, HID_CMD_FORBIDDEN_USB_OTA, HID_DEBUG_AGENT_PEEK_MAX_LEN,
-    HID_DEBUG_AGENT_RING_LOG_LEN, HID_OP_READ, HID_REPORT_LEN, V2_DBG_EVT_I2C_BLOCK,
+    HID_DEBUG_AGENT_RING_LOG_LEN, HID_OP_READ, HID_OP_WRITE, HID_REPORT_LEN, V2_DBG_EVT_I2C_BLOCK,
     V2_DBG_EVT_I2C_NACK, V2_DBG_EVT_I2C_WRITE,
 };
 use mm3a_protocol::{
@@ -79,7 +79,7 @@ fn validate_raw_hid_debug_command(
 }
 
 pub(crate) async fn execute_debug_hid_locked(
-    state: &SessionState,
+    state: &mut SessionState,
     caps: &DeviceCapabilities,
     timing: ControllerTiming,
     cmd: &DebugCommand,
@@ -92,7 +92,17 @@ pub(crate) async fn execute_debug_hid_locked(
     }
     let frame = hid::encode_debug_hid_command(cmd)?;
     let hid = state.hid.as_deref().ok_or(CoreError::HidNotConnected)?;
-    hid_exchange_locked(hid, &frame, timing.hid_read_timeout_ms).await
+    let rsp = hid_exchange_locked(hid, &frame, timing.hid_read_timeout_ms).await?;
+    match cmd {
+        DebugCommand::ClearBtPairAndPowerOff { confirmed: true } => {
+            state.reset_volatile_bt_session_state();
+        }
+        DebugCommand::RawHid { op, .. } if *op == HID_OP_WRITE => {
+            state.invalidate_ble_static_cache();
+        }
+        _ => {}
+    }
+    Ok(rsp)
 }
 
 fn require_v2_debug_capability(

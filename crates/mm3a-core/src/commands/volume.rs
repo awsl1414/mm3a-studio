@@ -9,7 +9,8 @@ use mm3a_transport::TransportError;
 use crate::error::CoreError;
 use crate::probe::ble_mandatory_read_timeout_ms;
 use crate::session::{
-    ControllerTiming, SessionState, ble_gaia_exchange_locked, hid_exchange_locked, hid_write_locked,
+    ControllerTiming, SessionState, ble_gaia_write_exchange_locked, hid_exchange_locked,
+    hid_write_locked,
 };
 
 fn check_master_volume_capability(caps: &DeviceCapabilities) -> Result<(), CoreError> {
@@ -35,8 +36,8 @@ pub(crate) async fn apply_volume_command_locked(
     timing: ControllerTiming,
     cmd: VolumeCommand,
 ) -> Result<(u8, bool), CoreError> {
-    cmd.validate_for_max(caps.master_vol_max)?;
     check_master_volume_capability(caps)?;
+    cmd.validate_for_max(caps.master_vol_max)?;
     if let Some(hid) = state.hid.as_deref() {
         let frame = hid::encode_master_vol_command(cmd)?;
         hid_write_locked(hid, &frame).await?;
@@ -52,7 +53,7 @@ pub(crate) async fn apply_volume_command_locked(
     let ble = state.ble.as_deref().ok_or(CoreError::BleNotConnected)?;
     let timeout_ms = ble_mandatory_read_timeout_ms(timing.hid_read_timeout_ms);
     let pdu = gaia::f31_set_master_vol_command(cmd)?;
-    let rsp = ble_gaia_exchange_locked(ble, &pdu, timeout_ms)
+    let rsp = ble_gaia_write_exchange_locked(ble, &pdu, timeout_ms)
         .await?
         .ok_or(CoreError::BleResponseTimeout {
             operation: "GAIA F31 op 0x04 MASTER_VOL",

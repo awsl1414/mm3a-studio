@@ -138,13 +138,23 @@ async fn async_ota_post_commit_hold_guard_survives_outer_task_cancellation() {
     );
     assert!(cancel_ble.ble_disconnected_at().is_none());
 
-    // 再推进 1,000 ms（累计 5.5 s >= 5.0 s）：保连期满后守卫安全收尾。
+    // 再推进 1,000 ms（累计 5.5 s >= 5.0 s）：保连期满后守卫安全收尾并发布 Completed 终态（CRIT-03）。
     tokio::time::advance(Duration::from_millis(1_000)).await;
     tokio::task::yield_now().await;
     let cancel_hold = cancel_ble
         .post_commit_hold_duration()
         .expect("保连期满后守卫应安全收尾");
     assert!(cancel_hold >= Duration::from_millis(5_000));
+    assert!(
+        matches!(
+            cancel_rx.borrow().state,
+            OtaState::Completed {
+                blocks_written: 1_674
+            }
+        ),
+        "外层取消后保连守卫结束时必须发布 Completed 终态，防止订阅端卡死在 HoldingPostCommit，实际为 {:?}",
+        cancel_rx.borrow().state
+    );
     let _ = std::fs::remove_file(&cancel_receipt);
 }
 
@@ -427,9 +437,16 @@ async fn ble_ff15_ota_v2_lite_flash_and_stock_125_rollback_e2e_with_post_commit_
     assert!(receipt_up_text.contains("\"commit_confirmed\""));
     let _ = std::fs::remove_file(&receipt_up);
 
-    // 3. 回滚至官方 1.2.5：完整 1,674 块 + 终块 90 8B FF + >= 5 s 保连
+    // 3. 回滚至官方 1.2.5：真实硬件须处于蓝牙输入源，完整 1,674 块 + 终块 90 8B FF + >= 5 s 保连
     let receipt_rb = unique_receipt_path("v2-lite-rollback");
     let ble_rb = Arc::new(InMemoryMockTransport::new(FirmwareTrack::V2Lite));
+    ble_rb
+        .write_gaia(&mm3a_protocol::gaia::f23_set_input_source(
+            InputSource::Bluetooth,
+        ))
+        .await
+        .unwrap();
+    let _ = ble_rb.drain_stale_gaia_notifications(8).await.unwrap();
     let rep_rb = run_ble_ota(
         ble_rb.clone(),
         &stock_fot,
@@ -685,8 +702,16 @@ async fn rollback_ota_sanitizes_dirty_off_bands_and_switches_to_monitor_before_a
     };
 
     let receipt_ok = unique_receipt_path("pre-rollback-sanitize");
+    let inner_ok = InMemoryMockTransport::new(FirmwareTrack::V2Full);
+    inner_ok
+        .write_gaia(&mm3a_protocol::gaia::f23_set_input_source(
+            InputSource::Bluetooth,
+        ))
+        .await
+        .unwrap();
+    let _ = inner_ok.drain_stale_gaia_notifications(8).await.unwrap();
     let ble_ok = Arc::new(DirtyPeqBleTransport {
-        inner: InMemoryMockTransport::new(FirmwareTrack::V2Full),
+        inner: inner_ok,
         tx_order: Mutex::new(Vec::new()),
         pending_gaia_rsp: Mutex::new(None),
         gaia_timeout: false,
@@ -730,8 +755,16 @@ async fn rollback_ota_sanitizes_dirty_off_bands_and_switches_to_monitor_before_a
     }
 
     let receipt_fail = unique_receipt_path("pre-rollback-fail");
+    let inner_fail = InMemoryMockTransport::new(FirmwareTrack::V2Full);
+    inner_fail
+        .write_gaia(&mm3a_protocol::gaia::f23_set_input_source(
+            InputSource::Bluetooth,
+        ))
+        .await
+        .unwrap();
+    let _ = inner_fail.drain_stale_gaia_notifications(8).await.unwrap();
     let ble_fail = Arc::new(DirtyPeqBleTransport {
-        inner: InMemoryMockTransport::new(FirmwareTrack::V2Full),
+        inner: inner_fail,
         tx_order: Mutex::new(Vec::new()),
         pending_gaia_rsp: Mutex::new(None),
         gaia_timeout: true,

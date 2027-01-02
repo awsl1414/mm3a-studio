@@ -12,9 +12,17 @@ use super::system::read_boot_config_locked;
 use crate::error::CoreError;
 use crate::probe::ble_mandatory_read_timeout_ms;
 use crate::session::{
-    ControllerTiming, SessionState, ble_gaia_exchange_locked, ble_gaia_write_locked,
-    hid_exchange_locked, hid_write_locked,
+    ControllerTiming, SessionState, ble_gaia_exchange_locked, ble_gaia_write_exchange_locked,
+    ble_gaia_write_locked, hid_exchange_locked, hid_write_locked,
 };
+
+fn is_fatal_resolver_error(err: &CoreError) -> bool {
+    matches!(
+        err,
+        CoreError::HidCommandCollision { .. } | CoreError::Transport(TransportError::Disconnected)
+    ) || err.is_identity_rejected()
+        || err.is_ble_guard_non_bt_rejected()
+}
 
 /// 原厂 `HID 0x05`（清空蓝牙配对表并立即关机，勘误 E-11）显式二次确认凭证。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,12 +56,19 @@ async fn resolve_multipoint_enabled_fail_closed(
     }
     if let Some(hid) = state.hid.as_deref()
         && let Ok(req) = hid::encode_bt_multipoint_labs_read()
-        && let Ok(Some(rsp)) = hid_exchange_locked(hid, &req, timing.hid_read_timeout_ms).await
-        && let Ok((mp_on, ldac_forced_off)) = hid::decode_bt_multipoint_labs_response(&rsp)
     {
-        state.multipoint_labs_enabled = mp_on;
-        state.ldac_enabled = Some(!ldac_forced_off);
-        return Ok(mp_on);
+        match hid_exchange_locked(hid, &req, timing.hid_read_timeout_ms).await {
+            Ok(Some(rsp)) => {
+                if let Ok((mp_on, ldac_forced_off)) = hid::decode_bt_multipoint_labs_response(&rsp)
+                {
+                    state.multipoint_labs_enabled = mp_on;
+                    state.ldac_enabled = Some(!ldac_forced_off);
+                    return Ok(mp_on);
+                }
+            }
+            Err(err) if is_fatal_resolver_error(&err) => return Err(err),
+            _ => {}
+        }
     }
     if let Some(ble) = state.ble.as_deref()
         && caps.supports_ble_gaia_f31
@@ -70,7 +85,7 @@ async fn resolve_multipoint_enabled_fail_closed(
                     return Ok(mp_on);
                 }
             }
-            Err(err) if err.is_ble_guard_non_bt_rejected() => return Err(err),
+            Err(err) if is_fatal_resolver_error(&err) => return Err(err),
             _ => {}
         }
     }
@@ -198,7 +213,7 @@ pub(crate) async fn set_bt_game_mode_with_persistence_locked(
         .ok_or(CoreError::NoTransportConnected)?;
     let timeout_ms = ble_mandatory_read_timeout_ms(timing.hid_read_timeout_ms);
     let pdu = gaia::f31_set_bt_game_mode_with_persistence(enabled, resolved)?;
-    let rsp = ble_gaia_exchange_locked(ble, &pdu, timeout_ms)
+    let rsp = ble_gaia_write_exchange_locked(ble, &pdu, timeout_ms)
         .await?
         .ok_or(CoreError::BleResponseTimeout {
             operation: "GAIA F31 op 0x0B BT_GAME_MODE",
@@ -252,7 +267,7 @@ pub(crate) async fn bt_enter_pairing_locked(
         .ok_or(CoreError::NoTransportConnected)?;
     let timeout_ms = ble_mandatory_read_timeout_ms(timing.hid_read_timeout_ms);
     let pdu = gaia::f31_bt_enter_pairing()?;
-    let rsp = ble_gaia_exchange_locked(ble, &pdu, timeout_ms)
+    let rsp = ble_gaia_write_exchange_locked(ble, &pdu, timeout_ms)
         .await?
         .ok_or(CoreError::BleResponseTimeout {
             operation: "GAIA F31 op 0x0C BT_ENTER_PAIRING",
@@ -283,7 +298,7 @@ pub(crate) async fn bt_clear_pdl_locked(
         .ok_or(CoreError::NoTransportConnected)?;
     let timeout_ms = ble_mandatory_read_timeout_ms(timing.hid_read_timeout_ms);
     let pdu = gaia::f31_bt_clear_pdl()?;
-    let rsp = ble_gaia_exchange_locked(ble, &pdu, timeout_ms)
+    let rsp = ble_gaia_write_exchange_locked(ble, &pdu, timeout_ms)
         .await?
         .ok_or(CoreError::BleResponseTimeout {
             operation: "GAIA F31 op 0x0D BT_CLEAR_PDL",
@@ -310,15 +325,21 @@ async fn resolve_ldac_enabled_fail_closed(
     // 1. 优先查 USB HID 0x3C sub 4 ([0x04, multipoint_en, ldac_en])。
     if let Some(hid) = state.hid.as_deref()
         && let Ok(req) = hid::encode_bt_multipoint_labs_read()
-        && let Ok(Some(rsp)) = hid_exchange_locked(hid, &req, timing.hid_read_timeout_ms).await
-        && let Ok((_mp, ldac_forced_off)) = hid::decode_bt_multipoint_labs_response(&rsp)
     {
-        let ldac_on = !ldac_forced_off;
-        state.ldac_enabled = Some(ldac_on);
-        return Ok(ldac_on);
+        match hid_exchange_locked(hid, &req, timing.hid_read_timeout_ms).await {
+            Ok(Some(rsp)) => {
+                if let Ok((_mp, ldac_forced_off)) = hid::decode_bt_multipoint_labs_response(&rsp) {
+                    let ldac_on = !ldac_forced_off;
+                    state.ldac_enabled = Some(ldac_on);
+                    return Ok(ldac_on);
+                }
+            }
+            Err(err) if is_fatal_resolver_error(&err) => return Err(err),
+            _ => {}
+        }
     }
     // 2. 其次查 BLE GAIA F31 op 0x0E ([multipoint_en, ldac_forced_off])；
-    //    若遇 Guard v2 非蓝牙背景态拒绝（ATT 0x08），严禁静默吞错。
+    //    若遇 Guard v2 非蓝牙背景态拒绝（ATT 0x08）或断连/身份拒绝，严禁静默吞错。
     let ble_timeout_ms = ble_mandatory_read_timeout_ms(timing.hid_read_timeout_ms);
     if let Some(ble) = state.ble.as_deref()
         && caps.supports_ble_gaia_f31
@@ -334,25 +355,33 @@ async fn resolve_ldac_enabled_fail_closed(
                     return Ok(ldac_on);
                 }
             }
-            Err(err) if err.is_ble_guard_non_bt_rejected() => return Err(err),
+            Err(err) if is_fatal_resolver_error(&err) => return Err(err),
             _ => {}
         }
     }
     // 3. 再次查 HID 0x26 / BLE F31 op 0x07 原子快照的 ldac_hires 字段。
-    if let Ok(snap) = read_v2_snapshot_locked(state, caps, timing, "unknown").await {
-        state.ldac_enabled = Some(snap.ldac_hires);
-        return Ok(snap.ldac_hires);
+    match read_v2_snapshot_locked(state, caps, timing, "unknown").await {
+        Ok(snap) => {
+            state.ldac_enabled = Some(snap.ldac_hires);
+            return Ok(snap.ldac_hires);
+        }
+        Err(err) if is_fatal_resolver_error(&err) => return Err(err),
+        _ => {}
     }
     // 4. 若仅 BLE 在线且支持 F16，尝试读取 F16 LDAC 配置态。
     if let Some(ble) = state.ble.as_deref()
         && caps.supports_ble_gaia_f16
     {
         let req = gaia::f16_get_ldac();
-        if let Ok(Some(rsp)) = ble_gaia_exchange_locked(ble, &req, ble_timeout_ms).await
-            && let Ok(on) = gaia::decode_f16_ldac_response(&rsp)
-        {
-            state.ldac_enabled = Some(on);
-            return Ok(on);
+        match ble_gaia_exchange_locked(ble, &req, ble_timeout_ms).await {
+            Ok(Some(rsp)) => {
+                if let Ok(on) = gaia::decode_f16_ldac_response(&rsp) {
+                    state.ldac_enabled = Some(on);
+                    return Ok(on);
+                }
+            }
+            Err(err) if is_fatal_resolver_error(&err) => return Err(err),
+            _ => {}
         }
     }
     // 无法确认时按 Fail-Closed 默认视为 LDAC 已开启。
@@ -422,7 +451,7 @@ pub(crate) async fn set_multipoint_labs_with_persistence_locked(
             resolved,
         )?;
         let timeout_ms = ble_mandatory_read_timeout_ms(timing.hid_read_timeout_ms);
-        let rsp = ble_gaia_exchange_locked(ble, &pdu, timeout_ms)
+        let rsp = ble_gaia_write_exchange_locked(ble, &pdu, timeout_ms)
             .await?
             .ok_or(CoreError::BleResponseTimeout {
                 operation: "GAIA F31 op 0x0E BT_MULTIPOINT_LABS",
@@ -430,6 +459,14 @@ pub(crate) async fn set_multipoint_labs_with_persistence_locked(
             })?;
         gaia::decode_f31_bt_multipoint_labs_response(&rsp)?
     };
+
+    if result.0 != enabled {
+        return Err(CoreError::ReadbackVerificationFailed {
+            field: "BT_MULTIPOINT_LABS",
+            expected: enabled.to_string(),
+            actual: result.0.to_string(),
+        });
+    }
 
     state.multipoint_labs_enabled = result.0;
     if result.0 {
