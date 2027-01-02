@@ -1,5 +1,6 @@
 <script lang="ts">
 import {
+  ArrowUpRight,
   BookOpen,
   Cpu,
   Eye,
@@ -356,12 +357,12 @@ $effect(() => {
         </button>
 
         <nav
-          class="flex-1 space-y-3 overflow-x-hidden overflow-y-auto px-2.5 py-3"
+          class="flex-1 space-y-3 overflow-x-hidden overflow-y-auto px-2.5 py-2.5"
           aria-label={m.common.mainNavAriaLabel}
         >
           {#if listenNavItems.length > 0}
             <div class="space-y-1">
-              <div class="px-2.5 text-[10px] font-semibold tracking-wider text-studio-subtle">
+              <div class="px-3 text-[10px] font-semibold tracking-wider text-studio-subtle">
                 {m.common.navGroups.listen}
               </div>
               <LiquidGlassSegment
@@ -412,7 +413,7 @@ $effect(() => {
 
           {#if systemNavItems.length > 0}
             <div class="space-y-1">
-              <div class="px-2.5 text-[10px] font-semibold tracking-wider text-studio-subtle">
+              <div class="px-3 text-[10px] font-semibold tracking-wider text-studio-subtle">
                 {m.common.navGroups.system}
               </div>
               <LiquidGlassSegment
@@ -469,7 +470,8 @@ $effect(() => {
           {/if}
 
           {#if debugNavItems.length > 0}
-            <div class="border-t border-studio-border-soft pt-2.5">
+            <div class="pt-0.5">
+              <div class="mx-2 mb-2.5 border-t border-studio-border-soft" aria-hidden="true"></div>
               <LiquidGlassSegment
                 items={debugNavItems}
                 value={deviceStore.activeSection === 'debug' ? 'debug' : null}
@@ -547,6 +549,30 @@ $effect(() => {
               </button>
             </div>
           {/if}
+
+          <button
+            type="button"
+            data-testid="sidebar-glossary-shortcut"
+            onclick={() => glossaryStore.openModal()}
+            title={m.settings.glossary.shortcutTooltip}
+            aria-label={m.settings.glossary.shortcutTooltip}
+            class="group studio-focus-ring flex h-8 w-full shrink-0 cursor-pointer items-center gap-2.5 rounded-xl border border-[var(--studio-card-border-soft)] bg-studio-bg/55 px-3 text-left transition-colors duration-150 hover:border-accent-cyan/35 hover:bg-studio-elevated/55 active:scale-[0.985]"
+          >
+            <span
+              class="flex h-4 w-4 shrink-0 items-center justify-center text-accent-cyan/85 transition-colors group-hover:text-accent-cyan"
+            >
+              <BookOpen class="h-3.5 w-3.5" aria-hidden="true" />
+            </span>
+            <span
+              class="min-w-0 flex-1 truncate text-[12px] font-medium text-studio-muted transition-colors group-hover:text-studio-ink"
+            >
+              {m.settings.glossary.shortcutLabel}
+            </span>
+            <ArrowUpRight
+              class="h-3.5 w-3.5 shrink-0 text-studio-subtle/75 transition-[color,transform] duration-150 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-accent-cyan"
+              aria-hidden="true"
+            />
+          </button>
 
           {#if shell.resolvedPlatform.supportsDesktopMascot}
             <div data-testid="studio-assistant-slot-shell" class="shrink-0" style={`height:${shell.assistantSlotHeightPx}px;`}>
@@ -633,18 +659,6 @@ $effect(() => {
                   <EyeOff class="h-3.5 w-3.5" />
                   <span>{m.common.pureMonitor.enableShort}</span>
                 {/if}
-              </button>
-
-              <button
-                type="button"
-                data-testid="header-glossary-shortcut"
-                onclick={() => glossaryStore.openModal()}
-                title={m.settings.glossary.shortcutTooltip}
-                aria-label={m.settings.glossary.shortcutTooltip}
-                class="studio-btn-glass studio-focus-ring inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--studio-card-border)] bg-studio-bg px-2.5 text-xs font-medium text-studio-muted transition-colors hover:border-accent-cyan/45 hover:text-studio-ink"
-              >
-                <BookOpen class="h-3.5 w-3.5 text-accent-cyan" aria-hidden="true" />
-                <span class="hidden sm:inline">{m.settings.glossary.shortcutLabel}</span>
               </button>
 
               <FirmwareBadge />

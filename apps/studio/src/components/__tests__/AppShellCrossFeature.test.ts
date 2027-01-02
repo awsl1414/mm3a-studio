@@ -239,10 +239,15 @@ describe('P0 真实根壳层（App / TrayApp / MascotPetApp）跨功能业务交
     );
     flushSync();
 
-    // 5. 只读术语百科在 OTA 锁定态仍可从顶栏打开并经 Escape 关闭，且不解除 OTA 锁
+    // 5. 只读术语百科已移至桌面左侧栏底部工具区：验证位于 <aside> 内、不在 <header> 内，
+    //    且在 OTA 锁定态仍可打开并经关闭回收，不解除 OTA 锁
+    expect(host.querySelector('header [data-testid="header-glossary-shortcut"]')).toBeNull();
+    expect(host.querySelector('header [data-testid="sidebar-glossary-shortcut"]')).toBeNull();
     const glossaryBtn = host.querySelector<HTMLButtonElement>(
-      '[data-testid="header-glossary-shortcut"]',
+      'aside [data-testid="sidebar-glossary-shortcut"]',
     );
+    expect(glossaryBtn).not.toBeNull();
+    expect(glossaryBtn?.disabled).toBe(false);
     glossaryBtn?.click();
     flushSync();
     expect(glossaryStore.open).toBe(true);
