@@ -162,7 +162,7 @@ export class AppShellController {
   );
 
   activeMobileTab = $derived<MobileTabId>(mapNavSectionToMobileTab(deviceStore.activeSection));
-  isOtaNavLocked = $derived(otaStore.isOtaActive || otaStore.isPostCommitHolding);
+  isOtaNavLocked = $derived(otaStore.isOtaLocked);
 
   mobileTabs = $derived<readonly MobileBottomDockTab[]>(
     resolveMobileTabs({
@@ -593,17 +593,13 @@ export class AppShellController {
 
   /**
    * Android 系统返回手势分层优先级栈：
-   * 1. OTA 锁定态弹提示并消费，禁止中途退出；
-   * 2. 关闭最顶层弹窗 / 抽屉（术语百科 → 状态详情 Sheet → 通用 `[role="dialog"]`）；
+   * 1. 关闭最顶层可关闭弹窗 / 抽屉（术语百科 → 状态详情 Sheet → 通用 `[role="dialog"]`），即使在 OTA 期间亦允许收起只读浮层；
+   * 2. OTA 锁定态消费剩余返回手势并弹出锁定提示，禁止切换页面或退出；
    * 3. 移动端「设备」分页下由 `firmware` 回退至 `light_sleep`；
    * 4. 移动端非 `console` 页签回退至 `console`；
    * 5. 位于 `console` 根节点且无浮层时返回 `'root'`，交由原生侧 `moveTaskToBack(true)`。
    */
   handleAndroidBack(): AndroidBackResult {
-    if (this.isOtaNavLocked) {
-      this.handleMobileLockedTabAttempt();
-      return 'consumed';
-    }
     if (glossaryStore.open) {
       glossaryStore.close();
       return 'consumed';
@@ -613,6 +609,10 @@ export class AppShellController {
       return 'consumed';
     }
     if (dismissTopmostDomDialog()) {
+      return 'consumed';
+    }
+    if (this.isOtaNavLocked) {
+      this.handleMobileLockedTabAttempt();
       return 'consumed';
     }
     if (

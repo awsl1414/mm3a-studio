@@ -324,48 +324,11 @@ function shouldSkipPaintElement(el: Element): boolean {
   return false;
 }
 
-let colorProbeCtx: CanvasRenderingContext2D | null = null;
-const resolvedColorRgbaCache = new Map<string, Rgba>();
-
 /**
- * 将含 CSS Color 4（如 `color-mix(in oklab, ...)`、`oklab(...)`）的真实计算色解析为精确 sRGB [0..1] RGBA。
- * 仅在场景纹理捕获（冷路径）调用且命中内存缓存，绝不进入逐帧渲染热路径。
+ * 复用 `geometry.ts` 统一颜色探针与缓存，确保非法颜色不沿用残留 `fillStyle` 且 `resetColorProbeCache()` 一次清零。
  */
 function resolveAnyCssColorToRgba01(cssColor: string | undefined | null, fallback: Rgba): Rgba {
-  if (!cssColor) return fallback;
-  const trimmed = cssColor.trim();
-  if (!trimmed) return fallback;
-  const cached = resolvedColorRgbaCache.get(trimmed);
-  if (cached) return cached;
-  if (/^(rgba?\(|#)/i.test(trimmed)) {
-    const fast = parseCssColorToRgba01(trimmed, fallback);
-    if (resolvedColorRgbaCache.size >= 128) resolvedColorRgbaCache.clear();
-    resolvedColorRgbaCache.set(trimmed, fast);
-    return fast;
-  }
-  if (typeof document !== 'undefined') {
-    try {
-      if (!colorProbeCtx) {
-        const probe = document.createElement('canvas');
-        probe.width = 1;
-        probe.height = 1;
-        colorProbeCtx = probe.getContext('2d', { willReadFrequently: true });
-      }
-      if (colorProbeCtx) {
-        colorProbeCtx.clearRect(0, 0, 1, 1);
-        colorProbeCtx.fillStyle = trimmed;
-        colorProbeCtx.fillRect(0, 0, 1, 1);
-        const data = colorProbeCtx.getImageData(0, 0, 1, 1).data;
-        const resolved: Rgba = [data[0] / 255, data[1] / 255, data[2] / 255, data[3] / 255];
-        if (resolvedColorRgbaCache.size >= 128) resolvedColorRgbaCache.clear();
-        resolvedColorRgbaCache.set(trimmed, resolved);
-        return resolved;
-      }
-    } catch {
-      // 无 2D Canvas 像素探针环境（如 happy-dom）回退到字符串解析
-    }
-  }
-  return parseCssColorToRgba01(trimmed, fallback);
+  return parseCssColorToRgba01(cssColor, fallback);
 }
 
 /**

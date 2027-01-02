@@ -456,9 +456,9 @@ export function createTabBarMotion(size: TabBarSize, selected: number): TabBarMo
         flex.reset();
       }
 
-      const moving =
-        a || b || c || d || e || f || g || h || bending || arriving || lowering || hold !== null;
-      if (!moving) lastPullOrigin = '50% 50%';
+      // 仅在弹簧或过渡仍未收敛时维持 moving；手指静止按住且所有弹簧收敛后停止空转，待 move/release 再次唤醒。
+      const moving = a || b || c || d || e || f || g || h || bending || arriving || lowering;
+      if (!moving && hold === null) lastPullOrigin = '50% 50%';
 
       return {
         bar: {

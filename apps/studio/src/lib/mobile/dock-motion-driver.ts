@@ -113,7 +113,9 @@ export function createDockMotionDriver(cfg: DockMotionDriverConfig): DockMotionD
       );
       emit(deform, stretch);
       if (!frame.moving) {
-        emit({ ...IDENTITY_TRACK_RUBBER_TRANSFORM }, IDENTITY_EXTERNAL_LENS_STRETCH);
+        if (activePointerId === null) {
+          emit({ ...IDENTITY_TRACK_RUBBER_TRANSFORM }, IDENTITY_EXTERNAL_LENS_STRETCH);
+        }
         return false;
       }
       return true;
@@ -167,6 +169,25 @@ export function createDockMotionDriver(cfg: DockMotionDriverConfig): DockMotionD
     if (activePointerId !== null) releasePointer(false);
   };
 
+  const resetImmediate = () => {
+    activePointerId = null;
+    detachWindowListeners();
+    scheduler.stop();
+    lastFrame = null;
+    motion?.rest(Math.max(0, cfg.getSelectedIndex()));
+    emit({ ...IDENTITY_TRACK_RUBBER_TRANSFORM }, IDENTITY_EXTERNAL_LENS_STRETCH);
+  };
+
+  const onVisibilityChange = () => {
+    if (typeof document !== 'undefined' && document.hidden) {
+      resetImmediate();
+    }
+  };
+
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', onVisibilityChange);
+  }
+
   return {
     handlePointerDown(event: PointerEvent) {
       if (
@@ -205,17 +226,13 @@ export function createDockMotionDriver(cfg: DockMotionDriverConfig): DockMotionD
       m.select(index);
       scheduler.start();
     },
-    resetImmediate() {
-      activePointerId = null;
-      detachWindowListeners();
-      scheduler.stop();
-      lastFrame = null;
-      motion?.rest(Math.max(0, cfg.getSelectedIndex()));
-      emit({ ...IDENTITY_TRACK_RUBBER_TRANSFORM }, IDENTITY_EXTERNAL_LENS_STRETCH);
-    },
+    resetImmediate,
     destroy() {
       activePointerId = null;
       detachWindowListeners();
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibilityChange);
+      }
       scheduler.stop();
       motion = null;
       lastFrame = null;

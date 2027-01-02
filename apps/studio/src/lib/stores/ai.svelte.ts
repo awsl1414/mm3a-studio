@@ -24,6 +24,7 @@ import type {
   TestAiConnectionRequest,
   UpsertAiProfileRequest,
 } from '../types';
+import { LatestRequestGate } from '../utils/latest-request-gate';
 import type { LogsStore } from './logs.svelte';
 
 export const OFFLINE_RULE_MODEL_ID = 'mm3a-rule-v1';
@@ -232,6 +233,13 @@ export class AiStore {
   private transport: StudioTransport | null = null;
   private unsubscribeStatus: (() => void) | null = null;
   private generation = 0;
+  private readonly statusGate = new LatestRequestGate();
+  private readonly mutationGate = new LatestRequestGate();
+  private readonly testGate = new LatestRequestGate();
+  private readonly modelsGate = new LatestRequestGate();
+  private readonly mascotGate = new LatestRequestGate();
+  private readonly peqGate = new LatestRequestGate();
+  private readonly diagnosticGate = new LatestRequestGate();
   private readonly logs?: LogsStore;
   private readonly onError?: (err: CommandError) => void;
 
@@ -269,8 +277,27 @@ export class AiStore {
     return this.activeProfile;
   }
 
+  private invalidateAllGates(): void {
+    this.statusGate.invalidate();
+    this.mutationGate.invalidate();
+    this.testGate.invalidate();
+    this.modelsGate.invalidate();
+    this.mascotGate.invalidate();
+    this.peqGate.invalidate();
+    this.diagnosticGate.invalidate();
+    this.loading = false;
+    this.saving = false;
+    this.testing = false;
+    this.testingProfileId = null;
+    this.fetchingModels = false;
+    this.mascotBusy = false;
+    this.peqBusy = false;
+    this.diagnosticBusy = false;
+  }
+
   async attachTransport(transport: StudioTransport): Promise<AiStatusDto | null> {
     this.detachSubscription();
+    this.invalidateAllGates();
     this.transport = transport;
     const gen = ++this.generation;
     // 先订阅跨窗广播事件，再拉取初始快照，杜绝竞态丢更新。
@@ -292,21 +319,23 @@ export class AiStore {
     const transport = this.transport;
     if (!transport?.getAiStatus) return null;
     const gen = this.generation;
+    const ticket = this.statusGate.next();
     this.loading = true;
     try {
       const next = await transport.getAiStatus();
-      if (gen !== this.generation) return null;
+      if (gen !== this.generation || !this.statusGate.isLatest(ticket)) return null;
       this.status = next;
       this.lastError = null;
       return next;
     } catch (err) {
-      if (gen !== this.generation) return null;
+      if (gen !== this.generation || !this.statusGate.isLatest(ticket)) return null;
       this.recordError('getAiStatus', err);
       return null;
     } finally {
-      if (gen === this.generation) {
+      if (gen === this.generation && this.statusGate.isLatest(ticket)) {
         this.loading = false;
       }
+      this.statusGate.settle(ticket);
     }
   }
 
@@ -320,10 +349,13 @@ export class AiStore {
       } satisfies CommandError);
       return false;
     }
+    const gen = this.generation;
+    const ticket = this.mutationGate.next();
     this.saving = true;
     this.lastError = null;
     try {
       const updated = await transport.saveAiConfig(req);
+      if (gen !== this.generation || !this.mutationGate.isLatest(ticket)) return false;
       this.status = updated;
       this.logs?.push(
         'INFO',
@@ -332,10 +364,13 @@ export class AiStore {
       );
       return true;
     } catch (err) {
-      this.recordError('saveAiConfig', err);
+      if (gen === this.generation && this.mutationGate.isLatest(ticket)) {
+        this.recordError('saveAiConfig', err);
+      }
       return false;
     } finally {
-      this.saving = false;
+      if (gen === this.generation && this.mutationGate.isLatest(ticket)) this.saving = false;
+      this.mutationGate.settle(ticket);
     }
   }
 
@@ -349,10 +384,13 @@ export class AiStore {
       } satisfies CommandError);
       return null;
     }
+    const gen = this.generation;
+    const ticket = this.mutationGate.next();
     this.saving = true;
     this.lastError = null;
     try {
       const updated = await transport.upsertAiProfile(req);
+      if (gen !== this.generation || !this.mutationGate.isLatest(ticket)) return null;
       this.status = updated;
       this.logs?.push(
         'INFO',
@@ -361,10 +399,13 @@ export class AiStore {
       );
       return updated;
     } catch (err) {
-      this.recordError('upsertAiProfile', err);
+      if (gen === this.generation && this.mutationGate.isLatest(ticket)) {
+        this.recordError('upsertAiProfile', err);
+      }
       return null;
     } finally {
-      this.saving = false;
+      if (gen === this.generation && this.mutationGate.isLatest(ticket)) this.saving = false;
+      this.mutationGate.settle(ticket);
     }
   }
 
@@ -378,18 +419,24 @@ export class AiStore {
       } satisfies CommandError);
       return false;
     }
+    const gen = this.generation;
+    const ticket = this.mutationGate.next();
     this.saving = true;
     this.lastError = null;
     try {
       const updated = await transport.deleteAiProfile(profileId);
+      if (gen !== this.generation || !this.mutationGate.isLatest(ticket)) return false;
       this.status = updated;
       this.logs?.push('INFO', 'AI', `Deleted AI profile: ${profileId}`);
       return true;
     } catch (err) {
-      this.recordError('deleteAiProfile', err);
+      if (gen === this.generation && this.mutationGate.isLatest(ticket)) {
+        this.recordError('deleteAiProfile', err);
+      }
       return false;
     } finally {
-      this.saving = false;
+      if (gen === this.generation && this.mutationGate.isLatest(ticket)) this.saving = false;
+      this.mutationGate.settle(ticket);
     }
   }
 
@@ -403,18 +450,24 @@ export class AiStore {
       } satisfies CommandError);
       return false;
     }
+    const gen = this.generation;
+    const ticket = this.mutationGate.next();
     this.saving = true;
     this.lastError = null;
     try {
       const updated = await transport.duplicateAiProfile(profileId);
+      if (gen !== this.generation || !this.mutationGate.isLatest(ticket)) return false;
       this.status = updated;
       this.logs?.push('INFO', 'AI', `Duplicated AI profile: ${profileId}`);
       return true;
     } catch (err) {
-      this.recordError('duplicateAiProfile', err);
+      if (gen === this.generation && this.mutationGate.isLatest(ticket)) {
+        this.recordError('duplicateAiProfile', err);
+      }
       return false;
     } finally {
-      this.saving = false;
+      if (gen === this.generation && this.mutationGate.isLatest(ticket)) this.saving = false;
+      this.mutationGate.settle(ticket);
     }
   }
 
@@ -428,10 +481,13 @@ export class AiStore {
       } satisfies CommandError);
       return false;
     }
+    const gen = this.generation;
+    const ticket = this.mutationGate.next();
     this.saving = true;
     this.lastError = null;
     try {
       const updated = await transport.activateAiProfile(profileId, model ?? null);
+      if (gen !== this.generation || !this.mutationGate.isLatest(ticket)) return false;
       this.status = updated;
       this.logs?.push(
         'INFO',
@@ -440,10 +496,13 @@ export class AiStore {
       );
       return true;
     } catch (err) {
-      this.recordError('activateAiProfile', err);
+      if (gen === this.generation && this.mutationGate.isLatest(ticket)) {
+        this.recordError('activateAiProfile', err);
+      }
       return false;
     } finally {
-      this.saving = false;
+      if (gen === this.generation && this.mutationGate.isLatest(ticket)) this.saving = false;
+      this.mutationGate.settle(ticket);
     }
   }
 
@@ -459,12 +518,15 @@ export class AiStore {
       } satisfies CommandError);
       return null;
     }
+    const gen = this.generation;
+    const ticket = this.testGate.next();
     this.testing = true;
     this.testingProfileId = req?.profileId ?? null;
     this.lastError = null;
     this.lastConnectionTest = null;
     try {
       const result = await transport.testAiConnection(req ?? null);
+      if (gen !== this.generation || !this.testGate.isLatest(ticket)) return null;
       this.lastConnectionTest = result;
       this.logs?.push(
         'INFO',
@@ -473,6 +535,7 @@ export class AiStore {
       );
       return result;
     } catch (err) {
+      if (gen !== this.generation || !this.testGate.isLatest(ticket)) return null;
       const normalized = this.recordError('testAiConnection', err);
       this.lastConnectionTest = {
         ok: false,
@@ -482,8 +545,11 @@ export class AiStore {
       };
       return null;
     } finally {
-      this.testing = false;
-      this.testingProfileId = null;
+      if (gen === this.generation && this.testGate.isLatest(ticket)) {
+        this.testing = false;
+        this.testingProfileId = null;
+      }
+      this.testGate.settle(ticket);
     }
   }
 
@@ -497,10 +563,13 @@ export class AiStore {
       } satisfies CommandError);
       return null;
     }
+    const gen = this.generation;
+    const ticket = this.modelsGate.next();
     this.fetchingModels = true;
     this.lastError = null;
     try {
       const result = await transport.fetchAiProviderModels(req);
+      if (gen !== this.generation || !this.modelsGate.isLatest(ticket)) return null;
       this.lastDiscoveredModels = result;
       this.logs?.push(
         'INFO',
@@ -509,10 +578,15 @@ export class AiStore {
       );
       return result;
     } catch (err) {
-      this.recordError('fetchAiProviderModels', err);
+      if (gen === this.generation && this.modelsGate.isLatest(ticket)) {
+        this.recordError('fetchAiProviderModels', err);
+      }
       return null;
     } finally {
-      this.fetchingModels = false;
+      if (gen === this.generation && this.modelsGate.isLatest(ticket)) {
+        this.fetchingModels = false;
+      }
+      this.modelsGate.settle(ticket);
     }
   }
 
@@ -526,11 +600,13 @@ export class AiStore {
       } satisfies CommandError);
       return null;
     }
+    const gen = this.generation;
     this.lastError = null;
     try {
-      return await transport.exportAiProfiles();
+      const exported = await transport.exportAiProfiles();
+      return gen === this.generation ? exported : null;
     } catch (err) {
-      this.recordError('exportAiProfiles', err);
+      if (gen === this.generation) this.recordError('exportAiProfiles', err);
       return null;
     }
   }
@@ -545,10 +621,13 @@ export class AiStore {
       } satisfies CommandError);
       return null;
     }
+    const gen = this.generation;
+    const ticket = this.mutationGate.next();
     this.saving = true;
     this.lastError = null;
     try {
       const result = await transport.importAiProfiles(jsonText);
+      if (gen !== this.generation || !this.mutationGate.isLatest(ticket)) return null;
       this.status = result.status;
       this.logs?.push(
         'INFO',
@@ -557,10 +636,13 @@ export class AiStore {
       );
       return result;
     } catch (err) {
-      this.recordError('importAiProfiles', err);
+      if (gen === this.generation && this.mutationGate.isLatest(ticket)) {
+        this.recordError('importAiProfiles', err);
+      }
       return null;
     } finally {
-      this.saving = false;
+      if (gen === this.generation && this.mutationGate.isLatest(ticket)) this.saving = false;
+      this.mutationGate.settle(ticket);
     }
   }
 
@@ -574,17 +656,23 @@ export class AiStore {
       } satisfies CommandError);
       return null;
     }
+    const gen = this.generation;
+    const ticket = this.mascotGate.next();
     this.mascotBusy = true;
     this.lastError = null;
     try {
       const reply = await transport.aiMascotInteract(req);
+      if (gen !== this.generation || !this.mascotGate.isLatest(ticket)) return null;
       this.lastMascotReply = reply;
       return reply;
     } catch (err) {
-      this.recordError('aiMascotInteract', err);
+      if (gen === this.generation && this.mascotGate.isLatest(ticket)) {
+        this.recordError('aiMascotInteract', err);
+      }
       return null;
     } finally {
-      this.mascotBusy = false;
+      if (gen === this.generation && this.mascotGate.isLatest(ticket)) this.mascotBusy = false;
+      this.mascotGate.settle(ticket);
     }
   }
 
@@ -598,17 +686,23 @@ export class AiStore {
       } satisfies CommandError);
       return null;
     }
+    const gen = this.generation;
+    const ticket = this.peqGate.next();
     this.peqBusy = true;
     this.lastError = null;
     try {
       const suggestion = await transport.aiSuggestPeq(req);
+      if (gen !== this.generation || !this.peqGate.isLatest(ticket)) return null;
       this.lastPeqSuggestion = suggestion;
       return suggestion;
     } catch (err) {
-      this.recordError('aiSuggestPeq', err);
+      if (gen === this.generation && this.peqGate.isLatest(ticket)) {
+        this.recordError('aiSuggestPeq', err);
+      }
       return null;
     } finally {
-      this.peqBusy = false;
+      if (gen === this.generation && this.peqGate.isLatest(ticket)) this.peqBusy = false;
+      this.peqGate.settle(ticket);
     }
   }
 
@@ -622,17 +716,25 @@ export class AiStore {
       } satisfies CommandError);
       return null;
     }
+    const gen = this.generation;
+    const ticket = this.diagnosticGate.next();
     this.diagnosticBusy = true;
     this.lastError = null;
     try {
       const advice = await transport.aiDiagnoseIssue(req);
+      if (gen !== this.generation || !this.diagnosticGate.isLatest(ticket)) return null;
       this.lastDiagnosticAdvice = advice;
       return advice;
     } catch (err) {
-      this.recordError('aiDiagnoseIssue', err);
+      if (gen === this.generation && this.diagnosticGate.isLatest(ticket)) {
+        this.recordError('aiDiagnoseIssue', err);
+      }
       return null;
     } finally {
-      this.diagnosticBusy = false;
+      if (gen === this.generation && this.diagnosticGate.isLatest(ticket)) {
+        this.diagnosticBusy = false;
+      }
+      this.diagnosticGate.settle(ticket);
     }
   }
 
@@ -646,6 +748,7 @@ export class AiStore {
 
   destroy(): void {
     this.generation += 1;
+    this.invalidateAllGates();
     this.detachSubscription();
     this.transport = null;
   }

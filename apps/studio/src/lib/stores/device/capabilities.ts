@@ -41,6 +41,14 @@ export interface DerivedDeviceFlags {
   canUseUsbDebug: boolean;
 }
 
+export function isAndroidTransportPending(
+  platformOs: string,
+  connected: boolean,
+  isPreviewMode: boolean,
+): boolean {
+  return platformOs === 'android' && !connected && !isPreviewMode;
+}
+
 export function resolveStockVolumeNoticeKind(
   snapshot: Pick<StudioSnapshotDto, 'inputSource' | 'transportMode' | 'stream'>,
 ): StockVolumeNoticeKind {

@@ -964,7 +964,7 @@ export class EqWorkbenchStore {
     ) {
       return;
     }
-    const transport = this.getTransport?.() ?? null;
+    const transport = this.resolveTransport();
     if (!transport) return;
 
     const ticket = this.catalogGate.next();
@@ -1021,7 +1021,7 @@ export class EqWorkbenchStore {
       this.curvePointsGate.invalidate();
       return;
     }
-    const transport = this.getTransport?.() ?? null;
+    const transport = this.resolveTransport();
     if (!transport) return;
     const ticket = this.curvePointsGate.next();
     try {

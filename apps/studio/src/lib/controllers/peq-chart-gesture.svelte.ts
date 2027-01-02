@@ -52,11 +52,80 @@ export class PeqChartGestureController {
   private pinchStartDist = 0;
   private pinchStartQ = 1.0;
   private readonly activePointers = new Map<number, { x: number; y: number }>();
+  private draggingPointerId: number | null = null;
+  private globalListenersBound = false;
   private wheelReadoutTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(ctx: PeqChartGestureContext) {
     this.ctx = ctx;
   }
+
+  private bindGlobalPointerGuards(): void {
+    if (this.globalListenersBound || typeof window === 'undefined') return;
+    window.addEventListener('pointerup', this.handleWindowPointerEnd, true);
+    window.addEventListener('pointercancel', this.handleWindowPointerEnd, true);
+    window.addEventListener('lostpointercapture', this.handleWindowPointerEnd, true);
+    window.addEventListener('blur', this.handleWindowBlur);
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', this.handleVisibilityChange);
+    }
+    this.globalListenersBound = true;
+  }
+
+  private unbindGlobalPointerGuards(): void {
+    if (!this.globalListenersBound || typeof window === 'undefined') return;
+    window.removeEventListener('pointerup', this.handleWindowPointerEnd, true);
+    window.removeEventListener('pointercancel', this.handleWindowPointerEnd, true);
+    window.removeEventListener('lostpointercapture', this.handleWindowPointerEnd, true);
+    window.removeEventListener('blur', this.handleWindowBlur);
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', this.handleVisibilityChange);
+    }
+    this.globalListenersBound = false;
+  }
+
+  private resetPointerGestureState(): void {
+    this.activePointers.clear();
+    this.draggingPointerId = null;
+    this.draggingIndex = null;
+    this.pinchingBandIndex = null;
+    this.isTouchDrag = false;
+    this.gestureHistoryStarted = false;
+    this.unbindGlobalPointerGuards();
+  }
+
+  private releaseTrackedPointer(pointerId: number): void {
+    this.activePointers.delete(pointerId);
+    if (this.draggingPointerId === pointerId) {
+      this.draggingPointerId = null;
+      this.draggingIndex = null;
+    }
+    if (this.activePointers.size < 2) {
+      this.pinchingBandIndex = null;
+    }
+    if (this.activePointers.size === 0 && this.draggingIndex === null) {
+      this.isTouchDrag = false;
+      this.gestureHistoryStarted = false;
+      this.unbindGlobalPointerGuards();
+    }
+  }
+
+  private handleWindowPointerEnd = (event: PointerEvent): void => {
+    if (!this.activePointers.has(event.pointerId) && this.draggingPointerId !== event.pointerId) {
+      return;
+    }
+    this.releaseTrackedPointer(event.pointerId);
+  };
+
+  private handleWindowBlur = (): void => {
+    this.resetPointerGestureState();
+  };
+
+  private handleVisibilityChange = (): void => {
+    if (typeof document !== 'undefined' && document.hidden) {
+      this.resetPointerGestureState();
+    }
+  };
 
   attachSurface(el: Element | null): void {
     if (this.surfaceEl === el) return;
@@ -151,7 +220,10 @@ export class PeqChartGestureController {
 
   handleSurfacePointerDown = (event: PointerEvent): void => {
     this.refreshCachedRect();
+    // 仅触摸指针参与双指捏合追踪，杜绝鼠标背景拖出 SVG 后残留 pointerId 劫持后续拖拽
+    if (event.pointerType !== 'touch') return;
     this.activePointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    this.bindGlobalPointerGuards();
     if (this.activePointers.size === 2) {
       this.beginPinchGesture();
     }
@@ -218,15 +290,7 @@ export class PeqChartGestureController {
   };
 
   handleSurfacePointerUp = (event: PointerEvent): void => {
-    this.activePointers.delete(event.pointerId);
-    if (this.activePointers.size < 2) {
-      this.pinchingBandIndex = null;
-    }
-    if (this.activePointers.size === 0) {
-      this.draggingIndex = null;
-      this.isTouchDrag = false;
-      this.gestureHistoryStarted = false;
-    }
+    this.releaseTrackedPointer(event.pointerId);
     try {
       (event.currentTarget as Element | null)?.releasePointerCapture?.(event.pointerId);
     } catch {
@@ -266,15 +330,19 @@ export class PeqChartGestureController {
   handleNodePointerDown = (index: number, event: PointerEvent): void => {
     event.stopPropagation();
     const rect = this.refreshCachedRect();
-    this.activePointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
-    if (this.activePointers.size === 2) {
-      this.beginPinchGesture();
-      return;
+    const isTouch = event.pointerType === 'touch';
+    if (isTouch) {
+      this.activePointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+      this.bindGlobalPointerGuards();
+      if (this.activePointers.size === 2) {
+        this.draggingPointerId = null;
+        this.beginPinchGesture();
+        return;
+      }
     }
 
     const wb = this.ctx.workbench;
     const yDomain = this.ctx.getYDomain();
-    const isTouch = event.pointerType === 'touch';
     const resolvedIndex = isTouch
       ? this.pickNearestTouchBandIndex(event.clientX, event.clientY, index, rect)
       : index;
@@ -286,7 +354,9 @@ export class PeqChartGestureController {
     this.dragStartBandGain = band?.gain_db ?? 0;
     this.dragStartPlotDb = coords ? yToPlotDb(coords.y, yDomain) : yDomain.ref;
     this.draggingIndex = resolvedIndex;
+    this.draggingPointerId = event.pointerId;
     this.isTouchDrag = isTouch;
+    this.bindGlobalPointerGuards();
     try {
       (event.currentTarget as Element | null)?.setPointerCapture?.(event.pointerId);
     } catch {
@@ -362,6 +432,10 @@ export class PeqChartGestureController {
   };
 
   destroy(): void {
+    this.resetPointerGestureState();
+    this.hoveredBandIndex = null;
+    this.wheelReadoutBandIndex = null;
+    this.hoverPoint = null;
     this.resizeObserver?.disconnect();
     this.resizeObserver = null;
     this.surfaceEl = null;

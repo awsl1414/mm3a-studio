@@ -573,6 +573,7 @@ export class DropletCanvasLifecycle {
       onEngineStateChange: (next, ready) => this.reportEngine(next, ready),
       onContextRestored: () => {
         this.sceneDirty = true;
+        if (!this.host.isViewActive()) return;
         this.captureAndUploadScene();
         if (!this.isVisible) {
           this.engine?.setActive(false);
@@ -584,6 +585,7 @@ export class DropletCanvasLifecycle {
 
     return () => {
       this.cancelPendingIdleTasks();
+      this.hideAndSettle();
       this.telemetryGate.resetCanvasCache();
       instance.destroy();
       if (this.engine === instance) this.engine = null;

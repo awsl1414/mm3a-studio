@@ -217,8 +217,18 @@ export function parseCssColorToRgba01(
   const probe = getColorProbeContext();
   if (probe) {
     try {
-      probe.clearRect(0, 0, 1, 1);
+      // 双哨兵校验：HTML Canvas2D 规范对非法/不支持颜色静默忽略赋值；
+      // 同一有效色不可能同时等于两个互斥哨兵，从而杜绝前一次探测残留 fillStyle 污染缓存。
+      probe.fillStyle = '#010203';
       probe.fillStyle = color;
+      const afterFirst = probe.fillStyle;
+      probe.fillStyle = '#fefdfc';
+      probe.fillStyle = color;
+      const afterSecond = probe.fillStyle;
+      if (afterFirst === '#010203' && afterSecond === '#fefdfc') {
+        return fallback;
+      }
+      probe.clearRect(0, 0, 1, 1);
       probe.fillRect(0, 0, 1, 1);
       const px = probe.getImageData(0, 0, 1, 1).data;
       return cacheColorProbeResult(color, [px[0] / 255, px[1] / 255, px[2] / 255, px[3] / 255]);

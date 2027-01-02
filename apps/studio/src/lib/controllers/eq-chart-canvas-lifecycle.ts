@@ -33,6 +33,8 @@ export class EqChartCanvasLifecycle {
   private canvasCssWidth = 0;
   private canvasCssHeight = 0;
   private canvasDpr = 1;
+  private sizeDirty = true;
+  private cachedCanvasEl: HTMLCanvasElement | null = null;
   private cachedCanvasCtx: CanvasRenderingContext2D | null = null;
   private cachedTheme: chartGeo.EqChartCanvasTheme = { ...chartGeo.DEFAULT_CHART_THEME };
   private themeDirty = true;
@@ -87,11 +89,12 @@ export class EqChartCanvasLifecycle {
     const canvasEl = this.opts.getCanvasEl();
     if (!canvasEl) return;
     const stageEl = this.opts.getStageEl();
-    if (stageEl) {
+    if (stageEl && (this.sizeDirty || this.canvasCssWidth <= 0 || this.canvasCssHeight <= 0)) {
       const rect = stageEl.getBoundingClientRect();
       const measuredW = rect.width > 0 ? rect.width : stageEl.clientWidth;
       const measuredH = rect.height > 0 ? rect.height : stageEl.clientHeight;
       if (measuredW > 0 && measuredH > 0) {
+        this.sizeDirty = false;
         const nextDpr = resolveEqChartDpr();
         const nextCssW = Math.max(1, Math.round(measuredW));
         const nextCssH = Math.max(1, Math.round(measuredH));
@@ -106,6 +109,12 @@ export class EqChartCanvasLifecycle {
           this.opts.onResized?.();
         }
       }
+    } else {
+      const nextDpr = resolveEqChartDpr();
+      if (nextDpr !== this.canvasDpr) {
+        this.canvasDpr = nextDpr;
+        this.opts.onResized?.();
+      }
     }
     if (this.canvasCssWidth <= 0 || this.canvasCssHeight <= 0) return;
     const expectedBackingW = Math.max(1, Math.round(this.canvasCssWidth * this.canvasDpr));
@@ -113,6 +122,10 @@ export class EqChartCanvasLifecycle {
     if (canvasEl.width !== expectedBackingW) canvasEl.width = expectedBackingW;
     if (canvasEl.height !== expectedBackingH) canvasEl.height = expectedBackingH;
     this.canvasBackingEvicted = false;
+    if (this.cachedCanvasEl !== canvasEl) {
+      this.cachedCanvasEl = canvasEl;
+      this.cachedCanvasCtx = null;
+    }
     const ctx = this.cachedCanvasCtx ?? canvasEl.getContext('2d');
     if (!ctx) return;
     this.cachedCanvasCtx = ctx;
@@ -150,6 +163,7 @@ export class EqChartCanvasLifecycle {
   syncSize(width: number, height: number): void {
     const canvasEl = this.opts.getCanvasEl();
     if (!canvasEl || !this.opts.isViewActive() || width <= 0 || height <= 0) return;
+    this.sizeDirty = false;
     const nextDpr = resolveEqChartDpr();
     const nextCssW = Math.max(1, Math.round(width));
     const nextCssH = Math.max(1, Math.round(height));
@@ -182,6 +196,7 @@ export class EqChartCanvasLifecycle {
     }
     this.cancelInactiveEviction();
     this.themeDirty = true;
+    this.sizeDirty = true;
     this.canvasDirtyWhileInactive = true;
     const r = this.opts.getStageEl()?.getBoundingClientRect();
     if (r && r.width > 0 && r.height > 0) {
@@ -211,6 +226,7 @@ export class EqChartCanvasLifecycle {
 
   mount(): () => void {
     this.themeDirty = true;
+    this.sizeDirty = true;
     const stageEl = this.opts.getStageEl();
     let ro: ResizeObserver | null = null;
     if (stageEl) {
@@ -242,6 +258,7 @@ export class EqChartCanvasLifecycle {
       this.cancelPendingDraw();
       this.cancelInactiveEviction();
       ro?.disconnect();
+      this.cachedCanvasEl = null;
       this.cachedCanvasCtx = null;
     };
   }

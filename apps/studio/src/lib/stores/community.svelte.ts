@@ -104,6 +104,7 @@ export class CommunityStore {
   private readonly commentsGate = new LatestRequestGate();
   private readonly storageFavoritesGate = new LatestRequestGate();
   private readonly pendingPresetOps = new Set<string>();
+  private readonly localFavoriteCacheById = new Map<string, StorageCommunityFavoriteEntryDto>();
 
   /** 每次 login / logout / destroy 单调递增，用于丢弃跨会话在途读写响应。 */
   private sessionEpoch = 0;
@@ -305,14 +306,15 @@ export class CommunityStore {
     if (!transport) return;
     const ticket = this.storageFavoritesGate.next();
     const epoch = this.sessionEpoch;
-    const mergedIds = new Set<string>();
+    let cachedEntries: StorageCommunityFavoriteEntryDto[] = [];
+    let kvIds: string[] | null = null;
     try {
       await Promise.all([
         transport.storageListCommunityFavorites
           ? transport
               .storageListCommunityFavorites()
               .then((cached) => {
-                for (const entry of cached) mergedIds.add(entry.presetId);
+                cachedEntries = cached;
               })
               .catch((err) => {
                 this.logWarn(
@@ -327,9 +329,13 @@ export class CommunityStore {
               .then((entries) => {
                 const idsEntry = entries.find((e) => e.key === KV_KEY_LOCAL_FAVORITE_IDS);
                 if (idsEntry && Array.isArray(idsEntry.value)) {
-                  for (const item of idsEntry.value) {
-                    if (typeof item === 'string' && item.length > 0) mergedIds.add(item);
-                  }
+                  kvIds = Array.from(
+                    new Set(
+                      idsEntry.value.filter(
+                        (item): item is string => typeof item === 'string' && item.length > 0,
+                      ),
+                    ),
+                  );
                 }
               })
               .catch((err) => {
@@ -341,14 +347,27 @@ export class CommunityStore {
           : Promise.resolve(),
       ]);
       if (epoch === this.sessionEpoch && this.storageFavoritesGate.isLatest(ticket)) {
-        this.localFavoriteIds = Array.from(mergedIds);
+        // KV 中存在 `community.local_favorite_ids`（即使为空数组）时即作为访客收藏唯一真相源，
+        // 避免 SQLite 旧缓存行在取消收藏后被并集回灌导致“僵尸恢复”。
+        const authoritativeIds =
+          kvIds !== null
+            ? kvIds
+            : Array.from(new Set(cachedEntries.map((entry) => entry.presetId)));
+        const authoritativeSet = new Set(authoritativeIds);
+        this.localFavoriteCacheById.clear();
+        for (const entry of cachedEntries) {
+          if (authoritativeSet.has(entry.presetId)) {
+            this.localFavoriteCacheById.set(entry.presetId, entry);
+          }
+        }
+        this.localFavoriteIds = authoritativeIds;
       }
     } finally {
       this.storageFavoritesGate.settle(ticket);
     }
   }
 
-  private persistLocalFavorites(ids: readonly string[]): void {
+  private persistLocalFavorites(ids: readonly string[], affectedRegion?: CommunityRegion): void {
     const transport = this.transport;
     if (!transport) return;
     if (transport.storageSetKvEntry) {
@@ -365,15 +384,45 @@ export class CommunityStore {
     if (transport.storageSyncCommunityFavorites) {
       const presetMap = new Map<string, CommunityPresetRemoteDto>();
       for (const p of this.presets) presetMap.set(p.id, p);
-      const cacheEntries: StorageCommunityFavoriteEntryDto[] = [];
+      const idSet = new Set(ids);
+      const regionsToSync = new Set<CommunityRegion>();
+      if (affectedRegion) regionsToSync.add(affectedRegion);
+
+      for (const [cachedId, cachedEntry] of this.localFavoriteCacheById) {
+        if (!idSet.has(cachedId)) {
+          regionsToSync.add(cachedEntry.region);
+          this.localFavoriteCacheById.delete(cachedId);
+        }
+      }
+
       ids.forEach((id, idx) => {
         const preset = presetMap.get(id);
         if (preset && preset.bands.length > 0) {
-          cacheEntries.push(presetToFavoriteCacheEntry(preset, idx));
+          const entry = presetToFavoriteCacheEntry(preset, idx);
+          this.localFavoriteCacheById.set(id, entry);
+          regionsToSync.add(entry.region);
+        } else {
+          const existing = this.localFavoriteCacheById.get(id);
+          if (existing) {
+            this.localFavoriteCacheById.set(id, { ...existing, sortOrder: idx });
+            regionsToSync.add(existing.region);
+          }
         }
       });
-      if (cacheEntries.length > 0) {
-        void transport.storageSyncCommunityFavorites(cacheEntries, null).catch((err) => {
+
+      if (regionsToSync.size === 0 && ids.length === 0) {
+        regionsToSync.add(this.session.region);
+      }
+
+      for (const region of regionsToSync) {
+        const regionEntries: StorageCommunityFavoriteEntryDto[] = [];
+        for (const id of ids) {
+          const entry = this.localFavoriteCacheById.get(id);
+          if (entry && entry.region === region) {
+            regionEntries.push(entry);
+          }
+        }
+        void transport.storageSyncCommunityFavorites(regionEntries, region).catch((err) => {
           const normalized = normalizeCommandError(err);
           this.logWarn(
             'STORAGE',
@@ -852,11 +901,14 @@ export class CommunityStore {
       }
 
       const exists = this.localFavoriteIds.includes(presetId);
+      const targetPreset =
+        this.presets.find((item) => item.id === presetId) ??
+        this.myPresets.find((item) => item.id === presetId);
       const nextLocal = exists
         ? this.localFavoriteIds.filter((id) => id !== presetId)
         : [...this.localFavoriteIds, presetId];
       this.localFavoriteIds = nextLocal;
-      this.persistLocalFavorites(nextLocal);
+      this.persistLocalFavorites(nextLocal, targetPreset?.region);
       this.presets = this.presets.map((item) =>
         item.id === presetId
           ? {

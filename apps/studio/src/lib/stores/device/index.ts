@@ -1,3 +1,4 @@
+export { isAndroidTransportPending } from './capabilities';
 export type {
   DeviceContextResetReason,
   DeviceStoreOptions,

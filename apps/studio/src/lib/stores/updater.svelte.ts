@@ -67,6 +67,9 @@ export class AppUpdaterStore {
   private readonly onPreferencesSynced?: (prefs: AppUpdatePreferencesDto) => void;
   private readonly onLog?: (level: 'INFO' | 'WARN', scope: string, message: string) => void;
   private readonly checkGate = new LatestRequestGate();
+  private readonly prefsGate = new LatestRequestGate();
+  private lastCommittedPrefs: AppUpdatePreferencesDto | null = null;
+  private attachGeneration = 0;
   private unlistenProgress: AppUpdateUnlistenFn | null = null;
   private startupTimer: ReturnType<typeof setTimeout> | null = null;
   private checkInFlight = false;
@@ -121,22 +124,31 @@ export class AppUpdaterStore {
 
   applyPreferencesFromHost(prefs: AppUpdatePreferencesDto | undefined): void {
     if (!prefs) return;
-    this.preferences = {
+    const normalized: AppUpdatePreferencesDto = {
       autoCheckOnStartup: Boolean(prefs.autoCheckOnStartup),
       includePrereleases: Boolean(prefs.includePrereleases),
       skippedVersion: normalizeVersionToken(prefs.skippedVersion),
     };
+    this.preferences = normalized;
+    this.lastCommittedPrefs = { ...normalized };
   }
 
   async attach(options?: { scheduleStartup?: boolean; startupDelayMs?: number }): Promise<void> {
     this.mounted = true;
+    const gen = ++this.attachGeneration;
     const api = this.apiProvider();
     if (!this.unlistenProgress) {
       try {
-        this.unlistenProgress = await api.listenProgress((event) => {
+        const unlisten = await api.listenProgress((event) => {
           this.handleProgressEvent(event);
         });
+        if (!this.mounted || gen !== this.attachGeneration) {
+          unlisten();
+          return;
+        }
+        this.unlistenProgress = unlisten;
       } catch (err) {
+        if (!this.mounted || gen !== this.attachGeneration) return;
         const normalized = normalizeCommandError(err);
         this.onLog?.('WARN', 'UPDATER', `${normalized.code}: ${normalized.message}`);
       }
@@ -144,14 +156,21 @@ export class AppUpdaterStore {
 
     try {
       const persisted = await api.getAppUpdatePreferences();
-      if (!this.mounted) return;
+      if (!this.mounted || gen !== this.attachGeneration) return;
       this.applyPreferencesFromHost(persisted);
     } catch (err) {
+      if (!this.mounted || gen !== this.attachGeneration) return;
       const normalized = normalizeCommandError(err);
       this.onLog?.('WARN', 'UPDATER', `${normalized.code}: ${normalized.message}`);
     }
 
-    if (options?.scheduleStartup && this.preferences.autoCheckOnStartup && !api.isPreview) {
+    if (
+      this.mounted &&
+      gen === this.attachGeneration &&
+      options?.scheduleStartup &&
+      this.preferences.autoCheckOnStartup &&
+      !api.isPreview
+    ) {
       this.scheduleStartupCheck(
         options.startupDelayMs ?? APP_UPDATE_CONSTANTS.STARTUP_CHECK_DELAY_MS,
       );
@@ -352,22 +371,35 @@ export class AppUpdaterStore {
           ? normalizeVersionToken(patch.skippedVersion)
           : this.preferences.skippedVersion,
     };
-    const prev = { ...this.preferences };
+    const prev = this.lastCommittedPrefs ? { ...this.lastCommittedPrefs } : { ...this.preferences };
+    const ticket = this.prefsGate.next();
     this.preferences = next;
     this.updatingPreferences = true;
     try {
       const saved = await this.apiProvider().setAppUpdatePreferences(next);
-      this.applyPreferencesFromHost(saved);
+      const normalizedSaved: AppUpdatePreferencesDto = {
+        autoCheckOnStartup: Boolean(saved.autoCheckOnStartup),
+        includePrereleases: Boolean(saved.includePrereleases),
+        skippedVersion: normalizeVersionToken(saved.skippedVersion),
+      };
+      this.lastCommittedPrefs = { ...normalizedSaved };
+      if (!this.prefsGate.isLatest(ticket)) return true;
+      this.preferences = normalizedSaved;
       this.onPreferencesSynced?.(this.preferences);
       return true;
     } catch (err) {
-      this.preferences = prev;
       const normalized = normalizeCommandError(err);
-      this.lastError = normalized;
       this.onLog?.('WARN', 'UPDATER', `${normalized.code}: ${normalized.message}`);
+      if (this.prefsGate.isLatest(ticket)) {
+        this.preferences = this.lastCommittedPrefs ? { ...this.lastCommittedPrefs } : prev;
+        this.lastError = normalized;
+      }
       return false;
     } finally {
-      this.updatingPreferences = false;
+      if (this.prefsGate.isLatest(ticket)) {
+        this.updatingPreferences = false;
+      }
+      this.prefsGate.settle(ticket);
     }
   }
 
@@ -391,8 +423,11 @@ export class AppUpdaterStore {
 
   destroy(): void {
     this.mounted = false;
+    this.attachGeneration += 1;
     this.clearStartupTimer();
     this.checkGate.invalidate();
+    this.prefsGate.invalidate();
+    this.updatingPreferences = false;
     if (this.unlistenProgress) {
       this.unlistenProgress();
       this.unlistenProgress = null;

@@ -11,11 +11,8 @@ import {
 import {
   easterEggShowRegistry,
   type InteractiveShowId,
-  type LegacyDropKind,
   type PropArtworkId,
-  type PropTrajectory,
   type ShowAct,
-  type ShowCategory,
   type ShowId,
 } from '../easter-eggs/index';
 import type { StudioTransport } from '../transport';
@@ -24,128 +21,47 @@ import type {
   AmbientVisualEffect,
   FestivalId,
   SecretKeywordId,
-  StorageKvNamespace,
 } from '../types';
+import {
+  type ActiveShowState,
+  type AmbientStoreOptions,
+  CARD_AUTO_DISMISS_MS,
+  type CommemorativeCardState,
+  DEFAULT_DROP_SHOWER_COUNT,
+  DEFAULT_FESTIVAL_DURATION_SEC,
+  DROP_EXPIRY_GRACE_MS,
+  dropKindsForFestival,
+  EDGE_SAFE_LEFT_MAX_PCT,
+  EDGE_SAFE_LEFT_MIN_PCT,
+  EDGE_SAFE_RIGHT_MAX_PCT,
+  EDGE_SAFE_RIGHT_MIN_PCT,
+  type FallingDropItem,
+  type FallingDropKind,
+  formatNaturalDayKey,
+  KV_KEY_FESTIVAL_INVITE_SEEN_DAY,
+  KV_NAMESPACE_FESTIVAL_INVITE,
+  MAX_ACTIVE_FALLING_DROPS,
+  type OpenedDropResult,
+  type PendingAmbientBurst,
+  type PendingFestivalInvite,
+  type PendingTheaterCommand,
+} from './ambient-helpers';
 import type { LogsStore } from './logs.svelte';
 import type { ThemeStore } from './theme.svelte';
 
-export type FallingDropKind = LegacyDropKind;
-
-export interface FallingDropItem {
-  id: string;
-  festivalId: FestivalId;
-  kind: FallingDropKind;
-  artworkId: PropArtworkId;
-  trajectory: PropTrajectory;
-  sizePx: number;
-  xPct: number;
-  startYPct: number;
-  driftSeed: number;
-  durationMs: number;
-  quoteIndex: number;
-  wobbleSnap?: boolean;
-}
-
-export interface PendingAmbientBurst {
-  seq: number;
-  x?: number;
-  y?: number;
-  variant: BurstVariant;
-  festival?: FestivalId | null;
-}
-
-export interface ActiveShowState {
-  seq: number;
-  showId: ShowId;
-  festivalId: FestivalId | null;
-  category: ShowCategory;
-  act: ShowAct;
-  durationMs: number;
-  accentHex: string;
-  triggerSource: 'manual' | 'keyword' | 'invite' | 'auto-daily' | 'interactive';
-}
-
-export interface PendingFestivalInvite {
-  festivalId: FestivalId;
-  dayKey: string;
-  accentHex: string;
-}
-
-export interface PendingTheaterCommand {
-  seq: number;
-  kind: 'start' | 'stop' | 'prop-burst';
-  showId?: ShowId;
-  x?: number;
-  y?: number;
-}
-
-export interface CommemorativeCardState {
-  seq: number;
-  source: 'prop' | 'badge' | 'keyword' | 'overdrive';
-  showId: ShowId | null;
-  festivalId: FestivalId | null;
-  artworkId: PropArtworkId | null;
-  quoteIndex: number | null;
-  keyword: ExtendedSecretKeywordId | null;
-  openedDropCount: number;
-  accentHex: string;
-}
-
-export interface OpenedDropResult {
-  dropId: string;
-  festivalId: FestivalId;
-  kind: FallingDropKind;
-  artworkId: PropArtworkId;
-  quoteIndex: number;
-  openedDropCount: number;
-  triggerMascotHappy: true;
-}
-
-export interface AmbientStoreOptions {
-  themeStore?: ThemeStore;
-  logs?: LogsStore;
-  nowProvider?: () => Date;
-  rng?: () => number;
-  onDropOpened?: (result: OpenedDropResult) => void;
-  onSecretKeyword?: (keyword: SecretKeywordId) => void;
-  onExtendedSecretKeyword?: (keyword: ExtendedSecretKeywordId) => void;
-}
-
-export const KV_KEY_FESTIVAL_INVITE_SEEN_DAY = 'ambient.festival_invite_seen_day';
-const KV_NAMESPACE_FESTIVAL_INVITE: StorageKvNamespace = 'theme';
-const DEFAULT_FESTIVAL_DURATION_SEC = 7.5;
-const DEFAULT_DROP_SHOWER_COUNT = 5;
-const MAX_ACTIVE_FALLING_DROPS = 12;
-const DROP_EXPIRY_GRACE_MS = 450;
-const CARD_AUTO_DISMISS_MS = 5_200;
-const EDGE_SAFE_LEFT_MIN_PCT = 5;
-const EDGE_SAFE_LEFT_MAX_PCT = 16;
-const EDGE_SAFE_RIGHT_MIN_PCT = 84;
-const EDGE_SAFE_RIGHT_MAX_PCT = 95;
-
-function formatNaturalDayKey(now: Date, festivalId: FestivalId): string {
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, '0');
-  const d = String(now.getDate()).padStart(2, '0');
-  return `${y}-${m}-${d}:${festivalId}`;
-}
-
-/** 返回指定节日对应的兼容掉落物类型池（单一真相源委托给剧场插件注册表）。 */
-export function dropKindsForFestival(festivalId: FestivalId): readonly FallingDropKind[] {
-  const plugin = easterEggShowRegistry.getFestival(festivalId);
-  if (!plugin || plugin.propPool.length === 0) {
-    return ['gift'];
-  }
-  const seen = new Set<FallingDropKind>();
-  const list: FallingDropKind[] = [];
-  for (const spec of plugin.propPool) {
-    if (!seen.has(spec.legacyKind)) {
-      seen.add(spec.legacyKind);
-      list.push(spec.legacyKind);
-    }
-  }
-  return list;
-}
+export {
+  type ActiveShowState,
+  type AmbientStoreOptions,
+  type CommemorativeCardState,
+  dropKindsForFestival,
+  type FallingDropItem,
+  type FallingDropKind,
+  KV_KEY_FESTIVAL_INVITE_SEEN_DAY,
+  type OpenedDropResult,
+  type PendingAmbientBurst,
+  type PendingFestivalInvite,
+  type PendingTheaterCommand,
+};
 
 /**
  * 双层分离的氛围背景（Layer A）与一次性彩蛋剧场（Layer B）响应式 Store：
@@ -186,6 +102,8 @@ export class AmbientStore {
   private transport: StudioTransport | null = null;
   private transportAttached = false;
   private inviteHydrated = false;
+  private attachGeneration = 0;
+  private unlistenStorage: (() => void) | null = null;
   private dropIdSeq = 0;
   private quoteCursor = 0;
   private burstSeq = 0;
@@ -261,26 +179,63 @@ export class AmbientStore {
     }
   }
 
-  /** 绑定宿主传输层并从 SQLite KV 水合当日节日邀请已读状态，零业务 localStorage。 */
-  async attachTransport(transport: StudioTransport): Promise<void> {
-    this.transport = transport;
-    this.transportAttached = true;
-    this.inviteHydrated = false;
+  private async hydrateFestivalInviteSeenFromKv(
+    transport: StudioTransport,
+    gen: number,
+  ): Promise<void> {
     try {
       if (transport.storageGetKvNamespace) {
         const entries = await transport.storageGetKvNamespace(KV_NAMESPACE_FESTIVAL_INVITE);
+        if (gen !== this.attachGeneration) return;
         const found = entries.find((e) => e.key === KV_KEY_FESTIVAL_INVITE_SEEN_DAY);
         if (typeof found?.value === 'string' && found.value.trim().length > 0) {
-          this.seenInviteDayKeys.add(found.value.trim());
+          const seenKey = found.value.trim();
+          this.seenInviteDayKeys.add(seenKey);
+          if (this.pendingFestivalInvite?.dayKey === seenKey) {
+            this.pendingFestivalInvite = null;
+          }
         }
       }
     } catch (err) {
+      if (gen !== this.attachGeneration) return;
       const msg = err instanceof Error ? err.message : String(err);
       this.logs?.push('WARN', 'EASTER_EGG', `Failed to hydrate festival invite KV: ${msg}`);
     } finally {
-      this.inviteHydrated = true;
+      if (gen === this.attachGeneration) this.inviteHydrated = true;
     }
-    this.maybePrepareTodayFestivalInvite();
+    if (gen === this.attachGeneration) this.maybePrepareTodayFestivalInvite();
+  }
+
+  /** 绑定宿主传输层并从 SQLite KV 水合当日节日邀请已读状态，零业务 localStorage。 */
+  async attachTransport(transport: StudioTransport): Promise<void> {
+    const gen = ++this.attachGeneration;
+    this.unlistenStorage?.();
+    this.unlistenStorage = null;
+    this.transport = transport;
+    this.transportAttached = true;
+    this.inviteHydrated = false;
+    if (transport.subscribeStorageChanged) {
+      try {
+        const unsub = await transport.subscribeStorageChanged((ev) => {
+          if (gen !== this.attachGeneration) return;
+          if (ev.domain === 'kv_state' || ev.domain === 'all') {
+            void this.hydrateFestivalInviteSeenFromKv(transport, gen);
+          }
+        });
+        if (gen !== this.attachGeneration) {
+          unsub();
+          return;
+        }
+        this.unlistenStorage = unsub;
+      } catch (err) {
+        if (gen === this.attachGeneration) {
+          const msg = err instanceof Error ? err.message : String(err);
+          this.logs?.push('WARN', 'EASTER_EGG', `Failed to subscribe festival KV sync: ${msg}`);
+        }
+      }
+    }
+    if (gen !== this.attachGeneration) return;
+    await this.hydrateFestivalInviteSeenFromKv(transport, gen);
   }
 
   /** 在设置页切换预览任意 15 个节日，不篡改持久化设置。 */
@@ -694,6 +649,9 @@ export class AmbientStore {
   };
 
   destroy(): void {
+    this.attachGeneration += 1;
+    this.unlistenStorage?.();
+    this.unlistenStorage = null;
     this.clearFallingDrops();
     this.clearShowExpiryTimer();
     this.clearCardExpiryTimer();

@@ -103,6 +103,7 @@ export class NativeIosTabBarStore {
   private configured = false;
   private syncTimer: ReturnType<typeof setTimeout> | null = null;
   private pendingState: NativeIosTabBarSyncState | null = null;
+  private inFlightFlush: Promise<void> | null = null;
   private lastTabsSig: string | null = null;
   private lastActiveTab: MobileTabId | null = null;
   private lastAppearanceSig: string | null = null;
@@ -268,80 +269,103 @@ export class NativeIosTabBarStore {
     }, this.debounceMs);
   }
 
-  private async flushPendingSync(): Promise<void> {
-    const state = this.pendingState;
-    if (!state || !this.capabilities.available) return;
-    this.pendingState = null;
+  private flushPendingSync(): Promise<void> {
+    if (this.inFlightFlush) return this.inFlightFlush;
+    const run = this.drainPendingSync().finally(() => {
+      if (this.inFlightFlush === run) this.inFlightFlush = null;
+      if (this.pendingState && this.capabilities.available) {
+        void this.flushPendingSync();
+      }
+    });
+    this.inFlightFlush = run;
+    return run;
+  }
 
-    const gen = this.generation;
-    const nextTabsSig = tabsSignature(state.items);
-    const nextAppearanceSig = appearanceSignature(state.userInterfaceStyle, state.tintHex);
-    const shouldHide = this.modalSuppressionCount > 0;
+  private async drainPendingSync(): Promise<void> {
+    while (this.pendingState && this.capabilities.available) {
+      const state = this.pendingState;
+      this.pendingState = null;
 
-    try {
-      if (!this.configured) {
-        const updated = await this.bridge.configure({
-          items: [...state.items],
-          activeTab: state.activeTab,
-          userInterfaceStyle: state.userInterfaceStyle,
-          tintHex: state.tintHex,
-          locked: state.locked,
-          hidden: shouldHide,
-        });
-        if (gen !== this.generation) return;
-        this.capabilities = updated;
-        this.configured = updated.available && updated.active;
-        this.lastTabsSig = nextTabsSig;
-        this.lastActiveTab = state.activeTab;
-        this.lastAppearanceSig = nextAppearanceSig;
-        this.lastLocked = state.locked;
-        this.lastHidden = shouldHide;
+      const gen = this.generation;
+      const nextTabsSig = tabsSignature(state.items);
+      const nextAppearanceSig = appearanceSignature(state.userInterfaceStyle, state.tintHex);
+      const shouldHide = this.suppressionDepth > 0;
+
+      try {
+        if (!this.configured) {
+          const updated = await this.bridge.configure({
+            items: [...state.items],
+            activeTab: state.activeTab,
+            userInterfaceStyle: state.userInterfaceStyle,
+            tintHex: state.tintHex,
+            locked: state.locked,
+            hidden: shouldHide,
+          });
+          if (gen !== this.generation) return;
+          this.capabilities = updated;
+          this.configured = updated.available && updated.active;
+          this.lastTabsSig = nextTabsSig;
+          this.lastActiveTab = state.activeTab;
+          this.lastAppearanceSig = nextAppearanceSig;
+          this.lastLocked = state.locked;
+          this.lastHidden = shouldHide;
+          this.lastError = null;
+          this.applyDocumentAttributes();
+
+          // configure 异步在途期间若弹窗抑制深度发生变化，立即补发 setHidden 对齐最终状态
+          const currentShouldHide = this.suppressionDepth > 0;
+          if (this.configured && currentShouldHide !== this.lastHidden) {
+            await this.bridge.setHidden(currentShouldHide, true);
+            if (gen !== this.generation) return;
+            this.lastHidden = currentShouldHide;
+          }
+          continue;
+        }
+
+        if (nextTabsSig !== this.lastTabsSig) {
+          await this.bridge.updateTabs(state.items);
+          if (gen !== this.generation) return;
+          this.lastTabsSig = nextTabsSig;
+        }
+
+        if (state.activeTab !== this.lastActiveTab) {
+          await this.bridge.setActiveTab(state.activeTab);
+          if (gen !== this.generation) return;
+          this.lastActiveTab = state.activeTab;
+        }
+
+        if (nextAppearanceSig !== this.lastAppearanceSig) {
+          await this.bridge.setAppearance({
+            userInterfaceStyle: state.userInterfaceStyle,
+            tintHex: state.tintHex,
+          });
+          if (gen !== this.generation) return;
+          this.lastAppearanceSig = nextAppearanceSig;
+        }
+
+        if (state.locked !== this.lastLocked) {
+          await this.bridge.setLocked(state.locked);
+          if (gen !== this.generation) return;
+          this.lastLocked = state.locked;
+        }
+
+        const latestShouldHide = this.suppressionDepth > 0;
+        if (latestShouldHide !== this.lastHidden) {
+          await this.bridge.setHidden(latestShouldHide, true);
+          if (gen !== this.generation) return;
+          this.lastHidden = latestShouldHide;
+        }
+
         this.lastError = null;
-        this.applyDocumentAttributes();
+      } catch (err) {
+        if (gen !== this.generation) return;
+        const normalized = normalizeCommandError(err);
+        this.lastError = normalized.message;
+        if (!this.configured) {
+          this.capabilities = { ...this.capabilities, active: false };
+          this.applyDocumentAttributes();
+        }
         return;
-      }
-
-      if (nextTabsSig !== this.lastTabsSig) {
-        await this.bridge.updateTabs(state.items);
-        if (gen !== this.generation) return;
-        this.lastTabsSig = nextTabsSig;
-      }
-
-      if (state.activeTab !== this.lastActiveTab) {
-        await this.bridge.setActiveTab(state.activeTab);
-        if (gen !== this.generation) return;
-        this.lastActiveTab = state.activeTab;
-      }
-
-      if (nextAppearanceSig !== this.lastAppearanceSig) {
-        await this.bridge.setAppearance({
-          userInterfaceStyle: state.userInterfaceStyle,
-          tintHex: state.tintHex,
-        });
-        if (gen !== this.generation) return;
-        this.lastAppearanceSig = nextAppearanceSig;
-      }
-
-      if (state.locked !== this.lastLocked) {
-        await this.bridge.setLocked(state.locked);
-        if (gen !== this.generation) return;
-        this.lastLocked = state.locked;
-      }
-
-      if (shouldHide !== this.lastHidden) {
-        await this.bridge.setHidden(shouldHide, true);
-        if (gen !== this.generation) return;
-        this.lastHidden = shouldHide;
-      }
-
-      this.lastError = null;
-    } catch (err) {
-      if (gen !== this.generation) return;
-      const normalized = normalizeCommandError(err);
-      this.lastError = normalized.message;
-      if (!this.configured) {
-        this.capabilities = { ...this.capabilities, active: false };
-        this.applyDocumentAttributes();
       }
     }
   }

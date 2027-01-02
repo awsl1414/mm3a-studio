@@ -60,7 +60,7 @@ describe('Android 原生返回手势栈、状态栏极性与安全区/离线诚�
     expect(window.__mm3aHandleAndroidBack).toBeUndefined();
   });
 
-  it('返回优先级 1：OTA 锁定态消费返回并弹出锁定提示，绝不关窗或退出', () => {
+  it('返回优先级 1..2：OTA 锁定态先收起只读浮层（术语百科/状态抽屉），随后阻断切页与退出并弹锁定提示', () => {
     const shell = new AppShellController();
     const noticeSpy = vi.spyOn(toastStore, 'pushNotice');
     otaStore.otaProgress = {
@@ -72,10 +72,20 @@ describe('Android 原生返回手势栈、状态栏极性与安全区/离线诚�
     deviceStore.activeSection = 'firmware';
     shell.mobileDeviceHubSubpage = 'firmware';
 
+    // 1. 先关闭术语百科
+    expect(shell.handleAndroidBack()).toBe('consumed');
+    expect(glossaryStore.open).toBe(false);
+    expect(shell.mobileStatusSheetOpen).toBe(true);
+    expect(noticeSpy).not.toHaveBeenCalled();
+
+    // 2. 再关闭状态抽屉
+    expect(shell.handleAndroidBack()).toBe('consumed');
+    expect(shell.mobileStatusSheetOpen).toBe(false);
+    expect(noticeSpy).not.toHaveBeenCalled();
+
+    // 3. 无浮层后，OTA 锁定态拦截切页与退出并弹提示
     expect(shell.handleAndroidBack()).toBe('consumed');
     expect(noticeSpy).toHaveBeenCalledWith({ kind: 'ota_navigation_locked' });
-    expect(glossaryStore.open).toBe(true);
-    expect(shell.mobileStatusSheetOpen).toBe(true);
     expect(deviceStore.activeSection).toBe('firmware');
 
     // post_commit_hold 期间同样锁定返回手势

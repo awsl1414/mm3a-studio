@@ -10,6 +10,8 @@ import type { LogsStore } from './logs.svelte';
 
 export interface DebugStoreOptions {
   logs: LogsStore;
+  isOtaLocked?: () => boolean;
+  canWriteI2c?: () => boolean;
   onError?: (err: CommandError) => void;
   onSuccessClearError?: () => void;
   onNotice?: (notice: ActionNotice) => void;
@@ -27,6 +29,8 @@ export class DebugStore {
 
   private transport: StudioTransport | null = null;
   private readonly logs: LogsStore;
+  private readonly isOtaLocked?: () => boolean;
+  private readonly canWriteI2c?: () => boolean;
   private readonly onError?: (err: CommandError) => void;
   private readonly onSuccessClearError?: () => void;
   private readonly onNotice?: (notice: ActionNotice) => void;
@@ -35,6 +39,8 @@ export class DebugStore {
 
   constructor(options: DebugStoreOptions) {
     this.logs = options.logs;
+    this.isOtaLocked = options.isOtaLocked;
+    this.canWriteI2c = options.canWriteI2c;
     this.onError = options.onError;
     this.onSuccessClearError = options.onSuccessClearError;
     this.onNotice = options.onNotice;
@@ -113,6 +119,28 @@ export class DebugStore {
     reg: number,
     value: number,
   ): Promise<I2cRegisterSnapshot | null> {
+    if (this.isOtaLocked?.()) {
+      const err: CommandError = {
+        code: 'OTA_IN_PROGRESS_BLOCKED',
+        message: 'OTA firmware update is in progress; ACM8625S I2C write is blocked',
+        recoverable: true,
+        details: { reason: 'ota_in_progress_blocked', scope: 'debug' },
+      };
+      this.onError?.(err);
+      this.logs.push('WARN', 'ACM_I2C', `${err.code}: ${err.message}`);
+      return null;
+    }
+    if (this.canWriteI2c && !this.canWriteI2c()) {
+      const err: CommandError = {
+        code: 'UNSUPPORTED_CAPABILITY',
+        message: 'USB debug capability is unavailable; ACM8625S I2C write is blocked',
+        recoverable: true,
+        details: { reason: 'acm_i2c_debug_guard', scope: 'debug' },
+      };
+      this.onError?.(err);
+      this.logs.push('WARN', 'ACM_I2C', `${err.code}: ${err.message}`);
+      return null;
+    }
     const result = await this.runQuery('ACM_I2C', (t) =>
       t.writeAcmI2cRegister(busAddress, page, reg, value),
     );

@@ -632,9 +632,12 @@ export class SharedLiquidGlassGlRenderer {
       overlayCanvas.width,
       overlayCanvas.height,
     );
-    if (scissor.w <= 0 || scissor.h <= 0) return true;
+    if (scissor.w <= 0 || scissor.h <= 0) {
+      this.hideOverlayElement();
+      return true;
+    }
 
-    gl.viewport(glBottomY > 0 ? 0 : 0, glBottomY, pixelW, pixelH);
+    gl.viewport(0, glBottomY, pixelW, pixelH);
     if (canScissor) {
       gl.enable(gl.SCISSOR_TEST);
       gl.scissor(scissor.x, scissor.y, scissor.w, scissor.h);

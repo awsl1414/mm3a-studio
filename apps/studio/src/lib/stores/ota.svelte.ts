@@ -72,6 +72,7 @@ export class OtaStore {
   /** 新一轮准备开始后屏蔽后端延迟回推的旧终态，直到进入下一轮活跃阶段或显式发起刷机才解除。 */
   private suppressStaleTerminalSync = false;
   private readonly inspectGate = new LatestRequestGate();
+  private readonly buildGate = new LatestRequestGate();
   private readonly preflightGate = new LatestRequestGate();
   private readonly prepareGate = new LatestRequestGate();
   private readonly cacheStatusGate = new LatestRequestGate();
@@ -110,6 +111,7 @@ export class OtaStore {
   isPostCommitHolding = $derived(
     this.otaProgress.phase === 'post_commit_hold' || this.otaProgress.holdRemainingMs > 0,
   );
+  isOtaLocked = $derived(this.isOtaActive || this.isFlashing || this.isPostCommitHolding);
   progressPercent = $derived(
     Math.min(
       100,
@@ -130,13 +132,21 @@ export class OtaStore {
       this.fotValidated &&
       Boolean(this.preflight?.ready) &&
       !this.profileMismatch &&
-      !this.isFlashing &&
-      !this.isPostCommitHolding &&
-      !this.isOtaActive,
+      !this.isOtaLocked,
   );
 
+  private invalidatePrepGates(): void {
+    this.inspectGate.invalidate();
+    this.buildGate.invalidate();
+    this.preflightGate.invalidate();
+    this.prepareGate.invalidate();
+    this.isBuildingPatch = false;
+    this.isPreparingOfficial = false;
+    this.isRunningPreflight = false;
+  }
+
   resetTerminalProgressIfIdle(): boolean {
-    if (this.isOtaActive || this.isFlashing || this.isPostCommitHolding) return false;
+    if (this.isOtaLocked) return false;
     if (!otaH.isFinishedOtaPhase(this.otaProgress.phase)) return false;
     this.stopHoldTimerOnly();
     this.suppressStaleTerminalSync = true;
@@ -147,7 +157,7 @@ export class OtaStore {
   }
 
   selectTarget(target: OtaTargetProfile): void {
-    if (this.isOtaActive || this.isFlashing) return;
+    if (this.isOtaLocked) return;
     this.resetTerminalProgressIfIdle();
     this.selectedTarget = target;
     if (target !== 'stock-1.2.5' && this.statusNotice?.kind === 'rollback_selected') {
@@ -156,7 +166,7 @@ export class OtaStore {
   }
 
   selectRollbackStock125(): void {
-    if (this.isOtaActive || this.isFlashing) return;
+    if (this.isOtaLocked) return;
     this.resetTerminalProgressIfIdle();
     this.selectedTarget = 'stock-1.2.5';
     this.xresSilentPack = false;
@@ -164,13 +174,13 @@ export class OtaStore {
   }
 
   toggleStep(index: number): void {
-    if (this.isOtaActive || this.isFlashing) return;
+    if (this.isOtaLocked) return;
     if (index < 0 || index >= this.checklist.length) return;
     this.checklist = this.checklist.map((val, i) => (i === index ? !val : val));
   }
 
   resetChecklist(): void {
-    if (this.isOtaActive || this.isFlashing) return;
+    if (this.isOtaLocked) return;
     this.checklist = Array.from({ length: otaH.OTA_SAFETY_STEP_COUNT }, () => false);
   }
 
@@ -207,6 +217,7 @@ export class OtaStore {
 
     if (status.phase === 'handshaking' || status.phase === 'streaming') {
       this.suppressStaleTerminalSync = false;
+      this.invalidatePrepGates();
       if (this.sourceTrack === null && !this.isOtaActive) {
         this.sourceTrack = this.getSourceTrack?.() ?? null;
       }
@@ -225,6 +236,7 @@ export class OtaStore {
 
     if (status.phase === 'post_commit_hold') {
       this.suppressStaleTerminalSync = false;
+      this.invalidatePrepGates();
       const holdUpdate = otaH.resolvePostCommitHoldSync(
         prev,
         status,
@@ -258,11 +270,28 @@ export class OtaStore {
     }
   }
 
-  inspectFotBytes(fileName: string, buffer: ArrayBuffer): FotPrecheckResult {
-    this.resetTerminalProgressIfIdle();
+  private resetPreparedFotState(clearNotice: boolean): void {
     const prevSource = this.preparedSource;
     const prevPath = this.activeFotPath;
+    this.fotCheck = null;
+    this.inspectedPatch = null;
+    this.preparedBaselineVersion = null;
+    this.preparedSource = null;
+    this.preflight = null;
+    this.resetFirmwareStepIfChanged(prevSource, prevPath, null, '');
+    if (clearNotice) {
+      this.lastError = null;
+      this.statusNotice = null;
+    }
+  }
+
+  inspectFotBytes(fileName: string, buffer: ArrayBuffer): FotPrecheckResult {
     const result = otaH.precheckFotBuffer(fileName, buffer);
+    if (this.isOtaLocked) return result;
+    this.resetTerminalProgressIfIdle();
+    this.invalidatePrepGates();
+    const prevSource = this.preparedSource;
+    const prevPath = this.activeFotPath;
     this.fotCheck = result;
     this.inspectedPatch = null;
     this.preparedBaselineVersion = null;
@@ -282,17 +311,16 @@ export class OtaStore {
   }
 
   async pickBaselineFot(title: string): Promise<string | null> {
-    if (this.isOtaActive || this.isFlashing) return null;
+    if (this.isOtaLocked) return null;
     const transport = this.transport;
     if (!transport) return null;
     try {
       const picked = await transport.pickFotFile(title);
-      if (picked) {
-        this.baselineFotPath = picked;
-      }
+      if (this.isOtaLocked) return null;
+      if (picked) this.baselineFotPath = picked;
       return picked;
     } catch (err) {
-      this.lastError = normalizeCommandError(err);
+      if (!this.isOtaLocked) this.lastError = normalizeCommandError(err);
       return null;
     }
   }
@@ -300,40 +328,53 @@ export class OtaStore {
   async pickAndInspectFot(
     title: string,
   ): Promise<'picked' | 'cancelled' | 'use_file_input' | 'error'> {
-    if (this.isOtaActive || this.isFlashing) return 'cancelled';
+    if (this.isOtaLocked) return 'cancelled';
     const transport = this.transport;
     if (!transport || transport.isPreview || this.getIsMobile?.()) return 'use_file_input';
     try {
       const picked = await transport.pickFotFile(title);
-      if (!picked) return 'cancelled';
+      if (!picked || this.isOtaLocked) return 'cancelled';
       await this.inspectFotPath(picked);
-      return 'picked';
+      return this.isOtaLocked ? 'cancelled' : 'picked';
     } catch (err) {
-      this.lastError = normalizeCommandError(err);
+      if (!this.isOtaLocked) this.lastError = normalizeCommandError(err);
       return 'error';
     }
   }
 
-  private applyInspectedPatchResult(inspected: PatchFotInspectDto): void {
+  private commitPreparedPatch(
+    inspected: PatchFotInspectDto,
+    source: PreparedFirmwareSource | null,
+    baselineVersion: string | null,
+    notice: OtaStatusNotice,
+  ): void {
     const prevSource = this.preparedSource;
     const prevPath = this.activeFotPath;
     this.inspectedPatch = inspected;
-    this.preparedBaselineVersion = null;
-    this.preparedSource = inspected.valid ? 'local_import' : null;
+    this.preparedBaselineVersion = inspected.valid ? baselineVersion : null;
+    this.preparedSource = inspected.valid ? source : null;
     this.fotCheck = otaH.toBasicFotCheck(inspected.valid, inspected.fileName, inspected.sizeBytes);
     this.preflight = null;
     this.resetFirmwareStepIfChanged(prevSource, prevPath, this.preparedSource, this.activeFotPath);
-    this.statusNotice = {
+    this.statusNotice = notice;
+  }
+
+  private applyInspectedPatchResult(inspected: PatchFotInspectDto): void {
+    this.buildGate.invalidate();
+    this.prepareGate.invalidate();
+    this.preflightGate.invalidate();
+    this.commitPreparedPatch(inspected, 'local_import', null, {
       kind: 'fot_valid',
       fileName: inspected.fileName,
       sizeBytes: inspected.sizeBytes,
-    };
+    });
   }
 
   async inspectFotFile(file: File): Promise<FotPrecheckResult | null> {
-    if (this.isOtaActive || this.isFlashing) return null;
+    if (this.isOtaLocked) return null;
     try {
       const buffer = await file.arrayBuffer();
+      if (this.isOtaLocked) return null;
       const transport = this.transport;
       if (!transport || transport.isPreview || !transport.importFotBytes) {
         return this.inspectFotBytes(file.name, buffer);
@@ -345,10 +386,12 @@ export class OtaStore {
       this.lastError = null;
       try {
         const inspected = await transport.importFotBytes(file.name, new Uint8Array(buffer));
-        if (this.inspectGate.isLatest(ticket)) this.applyInspectedPatchResult(inspected);
-        return this.fotCheck;
+        if (this.inspectGate.isLatest(ticket) && !this.isOtaLocked) {
+          this.applyInspectedPatchResult(inspected);
+        }
+        return this.isOtaLocked ? null : this.fotCheck;
       } catch (err) {
-        if (this.inspectGate.isLatest(ticket)) {
+        if (this.inspectGate.isLatest(ticket) && !this.isOtaLocked) {
           this.clearFot();
           this.lastError = normalizeCommandError(err);
         }
@@ -357,8 +400,10 @@ export class OtaStore {
         this.inspectGate.settle(ticket);
       }
     } catch {
-      this.clearFot();
-      this.setStatusNotice({ kind: 'file_read_failed' });
+      if (!this.isOtaLocked) {
+        this.clearFot();
+        this.setStatusNotice({ kind: 'file_read_failed' });
+      }
       return null;
     }
   }
@@ -369,6 +414,7 @@ export class OtaStore {
     transportOrPath: StudioTransport | string,
     maybePath?: string,
   ): Promise<PatchFotInspectDto | null> {
+    if (this.isOtaLocked) return null;
     const transport =
       typeof transportOrPath === 'string'
         ? this.resolveTransport()
@@ -381,19 +427,14 @@ export class OtaStore {
     this.lastError = null;
     try {
       const inspected = await transport.inspectFotFile(path);
-      if (this.inspectGate.isLatest(ticket)) this.applyInspectedPatchResult(inspected);
+      if (this.inspectGate.isLatest(ticket) && !this.isOtaLocked) {
+        this.applyInspectedPatchResult(inspected);
+      }
       return inspected;
     } catch (err) {
-      if (this.inspectGate.isLatest(ticket)) {
-        const prevSource = this.preparedSource;
-        const prevPath = this.activeFotPath;
+      if (this.inspectGate.isLatest(ticket) && !this.isOtaLocked) {
         this.lastError = normalizeCommandError(err);
-        this.inspectedPatch = null;
-        this.fotCheck = null;
-        this.preparedBaselineVersion = null;
-        this.preparedSource = null;
-        this.preflight = null;
-        this.resetFirmwareStepIfChanged(prevSource, prevPath, null, '');
+        this.resetPreparedFotState(false);
       }
       return null;
     } finally {
@@ -418,6 +459,7 @@ export class OtaStore {
     baselineOrSilent: string | boolean,
     maybeSilent?: boolean,
   ): Promise<PatchFotInspectDto | null> {
+    if (this.isOtaLocked) return null;
     const isImplicitTransport = typeof transportOrProfile === 'string';
     const transport = isImplicitTransport
       ? this.resolveTransport()
@@ -430,6 +472,7 @@ export class OtaStore {
 
     if (!transport) return null;
     this.resetTerminalProgressIfIdle();
+    const ticket = this.buildGate.next();
     this.isBuildingPatch = true;
     this.lastError = null;
     try {
@@ -438,36 +481,28 @@ export class OtaStore {
         baselineFotPath: baselinePath,
         xresSilentPack,
       });
+      if (!this.buildGate.isLatest(ticket) || this.isOtaLocked) return built;
       this.inspectGate.invalidate();
+      this.prepareGate.invalidate();
       this.preflightGate.invalidate();
-      const prevSource = this.preparedSource;
-      const prevPath = this.activeFotPath;
       this.selectedTarget = profile;
       this.baselineFotPath = baselinePath;
       this.xresSilentPack = xresSilentPack;
-      this.inspectedPatch = built;
-      this.preparedBaselineVersion = built.valid ? otaH.OFFICIAL_BASELINE_VERSION : null;
-      this.preparedSource = built.valid ? 'local_build' : null;
-      this.fotCheck = otaH.toBasicFotCheck(built.valid, built.fileName, built.sizeBytes);
-      this.preflight = null;
-      this.resetFirmwareStepIfChanged(
-        prevSource,
-        prevPath,
-        this.preparedSource,
-        this.activeFotPath,
-      );
-      this.statusNotice = {
+      this.commitPreparedPatch(built, 'local_build', otaH.OFFICIAL_BASELINE_VERSION, {
         kind: 'patch_built',
         fileName: built.fileName,
         profile,
         xresSilentPack,
-      };
+      });
       return built;
     } catch (err) {
-      this.lastError = normalizeCommandError(err);
+      if (this.buildGate.isLatest(ticket) && !this.isOtaLocked) {
+        this.lastError = normalizeCommandError(err);
+      }
       return null;
     } finally {
-      this.isBuildingPatch = false;
+      if (this.buildGate.isLatest(ticket)) this.isBuildingPatch = false;
+      this.buildGate.settle(ticket);
     }
   }
 
@@ -510,7 +545,7 @@ export class OtaStore {
     options: { forceRedownload?: boolean; preferLatestStock?: boolean } = {},
     explicitTransport?: StudioTransport,
   ): Promise<PreparedOfficialFirmwareDto | null> {
-    if (this.isOtaActive || this.isFlashing) return null;
+    if (this.isOtaLocked) return null;
     const transport = this.resolveTransport(explicitTransport);
     if (!transport) return null;
 
@@ -527,33 +562,17 @@ export class OtaStore {
         forceRedownload: Boolean(options.forceRedownload),
         preferLatestStock: Boolean(options.preferLatestStock),
       });
-      if (!this.prepareGate.isLatest(ticket)) {
-        return prepared;
-      }
+      if (!this.prepareGate.isLatest(ticket) || this.isOtaLocked) return prepared;
       this.inspectGate.invalidate();
+      this.buildGate.invalidate();
       this.preflightGate.invalidate();
       this.cacheStatusGate.invalidate();
 
-      const prevSource = this.preparedSource;
-      const prevPath = this.activeFotPath;
-      this.inspectedPatch = prepared.inspect;
-      this.fotCheck = otaH.toBasicFotCheck(
-        prepared.inspect.valid,
-        prepared.inspect.fileName,
-        prepared.inspect.sizeBytes,
-      );
-      this.preflight = null;
-      this.preparedBaselineVersion = prepared.inspect.valid ? prepared.baselineVersion : null;
-      this.preparedSource = prepared.inspect.valid
-        ? prepared.fromCache
-          ? 'auto_cache'
-          : 'auto_download'
-        : null;
-      this.resetFirmwareStepIfChanged(
-        prevSource,
-        prevPath,
-        this.preparedSource,
-        this.activeFotPath,
+      this.commitPreparedPatch(
+        prepared.inspect,
+        prepared.fromCache ? 'auto_cache' : 'auto_download',
+        prepared.baselineVersion,
+        otaH.buildOfficialPreparedNotice(prepared, requestedTarget),
       );
       if (prepared.baselineVersion === otaH.OFFICIAL_BASELINE_VERSION) {
         this.baselineFotPath = prepared.baselinePath;
@@ -566,17 +585,14 @@ export class OtaStore {
       this.latestOfficialVersion = prepared.latestOfficialVersion;
       this.latestOfficialDesc = prepared.latestOfficialDesc;
       this.hasNewerOfficialVersion = prepared.hasNewerOfficialVersion;
-      this.statusNotice = otaH.buildOfficialPreparedNotice(prepared, requestedTarget);
       return prepared;
     } catch (err) {
-      if (this.prepareGate.isLatest(ticket)) {
+      if (this.prepareGate.isLatest(ticket) && !this.isOtaLocked) {
         this.lastError = normalizeCommandError(err);
       }
       return null;
     } finally {
-      if (this.prepareGate.isLatest(ticket)) {
-        this.isPreparingOfficial = false;
-      }
+      if (this.prepareGate.isLatest(ticket)) this.isPreparingOfficial = false;
       this.prepareGate.settle(ticket);
     }
   }
@@ -585,7 +601,7 @@ export class OtaStore {
    * 当实时设备连接/输入源/轨道/预览拓扑变化时立即作废预检与慢请求竞态，保护 OTA 锁定态绝不误清。
    */
   invalidatePreflightOnLinkChange(): boolean {
-    if (this.isOtaActive || this.isFlashing || this.isPostCommitHolding) return false;
+    if (this.isOtaLocked) return false;
     const hadState =
       this.preflight !== null ||
       this.isRunningPreflight ||
@@ -601,7 +617,7 @@ export class OtaStore {
   }
 
   syncDeviceLinkState(linkKey: string): boolean {
-    if (this.isOtaActive || this.isFlashing || this.isPostCommitHolding) return false;
+    if (this.isOtaLocked) return false;
     if (this.lastLinkKey === null) {
       this.lastLinkKey = linkKey;
       return false;
@@ -612,6 +628,7 @@ export class OtaStore {
   }
 
   async runPreflight(explicitTransport?: StudioTransport): Promise<OtaPreflightDto | null> {
+    if (this.isOtaLocked) return null;
     const transport = this.resolveTransport(explicitTransport);
     if (!transport || !this.activeFotPath) return null;
     this.resetTerminalProgressIfIdle();
@@ -625,11 +642,8 @@ export class OtaStore {
       const currentLinkKey = this.getLinkKey ? this.getLinkKey() : this.lastLinkKey;
       if (
         !this.preflightGate.isLatest(ticket) ||
-        (startLinkKey !== null &&
-          currentLinkKey !== startLinkKey &&
-          !this.isOtaActive &&
-          !this.isFlashing &&
-          !this.isPostCommitHolding)
+        this.isOtaLocked ||
+        (startLinkKey !== null && currentLinkKey !== startLinkKey)
       ) {
         return report;
       }
@@ -639,14 +653,12 @@ export class OtaStore {
         : { kind: 'preflight_blocked', reason: report.blockingReason ?? 'unknown' };
       return report;
     } catch (err) {
-      if (this.preflightGate.isLatest(ticket)) {
+      if (this.preflightGate.isLatest(ticket) && !this.isOtaLocked) {
         this.lastError = normalizeCommandError(err);
       }
       return null;
     } finally {
-      if (this.preflightGate.isLatest(ticket)) {
-        this.isRunningPreflight = false;
-      }
+      if (this.preflightGate.isLatest(ticket)) this.isRunningPreflight = false;
       this.preflightGate.settle(ticket);
     }
   }
@@ -685,6 +697,7 @@ export class OtaStore {
     this.sourceTrack =
       explicitSourceTrack !== undefined ? explicitSourceTrack : (this.getSourceTrack?.() ?? null);
     this.isFlashing = true;
+    this.invalidatePrepGates();
     this.lastError = null;
     try {
       const status = await transport.startBleFf15Ota({
@@ -758,30 +771,18 @@ export class OtaStore {
   }
 
   destroy(): void {
-    this.inspectGate.invalidate();
-    this.preflightGate.invalidate();
-    this.prepareGate.invalidate();
+    this.invalidatePrepGates();
     this.cacheStatusGate.invalidate();
     this.lastLinkKey = null;
     this.suppressStaleTerminalSync = false;
-    this.isRunningPreflight = false;
-    this.isPreparingOfficial = false;
     this.stopHoldTimerOnly();
     this.transport = null;
   }
 
   clearFot(): void {
-    if (this.isOtaActive || this.isFlashing) return;
+    if (this.isOtaLocked) return;
     this.resetTerminalProgressIfIdle();
-    const prevSource = this.preparedSource;
-    const prevPath = this.activeFotPath;
-    this.fotCheck = null;
-    this.inspectedPatch = null;
-    this.preparedBaselineVersion = null;
-    this.preparedSource = null;
-    this.preflight = null;
-    this.resetFirmwareStepIfChanged(prevSource, prevPath, null, '');
-    this.lastError = null;
-    this.statusNotice = null;
+    this.invalidatePrepGates();
+    this.resetPreparedFotState(true);
   }
 }

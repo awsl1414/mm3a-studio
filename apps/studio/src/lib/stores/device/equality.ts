@@ -78,6 +78,7 @@ export interface DeviceStoreOptions {
   community?: CommunityStore;
   debug?: DebugStore;
   linuxUsb?: LinuxUsbStore;
+  isExternalOtaLocked?: () => boolean;
   onPreferencesSynced?: (prefs: VisualPreferencesDto) => void;
   onOtaStatusSynced?: (ota: OtaStatusDto) => void;
   onSnapshotSynced?: (snapshot: StudioSnapshotDto) => void;

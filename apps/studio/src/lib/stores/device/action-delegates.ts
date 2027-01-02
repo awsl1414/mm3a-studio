@@ -62,6 +62,7 @@ export abstract class DeviceActionDelegates
   abstract readonly logs: LogsStore;
   abstract readonly activeTransportLogLevel: 'USB' | 'BLE';
   abstract readonly controlWriteQueue: LatestWriteQueue;
+  protected abstract readonly isOtaGuarded: boolean;
 
   protected abstract readonly controlWrites: DeviceControlWrites;
   protected abstract readonly autoEqGate: LatestRequestGate;
@@ -145,6 +146,10 @@ export abstract class DeviceActionDelegates
     return setUsbKeepaliveAction(this, enabled, persist);
   }
   async switchFirmwareTrackPreview(track: FirmwareTrack): Promise<void> {
+    if (this.isOtaGuarded) {
+      this.notify({ kind: 'ota_navigation_locked' });
+      return;
+    }
     await switchFirmwareTrackPreviewAction(this, this.getTransport(), track);
   }
   solveAutoEq(req: AutoEqSolveRequest): Promise<AutoEqSolveResult | null> {

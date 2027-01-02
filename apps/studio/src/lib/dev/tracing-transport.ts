@@ -85,6 +85,7 @@ import type {
   SendSystemNotificationRequest,
   SleepConfig,
   StartBleOtaRequest,
+  StereoVuTelemetry,
   StorageAiConversationDto,
   StorageAiMessageDto,
   StorageAiScene,
@@ -318,6 +319,11 @@ export class TracingStudioTransport implements StudioTransport {
       });
       handler(snapshot);
     });
+  }
+
+  async subscribeVuTelemetry(handler: (vu: StereoVuTelemetry | null) => void): Promise<() => void> {
+    if (!this.inner.subscribeVuTelemetry) return () => undefined;
+    return this.inner.subscribeVuTelemetry(handler);
   }
 
   async subscribePreferences(handler: (prefs: VisualPreferencesDto) => void): Promise<() => void> {
@@ -1595,8 +1601,9 @@ export function createDevTracingTransport(inner: StudioTransport): TracingStudio
   const bridge = new DevBridgeClient({
     enabled: query.bridgeEnabled ? undefined : false,
   });
-  return new TracingStudioTransport(inner, {
-    latencyMs: query.latencyMs,
-    bridge,
-  });
+  return new TracingStudioTransport(inner, { latencyMs: query.latencyMs, bridge });
 }
+
+type _AssertTracingForwardsAllTransport =
+  TracingStudioTransport extends Required<StudioTransport> ? true : never;
+export type TracingTransportCompletenessCheck = _AssertTracingForwardsAllTransport;

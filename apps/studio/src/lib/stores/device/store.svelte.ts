@@ -45,6 +45,7 @@ import type { LogsStore } from '../logs.svelte';
 import type { ToastStore } from '../toast.svelte';
 import { DeviceActionDelegates } from './action-delegates';
 import {
+  isAndroidTransportPending as checkAndroidTransportPending,
   decorateSnapshotWithPlatformOverride,
   deriveDeviceFlags,
   readInitialPreviewPlatformOverride,
@@ -114,6 +115,7 @@ export class DeviceStore extends DeviceActionDelegates {
   private transport: StudioTransport | null;
   private readonly injectedTransport: StudioTransport | null;
   private readonly toast?: ToastStore;
+  private readonly isExternalOtaLocked?: () => boolean;
   private readonly onPreferencesSynced?: (prefs: VisualPreferencesDto) => void;
   private readonly onOtaStatusSynced?: (ota: OtaStatusDto) => void;
   private readonly onSnapshotSynced?: (snapshot: StudioSnapshotDto) => void;
@@ -162,6 +164,12 @@ export class DeviceStore extends DeviceActionDelegates {
   });
   private readonly flags = $derived.by(() => deriveDeviceFlags(this.snapshot));
   isOtaLocked = $derived(this.flags.isOtaLocked);
+  protected get isOtaGuarded(): boolean {
+    return this.isOtaLocked || Boolean(this.isExternalOtaLocked?.());
+  }
+  isAndroidTransportPending = $derived(
+    checkAndroidTransportPending(this.extendedPlatform.os, this.isOnline, this.isPreviewMode),
+  );
   flashWearOnPreGain = $derived(this.flags.flashWearOnPreGain);
   showStockFlashGuard = $derived(this.flags.showStockFlashGuard);
   stockVolumeNoticeKind = $derived(this.flags.stockVolumeNoticeKind);
@@ -218,6 +226,7 @@ export class DeviceStore extends DeviceActionDelegates {
       : (import.meta.env.DEV || __MM3A_DEV_BUNDLE__) && !isTauriRuntime();
     this.logs = options.logs;
     this.toast = options.toast;
+    this.isExternalOtaLocked = options.isExternalOtaLocked;
     this.onPreferencesSynced = options.onPreferencesSynced;
     this.onOtaStatusSynced = options.onOtaStatusSynced;
     this.onSnapshotSynced = options.onSnapshotSynced;
@@ -594,6 +603,9 @@ export class DeviceStore extends DeviceActionDelegates {
   }
 
   refreshSnapshot(options?: { silent?: boolean }): Promise<void> {
+    if (this.isOtaGuarded) {
+      return Promise.resolve();
+    }
     return refreshDeviceSnapshotAction({
       runCommand: (s, a, ok, o) => this.runCommand(s, a, ok, o),
       logs: this.logs,

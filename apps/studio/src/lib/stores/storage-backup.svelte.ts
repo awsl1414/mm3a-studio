@@ -90,6 +90,11 @@ export class StorageBackupStore {
             } else {
               unlisten = cleanup;
             }
+          })
+          .catch((err) => {
+            if (!disposed && gen === this.watchGeneration) {
+              this.lastError = normalizeCommandError(err);
+            }
           });
       }
     };

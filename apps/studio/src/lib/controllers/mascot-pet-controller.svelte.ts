@@ -1,5 +1,4 @@
 import { tick, untrack } from 'svelte';
-import type { MascotPose } from '../../components/mascot/mascot-art-palettes';
 import {
   getCachedPersonaPetSprites,
   loadPersonaPetSprites,
@@ -43,60 +42,23 @@ import {
 import { buildAcousticContextFromSnapshot } from '../stores/ai.svelte';
 import { isTauriRuntime } from '../transport';
 import type { MascotHitRectDto, MascotPersonaId, StudioSnapshotDto } from '../types';
+import {
+  BUBBLE_AUTO_HIDE_MS,
+  DRAG_THRESHOLD_PX,
+  ENTRANCE_REDUCED_SETTLE_MS,
+  ENTRANCE_SETTLE_MS,
+  LANDING_PORTAL_MS,
+  MACHINE_TICK_MS,
+  MASCOT_STAGE_HEIGHT,
+  MASCOT_STAGE_WIDTH,
+  mapAiPoseToPetPose,
+  type Particle,
+  type ParticleBurstKind,
+  type PointerDragSession,
+  RETURN_HOME_SETTLE_FALLBACK_MS,
+} from './mascot-pet-helpers';
 
-export const MASCOT_STAGE_WIDTH = 260;
-export const MASCOT_STAGE_HEIGHT = 280;
-
-const DRAG_THRESHOLD_PX = 5;
-const BUBBLE_AUTO_HIDE_MS = 3_600;
-const MACHINE_TICK_MS = 100;
-const LANDING_PORTAL_MS = 560;
-const ENTRANCE_SETTLE_MS = 360;
-const ENTRANCE_REDUCED_SETTLE_MS = 200;
-const RETURN_HOME_SETTLE_FALLBACK_MS = 480;
-
-type ParticleBurstKind = 'notes' | 'sparkles' | 'hearts' | 'twirl_notes';
-
-interface Particle {
-  x: number;
-  y: number;
-  vx: number;
-  vy: number;
-  life: number;
-  maxLife: number;
-  size: number;
-  glyph: string;
-  color: string;
-}
-
-interface PointerDragSession {
-  startClientX: number;
-  startClientY: number;
-  startScreenX: number;
-  startScreenY: number;
-  startWinX: number;
-  startWinY: number;
-  lastScreenX: number;
-  lastMoveTs: number;
-  dragging: boolean;
-}
-
-function mapAiPoseToPetPose(suggestedPose: string | null | undefined): MascotPose | null {
-  switch (suggestedPose) {
-    case 'sparkle':
-    case 'happy':
-      return 'happy_tap';
-    case 'listen':
-    case 'groove':
-      return 'listen_groove';
-    case 'sleepy':
-      return 'sit_sleep';
-    case 'guard':
-      return 'guard_focus';
-    default:
-      return null;
-  }
-}
+export { MASCOT_STAGE_HEIGHT, MASCOT_STAGE_WIDTH };
 
 /**
  * 独立透明桌面桌宠窗口控制器：
@@ -145,6 +107,7 @@ export class MascotPetController {
   private prevSnapshot: StudioSnapshotDto | null = null;
   private windowPosLogical = { x: 920, y: 460 };
   private pointerDrag: PointerDragSession | null = null;
+  private charHitRect: DOMRect | null = null;
   private particles: Particle[] = [];
   private rafId: number | null = null;
   private lastNoteSpawnTs = 0;
@@ -666,176 +629,186 @@ export class MascotPetController {
     const miaCriticalDecodePromise = preloadCriticalMascotSprites(MIA_ENTRANCE_SPRITES);
 
     void (async () => {
-      await mountStudioStores('mascot');
-      if (disposed) return;
-
-      if (mascotStore.customAvatar) {
-        await preloadCriticalMascotSprites([mascotStore.customAvatar]);
-      } else if (mascotStore.persona === 'mia') {
-        await miaCriticalDecodePromise;
-      } else {
-        const pack = await loadPersonaPetSprites(mascotStore.persona);
+      try {
+        await mountStudioStores('mascot');
         if (disposed) return;
-        await preloadCriticalMascotSprites(pack.entrance);
-      }
-      if (disposed) return;
 
-      const cleanupEvents = await mascotStore.subscribePetHostEvents({
-        onAnchor: (anchor) => {
-          if (!this.stageVisible) return;
-          if (anchor.recommendedDock) {
-            this.syncHostWindowPosition(
-              anchor.recommendedDock.logicalX,
-              anchor.recommendedDock.logicalY,
-            );
-          }
-          const dockedMsg =
-            anchor.recommendedDock?.edge === 'top_peek'
-              ? this.petCopy.popoverDockedTop
-              : this.petCopy.popoverDockedSide;
-          const res = stepPetMachine(
-            this.machine,
-            {
-              type: 'anchor_update',
-              anchor,
-              dockedText: dockedMsg,
-              goodbyeText: this.petCopy.popoverGoodbye,
-            },
-            this.buildPetContext(),
-          );
-          this.machine = res.next;
-          if (res.emitBubble) {
-            this.showBubble(res.emitBubble, 2_800);
-          }
-          this.scheduleHitRegionsReport();
-        },
-        onCommand: (cmd) => {
-          if (cmd.action === 'hop_out') {
-            hopOutReceived = true;
-            if (this.readyFallbackRevealTimer) {
-              clearTimeout(this.readyFallbackRevealTimer);
-              this.readyFallbackRevealTimer = null;
+        if (mascotStore.customAvatar) {
+          await preloadCriticalMascotSprites([mascotStore.customAvatar]);
+        } else if (mascotStore.persona === 'mia') {
+          await miaCriticalDecodePromise;
+        } else {
+          const pack = await loadPersonaPetSprites(mascotStore.persona);
+          if (disposed) return;
+          await preloadCriticalMascotSprites(pack.entrance);
+        }
+        if (disposed) return;
+
+        const cleanupEvents = await mascotStore.subscribePetHostEvents({
+          onAnchor: (anchor) => {
+            if (!this.stageVisible) return;
+            if (anchor.recommendedDock) {
+              this.syncHostWindowPosition(
+                anchor.recommendedDock.logicalX,
+                anchor.recommendedDock.logicalY,
+              );
             }
-            if (this.returnSettleTimer) {
-              clearTimeout(this.returnSettleTimer);
-              this.returnSettleTimer = null;
-            }
-            if (!mascotStore.desktopState.active) {
-              mascotStore.syncDesktopStateFromHost({
-                ...mascotStore.desktopState,
-                active: true,
-                ready: true,
-              });
-            }
-            if (typeof cmd.targetLogicalX === 'number' && typeof cmd.targetLogicalY === 'number') {
-              this.windowPosLogical = { x: cmd.targetLogicalX, y: cmd.targetLogicalY };
-            }
-            const useReduced = Boolean(cmd.reducedMotion) || this.reducedMotion;
-            const stepped = stepPetMachine(
+            const dockedMsg =
+              anchor.recommendedDock?.edge === 'top_peek'
+                ? this.petCopy.popoverDockedTop
+                : this.petCopy.popoverDockedSide;
+            const res = stepPetMachine(
               this.machine,
               {
-                type: 'transition_phase',
-                phase: 'flying_out',
-                reason: mascotStore.departureReason,
+                type: 'anchor_update',
+                anchor,
+                dockedText: dockedMsg,
+                goodbyeText: this.petCopy.popoverGoodbye,
               },
               this.buildPetContext(),
             );
-            this.machine = stepped.next;
-            this.triggerEntranceReveal(useReduced);
-          } else if (cmd.action === 'return_home') {
-            void mascotStore.reloadFromStorage('kv');
-            const speech = formatReturnSpeech(mascotStore.returnReason, i18nStore.m);
-            const res = stepPetMachine(
+            this.machine = res.next;
+            if (res.emitBubble) {
+              this.showBubble(res.emitBubble, 2_800);
+            }
+            this.scheduleHitRegionsReport();
+          },
+          onCommand: (cmd) => {
+            if (cmd.action === 'hop_out') {
+              hopOutReceived = true;
+              if (this.readyFallbackRevealTimer) {
+                clearTimeout(this.readyFallbackRevealTimer);
+                this.readyFallbackRevealTimer = null;
+              }
+              if (this.returnSettleTimer) {
+                clearTimeout(this.returnSettleTimer);
+                this.returnSettleTimer = null;
+              }
+              if (!mascotStore.desktopState.active) {
+                mascotStore.syncDesktopStateFromHost({
+                  ...mascotStore.desktopState,
+                  active: true,
+                  ready: true,
+                });
+              }
+              if (
+                typeof cmd.targetLogicalX === 'number' &&
+                typeof cmd.targetLogicalY === 'number'
+              ) {
+                this.windowPosLogical = { x: cmd.targetLogicalX, y: cmd.targetLogicalY };
+              }
+              const useReduced = Boolean(cmd.reducedMotion) || this.reducedMotion;
+              const stepped = stepPetMachine(
+                this.machine,
+                {
+                  type: 'transition_phase',
+                  phase: 'flying_out',
+                  reason: mascotStore.departureReason,
+                },
+                this.buildPetContext(),
+              );
+              this.machine = stepped.next;
+              this.triggerEntranceReveal(useReduced);
+            } else if (cmd.action === 'return_home') {
+              void mascotStore.reloadFromStorage('kv');
+              const speech = formatReturnSpeech(mascotStore.returnReason, i18nStore.m);
+              const res = stepPetMachine(
+                this.machine,
+                { type: 'return_home', reason: mascotStore.returnReason, goodbyeText: speech },
+                this.buildPetContext(),
+              );
+              this.machine = res.next;
+              this.showBubble(res.emitBubble ?? speech, 1_800);
+              if (this.returnSettleTimer) clearTimeout(this.returnSettleTimer);
+              this.returnSettleTimer = setTimeout(() => {
+                this.returnSettleTimer = null;
+                if (!mascotStore.desktopState.active && this.machine.state === 'returning_home') {
+                  this.machine = stepPetMachine(
+                    this.machine,
+                    { type: 'transition_phase', phase: 'docked_home' },
+                    this.buildPetContext(),
+                  ).next;
+                }
+              }, RETURN_HOME_SETTLE_FALLBACK_MS);
+            }
+          },
+          onTransitionPhase: (payload) => {
+            const stepped = stepPetMachine(
               this.machine,
-              { type: 'return_home', reason: mascotStore.returnReason, goodbyeText: speech },
+              { type: 'transition_phase', phase: payload.phase, reason: payload.reason },
               this.buildPetContext(),
             );
-            this.machine = res.next;
-            this.showBubble(res.emitBubble ?? speech, 1_800);
-            if (this.returnSettleTimer) clearTimeout(this.returnSettleTimer);
-            this.returnSettleTimer = setTimeout(() => {
-              this.returnSettleTimer = null;
-              if (!mascotStore.desktopState.active && this.machine.state === 'returning_home') {
-                this.machine = stepPetMachine(
-                  this.machine,
-                  { type: 'transition_phase', phase: 'docked_home' },
-                  this.buildPetContext(),
-                ).next;
+            this.machine = stepped.next;
+
+            if (payload.phase === 'landed') {
+              if (this.entranceStage === 'hidden') {
+                this.triggerEntranceReveal(Boolean(payload.reducedMotion) || this.reducedMotion);
               }
-            }, RETURN_HOME_SETTLE_FALLBACK_MS);
-          }
-        },
-        onTransitionPhase: (payload) => {
-          const stepped = stepPetMachine(
-            this.machine,
-            { type: 'transition_phase', phase: payload.phase, reason: payload.reason },
-            this.buildPetContext(),
-          );
-          this.machine = stepped.next;
-
-          if (payload.phase === 'landed') {
-            if (this.entranceStage === 'hidden') {
-              this.triggerEntranceReveal(Boolean(payload.reducedMotion) || this.reducedMotion);
-            }
-            this.playLandingArrival(true);
-          } else if (payload.phase === 'returning') {
-            const reason = isMascotReturnReason(payload.reason)
-              ? payload.reason
-              : mascotStore.returnReason;
-            const speech = formatReturnSpeech(reason, i18nStore.m);
-            this.showBubble(speech, 1_800);
-            this.spawnParticles('sparkles', 5);
-          } else if (payload.phase === 'docked_home' && this.returnSettleTimer) {
-            clearTimeout(this.returnSettleTimer);
-            this.returnSettleTimer = null;
-          }
-        },
-        onNearHomeSlot: (payload) => {
-          if (!this.stageVisible) return;
-          const near = Boolean(payload.near);
-          const entered = !this.nearHomeSlotDrag && near;
-          this.nearHomeSlotDrag = near;
-          if (entered) {
-            this.showBubble(this.storyCopy.interactions.dragNearHomeBubble, 2_400);
-            this.spawnParticles('sparkles', 4);
-          }
-        },
-      });
-
-      if (disposed) {
-        cleanupEvents();
-        return;
-      }
-      unlistenHostEvents = cleanupEvents;
-
-      await tick();
-      if (disposed) return;
-
-      const hostState = await mascotStore.notifyPetWindowReady();
-      if (disposed) return;
-      if (hostState) {
-        if (typeof hostState.logicalX === 'number' && typeof hostState.logicalY === 'number') {
-          this.windowPosLogical = { x: hostState.logicalX, y: hostState.logicalY };
-        }
-        if (hostState.active && !hopOutReceived && this.entranceStage === 'hidden') {
-          // 正常握手时 hop_out 事件在下一微任务到达并取消本定时器；仅当超时兜底已先显窗时接管入场。
-          if (this.readyFallbackRevealTimer) clearTimeout(this.readyFallbackRevealTimer);
-          this.readyFallbackRevealTimer = setTimeout(() => {
-            this.readyFallbackRevealTimer = null;
-            if (
-              !disposed &&
-              !hopOutReceived &&
-              this.entranceStage === 'hidden' &&
-              mascotStore.desktopState.active
-            ) {
-              this.triggerEntranceReveal(this.reducedMotion);
               this.playLandingArrival(true);
+            } else if (payload.phase === 'returning') {
+              const reason = isMascotReturnReason(payload.reason)
+                ? payload.reason
+                : mascotStore.returnReason;
+              const speech = formatReturnSpeech(reason, i18nStore.m);
+              this.showBubble(speech, 1_800);
+              this.spawnParticles('sparkles', 5);
+            } else if (payload.phase === 'docked_home' && this.returnSettleTimer) {
+              clearTimeout(this.returnSettleTimer);
+              this.returnSettleTimer = null;
             }
-          }, 120);
+          },
+          onNearHomeSlot: (payload) => {
+            if (!this.stageVisible) return;
+            const near = Boolean(payload.near);
+            const entered = !this.nearHomeSlotDrag && near;
+            this.nearHomeSlotDrag = near;
+            if (entered) {
+              this.showBubble(this.storyCopy.interactions.dragNearHomeBubble, 2_400);
+              this.spawnParticles('sparkles', 4);
+            }
+          },
+        });
+
+        if (disposed) {
+          cleanupEvents();
+          return;
         }
-      } else if (!this.tauriRuntime) {
-        this.scheduleHitRegionsReport();
-        this.scheduleDeferredSpritePredecode();
+        unlistenHostEvents = cleanupEvents;
+
+        await tick();
+        if (disposed) return;
+
+        const hostState = await mascotStore.notifyPetWindowReady();
+        if (disposed) return;
+        if (hostState) {
+          if (typeof hostState.logicalX === 'number' && typeof hostState.logicalY === 'number') {
+            this.windowPosLogical = { x: hostState.logicalX, y: hostState.logicalY };
+          }
+          if (hostState.active && !hopOutReceived && this.entranceStage === 'hidden') {
+            // 正常握手时 hop_out 事件在下一微任务到达并取消本定时器；仅当超时兜底已先显窗时接管入场。
+            if (this.readyFallbackRevealTimer) clearTimeout(this.readyFallbackRevealTimer);
+            this.readyFallbackRevealTimer = setTimeout(() => {
+              this.readyFallbackRevealTimer = null;
+              if (
+                !disposed &&
+                !hopOutReceived &&
+                this.entranceStage === 'hidden' &&
+                mascotStore.desktopState.active
+              ) {
+                this.triggerEntranceReveal(this.reducedMotion);
+                this.playLandingArrival(true);
+              }
+            }, 120);
+          }
+        } else if (!this.tauriRuntime) {
+          this.scheduleHitRegionsReport();
+          this.scheduleDeferredSpritePredecode();
+        }
+      } catch (err) {
+        if (!disposed) {
+          const msg = err instanceof Error ? err.message : String(err);
+          console.warn('[MascotPetController] mount failed:', msg);
+        }
       }
     })();
 
@@ -853,13 +826,20 @@ export class MascotPetController {
       }
     };
 
+    const handleWindowResize = () => {
+      this.charHitRect = null;
+    };
+
     document.addEventListener('pointerdown', handleGlobalPointerDown);
     window.addEventListener('keydown', handleKeydown);
+    window.addEventListener('resize', handleWindowResize);
 
     return () => {
       disposed = true;
+      this.charHitRect = null;
       document.removeEventListener('pointerdown', handleGlobalPointerDown);
       window.removeEventListener('keydown', handleKeydown);
+      window.removeEventListener('resize', handleWindowResize);
       this.cancelEntranceAnimation();
       if (this.cancelIdlePredecode) {
         this.cancelIdlePredecode();
@@ -1035,9 +1015,12 @@ export class MascotPetController {
   };
 
   handleCharacterPointerMove = (event: PointerEvent): void => {
-    // 轻追视线（未拖拽时）
+    // 轻追视线（未拖拽时复用缓存 DOMRect，避免悬浮 pointermove 连续回流）
     if (!this.pointerDrag && !this.reducedMotion && this.charHitEl) {
-      const r = this.charHitEl.getBoundingClientRect();
+      if (!this.charHitRect) {
+        this.charHitRect = this.charHitEl.getBoundingClientRect();
+      }
+      const r = this.charHitRect;
       if (r.width > 0 && r.height > 0) {
         this.gazeX = ((event.clientX - r.left) / r.width - 0.5) * 3.6;
         this.gazeY = ((event.clientY - r.top) / r.height - 0.5) * 2.4;
@@ -1152,6 +1135,7 @@ export class MascotPetController {
   };
 
   handleCharacterPointerLeave = (): void => {
+    this.charHitRect = null;
     this.gazeX = 0;
     this.gazeY = 0;
   };

@@ -39,6 +39,7 @@ function writePersistedMotionStyle(id: MotionStyleId): void {
 
 export class MotionStore {
   private readonly registry: MotionRegistry;
+  private storageListenerBound = false;
 
   styleId = $state<MotionStyleId>(DEFAULT_MOTION_STYLE_ID);
   /** 仅用于 DevLab / 单元测试显式手动覆盖；默认恒为 false，绝不因 OS/WebView reduced-motion 静默降级用户效果。 */
@@ -49,11 +50,25 @@ export class MotionStore {
     this.registry.resolve(this.effectiveStyleId),
   );
 
+  private readonly handleStorageEvent = (event: StorageEvent): void => {
+    if (event.key !== null && event.key !== MOTION_STYLE_STORAGE_KEY) return;
+    const raw = event.newValue;
+    const next = raw && this.registry.has(raw) ? raw : DEFAULT_MOTION_STYLE_ID;
+    if (next !== this.styleId) {
+      this.styleId = next;
+      this.applyDocumentAttribute();
+    }
+  };
+
   constructor(registry: MotionRegistry = motionRegistry) {
     this.registry = registry;
     this.styleId = readPersistedMotionStyle(registry);
     this.reducedMotion = false;
     this.applyDocumentAttribute();
+    if (typeof window !== 'undefined') {
+      window.addEventListener('storage', this.handleStorageEvent);
+      this.storageListenerBound = true;
+    }
   }
 
   applyDocumentAttribute(): void {
@@ -79,7 +94,10 @@ export class MotionStore {
   }
 
   destroy(): void {
-    // 效果优先策略不挂载 OS reduced-motion 自动降级监听，保留显式生命周期钩子。
+    if (this.storageListenerBound && typeof window !== 'undefined') {
+      window.removeEventListener('storage', this.handleStorageEvent);
+      this.storageListenerBound = false;
+    }
   }
 }
 

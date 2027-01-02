@@ -57,6 +57,20 @@ export function isMobileTabId(value: unknown): value is MobileTabId {
   return typeof value === 'string' && VALID_MOBILE_TAB_IDS.has(value);
 }
 
+function detectIosFromNavigator(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const nav = navigator as {
+    userAgent?: string;
+    userAgentData?: { platform?: string };
+    maxTouchPoints?: number;
+  };
+  const hint = (nav.userAgentData?.platform ?? '').trim().toLowerCase();
+  if (hint === 'ios' || hint === 'iphone' || hint === 'ipad') return true;
+  const ua = nav.userAgent ?? '';
+  if (/\b(?:iPhone|iPad|iPod)\b/i.test(ua)) return true;
+  return /\bMacintosh\b/i.test(ua) && (nav.maxTouchPoints ?? 0) > 1;
+}
+
 /**
  * 原生 iOS 液态玻璃底栏（`UITabBarController`）的唯一 Tauri IPC 网关，
  * 确保 `@tauri-apps/api/*` 严格收口在 `lib/transport*.ts` 白名单边界内。
@@ -65,8 +79,12 @@ export function createTauriNativeIosTabBarBridge(): NativeIosTabBarBridge {
   return {
     isNativeIosRuntime(platformOs?: string): boolean {
       if (!isTauriRuntime()) return false;
-      const os = (platformOs ?? inferInitialPlatformOs()).trim().toLowerCase();
-      return os === 'ios';
+      if (platformOs !== undefined) {
+        return platformOs.trim().toLowerCase() === 'ios';
+      }
+      const inferred = inferInitialPlatformOs();
+      if (inferred !== 'unknown') return false;
+      return detectIosFromNavigator();
     },
     getCapabilities(): Promise<NativeIosTabBarCapabilities> {
       return invoke<NativeIosTabBarCapabilities>('get_ios_native_tabbar_capabilities');

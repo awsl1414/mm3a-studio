@@ -1,6 +1,8 @@
 import type { StudioTransport } from '../transport';
 import type {
   MaintenanceReportDto,
+  StorageAiConversationDto,
+  StorageAiMessageDto,
   StorageChangedEventDto,
   StorageCommunityFavoriteEntryDto,
   StorageCustomTargetCurveDto,
@@ -390,6 +392,27 @@ export function createStorageHandlers(ctx: MockContext): StorageHandlers {
           throw makeError('INVALID_ARGS', 'Positive preGainDb rejected', {
             reason: 'storage_invalid_input',
           });
+      const rawConvs = Array.isArray(parsed.aiConversations)
+        ? (parsed.aiConversations as Array<
+            StorageAiConversationDto & { messages?: StorageAiMessageDto[] }
+          >)
+        : [];
+      let aiConversationsApplied = 0;
+      let aiMessagesApplied = 0;
+      for (const item of rawConvs) {
+        if (!item || typeof item.id !== 'string' || !item.id) continue;
+        const { messages, ...conv } = item;
+        const existing = ctx.storageAiConversations.get(conv.id);
+        if (m === 'replace_all' || !existing || conv.updatedAt > existing.updatedAt) {
+          ctx.storageAiConversations.set(conv.id, clone(conv));
+          aiConversationsApplied += 1;
+          if (Array.isArray(messages)) {
+            const clonedMsgs = clone(messages);
+            ctx.storageAiMessages.set(conv.id, clonedMsgs);
+            aiMessagesApplied += clonedMsgs.length;
+          }
+        }
+      }
       const out: StorageImportReportDto = {
         peqProfilesApplied: mergeByTime(
           ctx.storagePeqProfiles,
@@ -425,8 +448,8 @@ export function createStorageHandlers(ctx: MockContext): StorageHandlers {
           (f) => f.presetId,
           (f) => f.syncedAt,
         ),
-        aiConversationsApplied: 0,
-        aiMessagesApplied: 0,
+        aiConversationsApplied,
+        aiMessagesApplied,
         kvEntriesApplied: 0,
         kvEntriesRedactedSkipped: 0,
         backupPath: null,

@@ -167,18 +167,17 @@ export function computeBiquadCoeffs(band: PeqBandLike, sampleRateHz: number): Bi
     band.filter_type === 'Off' ||
     !Number.isFinite(sampleRateHz) ||
     sampleRateHz <= 0 ||
+    !Number.isFinite(band.freq_hz) ||
     !Number.isFinite(band.q) ||
     !Number.isFinite(band.gain_db) ||
-    band.q <= 0
+    band.q <= 0 ||
+    band.freq_hz <= 0 ||
+    band.freq_hz >= sampleRateHz * RBJ_NYQUIST_GUARD_RATIO
   ) {
     return BYPASS_COEFFS;
   }
 
   const f0 = band.freq_hz;
-  if (f0 <= 0 || f0 >= sampleRateHz * RBJ_NYQUIST_GUARD_RATIO) {
-    return BYPASS_COEFFS;
-  }
-
   if (
     (band.filter_type === 'Peaking' ||
       band.filter_type === 'LowShelf' ||
@@ -193,6 +192,7 @@ export function computeBiquadCoeffs(band: PeqBandLike, sampleRateHz: number): Bi
   const sinW0 = Math.sin(w0);
   const alpha = sinW0 / (2 * band.q);
   const a = 10 ** (band.gain_db / RBJ_GAIN_DB_DIVISOR);
+  if (!Number.isFinite(a) || a <= 0) return BYPASS_COEFFS;
 
   let b0 = 1;
   let b1 = 0;
@@ -250,13 +250,9 @@ export function computeBiquadCoeffs(band: PeqBandLike, sampleRateHz: number): Bi
       return BYPASS_COEFFS;
   }
 
-  return {
-    b0: b0 / a0,
-    b1: b1 / a0,
-    b2: b2 / a0,
-    a1: a1 / a0,
-    a2: a2 / a0,
-  };
+  if (!Number.isFinite(a0) || Math.abs(a0) <= 1e-12) return BYPASS_COEFFS;
+  const out = { b0: b0 / a0, b1: b1 / a0, b2: b2 / a0, a1: a1 / a0, a2: a2 / a0 };
+  return Object.values(out).every(Number.isFinite) ? out : BYPASS_COEFFS;
 }
 
 /** 使用预计算三角值求取单点 Biquad 幅频响应（dB），避免热循环重复 trig 运算。 */
@@ -374,13 +370,12 @@ export class PeqBandDeltaCache {
     const lut = this.lut;
     const { cosW, sinW, cos2W, sin2W } = lut;
     let recomputed = 0;
+    let needsResum = false;
 
     for (let b = 0; b < bands.length; b++) {
       const band = bands[b];
       const nextKey = buildBandSignature(band);
-      if (nextKey === this.bandKeys[b]) {
-        continue;
-      }
+      if (nextKey === this.bandKeys[b]) continue;
       this.bandKeys[b] = nextKey;
       recomputed += 1;
 
@@ -390,21 +385,22 @@ export class PeqBandDeltaCache {
         for (let i = 0; i < safeCount; i++) {
           this.totalPeqDb[i] -= resp[i];
           resp[i] = 0;
+          if (!Number.isFinite(this.totalPeqDb[i])) needsResum = true;
         }
       } else {
         for (let i = 0; i < safeCount; i++) {
-          const nextDb = biquadMagnitudeDbFromTrig(coeffs, cosW[i], sinW[i], cos2W[i], sin2W[i]);
+          const rawDb = biquadMagnitudeDbFromTrig(coeffs, cosW[i], sinW[i], cos2W[i], sin2W[i]);
+          const nextDb = Number.isFinite(rawDb) ? rawDb : 0;
           this.totalPeqDb[i] += nextDb - resp[i];
           resp[i] = nextDb;
+          if (!Number.isFinite(this.totalPeqDb[i])) needsResum = true;
         }
       }
     }
 
     if (recomputed > 0) {
       this.incrementalOpsSinceResum += recomputed;
-      if (this.incrementalOpsSinceResum >= 128) {
-        this.resumTotal();
-      }
+      if (needsResum || this.incrementalOpsSinceResum >= 128) this.resumTotal();
     }
 
     this._lastRecomputedBandCount = recomputed;

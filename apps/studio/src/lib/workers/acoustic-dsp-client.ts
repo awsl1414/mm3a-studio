@@ -24,11 +24,11 @@ export interface WorkerLike {
   postMessage: (message: AcousticDspWorkerRequest, transfer?: Transferable[]) => void;
   terminate: () => void;
   addEventListener: (
-    type: 'message' | 'error',
+    type: 'message' | 'error' | 'messageerror',
     listener: (event: MessageEvent<AcousticDspWorkerResponse> | ErrorEvent) => void,
   ) => void;
   removeEventListener: (
-    type: 'message' | 'error',
+    type: 'message' | 'error' | 'messageerror',
     listener: (event: MessageEvent<AcousticDspWorkerResponse> | ErrorEvent) => void,
   ) => void;
 }
@@ -83,9 +83,10 @@ export interface ParseFrAsyncResult {
 }
 
 export class AcousticDspClient {
+  private static readonly MAX_CONSECUTIVE_WORKER_ERRORS = 3;
   private readonly factory: WorkerFactory;
   private worker: WorkerLike | null = null;
-  private workerFailed = false;
+  private consecutiveWorkerErrors = 0;
   private nextRequestId = 1;
   private readonly pending = new Map<number, PendingRequest>();
 
@@ -94,6 +95,7 @@ export class AcousticDspClient {
   ): void => {
     const data = (event as MessageEvent<AcousticDspWorkerResponse>).data;
     if (!data || typeof data.requestId !== 'number') return;
+    this.consecutiveWorkerErrors = 0;
     const entry = this.pending.get(data.requestId);
     if (!entry) return;
 
@@ -128,7 +130,7 @@ export class AcousticDspClient {
       'message' in event && typeof event.message === 'string' && event.message
         ? event.message
         : 'Acoustic DSP worker encountered an unexpected error.';
-    this.workerFailed = true;
+    this.consecutiveWorkerErrors += 1;
     this.rejectAllPending(new Error(message));
     this.disposeWorkerInstance();
   };
@@ -143,11 +145,14 @@ export class AcousticDspClient {
 
   private ensureWorker(): WorkerLike | null {
     if (this.worker) return this.worker;
-    if (this.workerFailed) return null;
+    if (this.consecutiveWorkerErrors >= AcousticDspClient.MAX_CONSECUTIVE_WORKER_ERRORS) {
+      return null;
+    }
     const created = this.factory();
     if (!created) return null;
     created.addEventListener('message', this.handleMessage);
     created.addEventListener('error', this.handleError);
+    created.addEventListener('messageerror', this.handleError);
     this.worker = created;
     return created;
   }
@@ -157,6 +162,7 @@ export class AcousticDspClient {
     try {
       this.worker.removeEventListener('message', this.handleMessage);
       this.worker.removeEventListener('error', this.handleError);
+      this.worker.removeEventListener('messageerror', this.handleError);
       this.worker.terminate();
     } catch {
       // 销毁阶段忽略已关闭 Worker 异常
@@ -252,7 +258,13 @@ export class AcousticDspClient {
         config: { ...signals.config },
         options: options?.analysisOptions ? { ...options.analysisOptions } : undefined,
       };
-      worker.postMessage(request, transferables);
+      try {
+        worker.postMessage(request, transferables);
+      } catch (err) {
+        this.pending.delete(requestId);
+        cleanupAbort?.();
+        reject(err);
+      }
     });
   }
 
@@ -295,17 +307,24 @@ export class AcousticDspClient {
         cleanupAbort,
       });
 
-      worker.postMessage({
-        type: 'parse_fr_text',
-        requestId,
-        text,
-      });
+      try {
+        worker.postMessage({
+          type: 'parse_fr_text',
+          requestId,
+          text,
+        });
+      } catch (err) {
+        this.pending.delete(requestId);
+        cleanupAbort?.();
+        reject(err);
+      }
     });
   }
 
   dispose(): void {
     this.rejectAllPending(createAbortError(false));
     this.disposeWorkerInstance();
+    this.consecutiveWorkerErrors = 0;
   }
 }
 

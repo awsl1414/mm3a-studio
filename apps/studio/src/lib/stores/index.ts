@@ -71,7 +71,7 @@ export const otaStore = new OtaStore({
 export const storageBackupStore = new StorageBackupStore();
 export const notificationsStore = new NotificationsStore();
 export const updaterStore = new AppUpdaterStore({
-  isOtaInProgress: () => otaStore.isOtaActive || otaStore.isPostCommitHolding,
+  isOtaInProgress: () => otaStore.isOtaLocked,
   onPreferencesSynced: (prefs) => {
     themeStore.appUpdate = { ...prefs };
   },
@@ -86,6 +86,7 @@ export const communityStore = new CommunityStore({
     preGainDb: deviceStore.snapshot.preGainDb,
   }),
   getSampleRateHz: () => deviceStore.snapshot.stream.sampleRateHz,
+  getMaxPeqBands: () => deviceStore.snapshot.capabilities.max_peq_bands,
   shouldPersistPeqProfile: () =>
     deviceStore.getSwitchPersistenceMode('peq_profile') === 'persistent',
   applyPeqBandsToDevice: (bands, preGainDb, persist, title, presetId) =>
@@ -94,6 +95,8 @@ export const communityStore = new CommunityStore({
 
 export const debugStore = new DebugStore({
   logs: logsStore,
+  isOtaLocked: () => deviceStore.isOtaLocked || otaStore.isOtaLocked,
+  canWriteI2c: () => deviceStore.canUseUsbDebug && !otaStore.isOtaLocked,
   onError: (err) => deviceStore.reportError(err),
   onSuccessClearError: () => deviceStore.clearError(),
   onNotice: (notice) => deviceStore.notify(notice),
@@ -202,6 +205,7 @@ export const deviceStore = new DeviceStore({
   community: communityStore,
   debug: debugStore,
   linuxUsb: linuxUsbStore,
+  isExternalOtaLocked: () => otaStore.isOtaLocked,
   onPreferencesSynced: (prefs) => {
     if (skipInitialPreviewSync && deviceStore.isPreviewMode) {
       return;
@@ -316,6 +320,7 @@ export async function mountStudioStores(windowKind: StudioWindowKind = 'main'): 
       void Promise.allSettled(deferredTasks).then(() => {
         if (gen !== mountGeneration) {
           automationStore.destroy();
+          ambientStore.destroy();
           eqWorkbenchStore.destroy();
           aiStore.destroy();
           updaterStore.destroy();

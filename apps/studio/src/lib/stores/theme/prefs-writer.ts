@@ -26,6 +26,7 @@ export class ThemePrefsWriter {
   private writesInFlight = 0;
   private deferredBroadcast: VisualPreferencesDto | null = null;
   private lastResolvedSynced: VisualPreferencesDto | null = null;
+  private latestCommittedSynced: VisualPreferencesDto | null = null;
   private lastWriteSucceeded = false;
   private readonly inFlightPayloadSigs = new Set<string>();
 
@@ -48,8 +49,18 @@ export class ThemePrefsWriter {
   reset(): void {
     this.deferredBroadcast = null;
     this.lastResolvedSynced = null;
+    this.latestCommittedSynced = null;
     this.lastWriteSucceeded = false;
     this.inFlightPayloadSigs.clear();
+  }
+
+  private pickHigherRevision(
+    a: VisualPreferencesDto | null,
+    b: VisualPreferencesDto | null,
+  ): VisualPreferencesDto | null {
+    if (!a) return b;
+    if (!b) return a;
+    return getPreferencesRevision(a) >= getPreferencesRevision(b) ? a : b;
   }
 
   async run(
@@ -66,6 +77,13 @@ export class ThemePrefsWriter {
     this.writesInFlight += 1;
     try {
       const synced = await invokeWrite(transport);
+      // 即使已有更新的并发写入在途，仍记录本次已落盘的最高 revision，避免后续写入失败时回滚倒退过本次提交。
+      if (
+        !this.latestCommittedSynced ||
+        getPreferencesRevision(synced) >= getPreferencesRevision(this.latestCommittedSynced)
+      ) {
+        this.latestCommittedSynced = synced;
+      }
       if (seq === this.writeSeq) {
         this.lastWriteSucceeded = true;
         this.lastResolvedSynced = synced;
@@ -78,12 +96,9 @@ export class ThemePrefsWriter {
       if (seq === this.writeSeq) {
         this.lastWriteSucceeded = false;
         this.cb.onError(normalized);
-        const authoritative = getAuthoritative();
+        const baseline = this.pickHigherRevision(this.latestCommittedSynced, getAuthoritative());
         const deferred = this.deferredBroadcast;
-        const target =
-          deferred && getPreferencesRevision(deferred) >= getPreferencesRevision(authoritative)
-            ? deferred
-            : (authoritative ?? deferred ?? rollbackFallback);
+        const target = this.pickHigherRevision(deferred, baseline) ?? rollbackFallback;
         this.deferredBroadcast = null;
         if (target) this.cb.onRollback(target);
       }
@@ -92,10 +107,11 @@ export class ThemePrefsWriter {
       if (this.writesInFlight === 0) {
         this.inFlightPayloadSigs.clear();
         const deferred = this.deferredBroadcast;
-        const synced = this.lastResolvedSynced;
+        const synced = this.pickHigherRevision(this.lastResolvedSynced, this.latestCommittedSynced);
         const succeeded = this.lastWriteSucceeded;
         this.deferredBroadcast = null;
         this.lastResolvedSynced = null;
+        this.latestCommittedSynced = null;
         this.lastWriteSucceeded = false;
         if (deferred) {
           const deferredRev = getPreferencesRevision(deferred);

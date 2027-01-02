@@ -477,8 +477,10 @@ export class MascotStore {
               if (gen !== this.syncGeneration) return;
               this.syncDesktopStateFromHost(current);
             })
-            .catch(() => {
-              // 移动端或不支持桌宠的宿主环境保持默认未激活态。
+            .catch((err) => {
+              const normalized = normalizeCommandError(err);
+              if (normalized.code !== 'UNSUPPORTED_CAPABILITY')
+                this.recordStorageError('getDesktopMascotState', err);
             })
         : Promise.resolve(),
     ]);
@@ -766,12 +768,15 @@ export class MascotStore {
           dockedToPopover: false,
           dockEdge: null,
         };
+        void this.recallFromDesktop({ reason: 'pure_monitor' }).catch((err) =>
+          this.recordStorageError('recallPureMonitor', err),
+        );
       }
     }
   }
 
   togglePureMonitorMode(): void {
-    this.themeStore?.togglePureMonitorMode();
+    this.setPureMonitorMode(!this.pureMonitorMode);
   }
 
   setCustomAvatar(dataUrl: string | null): boolean {
@@ -793,8 +798,9 @@ export class MascotStore {
     } else if (this.transport?.storagePutAssetBlob) {
       void this.transport
         .storagePutAssetBlob(ASSISTANT_AVATAR_BLOB_ID, 'assistant_avatar', dataUrl)
-        .catch(() => {
+        .catch((err) => {
           this.standaloneAvatarError = 'storage_write_failed';
+          this.recordStorageError('putAssistantAvatar', err);
         });
     }
     return true;
@@ -850,34 +856,20 @@ export class MascotStore {
     this.transitionSeq += 1;
     this.kvReloadGate.invalidate();
     this.avatarReloadGate.invalidate();
-    if (this.tapTimer) {
-      clearTimeout(this.tapTimer);
-      this.tapTimer = null;
-    }
-    if (this.landedNoticeTimer) {
-      clearTimeout(this.landedNoticeTimer);
-      this.landedNoticeTimer = null;
-    }
-    if (this.phaseSettleTimer) {
-      clearTimeout(this.phaseSettleTimer);
-      this.phaseSettleTimer = null;
-    }
-    if (this.unlistenState) {
-      this.unlistenState();
-      this.unlistenState = null;
-    }
-    if (this.unlistenTransitionPhase) {
-      this.unlistenTransitionPhase();
-      this.unlistenTransitionPhase = null;
-    }
-    if (this.unlistenNearHomeSlot) {
-      this.unlistenNearHomeSlot();
-      this.unlistenNearHomeSlot = null;
-    }
-    if (this.unlistenStorageChanged) {
-      this.unlistenStorageChanged();
-      this.unlistenStorageChanged = null;
-    }
+    if (this.tapTimer) clearTimeout(this.tapTimer);
+    if (this.landedNoticeTimer) clearTimeout(this.landedNoticeTimer);
+    if (this.phaseSettleTimer) clearTimeout(this.phaseSettleTimer);
+    this.tapTimer = null;
+    this.landedNoticeTimer = null;
+    this.phaseSettleTimer = null;
+    this.unlistenState?.();
+    this.unlistenTransitionPhase?.();
+    this.unlistenNearHomeSlot?.();
+    this.unlistenStorageChanged?.();
+    this.unlistenState = null;
+    this.unlistenTransitionPhase = null;
+    this.unlistenNearHomeSlot = null;
+    this.unlistenStorageChanged = null;
     this.transport = null;
     this.tapActive = false;
     this.nearHomeSlot = false;
