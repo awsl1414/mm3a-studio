@@ -394,20 +394,32 @@ def ensure_stock_xcod(fot_path: Path, cache_dir: Path) -> tuple[Path, bytes, str
     return xcod_path, xcod_bytes, fot_img.fot_sha256
 
 
+_HEX_DIGITS = frozenset("0123456789abcdefABCDEF")
+
+
+def _decode_strict_hex(value: object, field_name: str, patch_id: object) -> bytes:
+    if not isinstance(value, str):
+        raise ValueError(f"补丁 {patch_id} 缺少或非法的字符串字段 {field_name}")
+    if len(value) % 2 != 0 or any(ch not in _HEX_DIGITS for ch in value):
+        raise ValueError(f"补丁 {patch_id} 字段 {field_name} 非合法偶数位十六进制字符串：{value!r}")
+    return bytes.fromhex(value)
+
+
 def apply_patch_bundle_to_xcod(stock_xcod: bytes, bundle_path: Path) -> bytes:
-    """将 firmware/patches/bundles/<profile>.json 确定性补丁增量应用到原厂 XCOD（校验 expectBytes）。"""
+    """将 firmware/patches/bundles/<profile>.json 确定性补丁增量应用到原厂 XCOD（校验 expectBytesHex）。"""
     spec = json.loads(bundle_path.read_text(encoding="utf-8"))
     patched = bytearray(stock_xcod)
     for entry in spec.get("patches", []):
+        patch_id = entry.get("id")
         off = int(entry["xcodOffset"])
-        expect = bytes(entry["expectBytes"])
-        patch = bytes(entry["patchBytes"])
+        expect = _decode_strict_hex(entry.get("expectBytesHex"), "expectBytesHex", patch_id)
+        patch = _decode_strict_hex(entry.get("patchBytesHex"), "patchBytesHex", patch_id)
         if len(expect) != len(patch):
-            raise ValueError(f"补丁 {entry.get('id')} expectBytes/patchBytes 长度不一致")
+            raise ValueError(f"补丁 {patch_id} expectBytesHex/patchBytesHex 长度不一致")
         actual = bytes(patched[off : off + len(expect)])
         if actual != expect:
             raise ValueError(
-                f"补丁 {entry.get('id')} @ {off:#x} expectBytes 不匹配："
+                f"补丁 {patch_id} @ {off:#x} expectBytesHex 不匹配："
                 f"期望 {expect.hex()}，实际 {actual.hex()}"
             )
         patched[off : off + len(patch)] = patch

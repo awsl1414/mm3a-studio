@@ -55,17 +55,19 @@ const ACM_PROTECTED_TABLE_INTERIORS: [(usize, usize); 4] = [
 
 /// 单条声明式 `XCOD` 字节级补丁块（带原字节 `expect_bytes` 防盲打核验）。
 ///
-/// 通过 `serde(alias = ...)` 同时兼容 Python `build_patch.py --export-bundle` 导出的
-/// `camelCase` JSON 与 Rust 原生 `snake_case` JSON。
+/// JSON 契约仅以小写十六进制字符串 `expectBytesHex` / `patchBytesHex` 作为唯一真相源，
+/// Rust 结构体保留 `Vec<u8>` 字段以维持调用侧人体工学，并在 serde 边界严格 fail-closed 校验。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct PatchChunk {
     pub id: String,
     #[serde(alias = "xcodOffset")]
     pub xcod_offset: u32,
-    #[serde(alias = "expectBytes")]
+    #[serde(rename = "expectBytesHex", with = "crate::crypto::serde_hex")]
+    #[cfg_attr(feature = "schemars", schemars(with = "String"))]
     pub expect_bytes: Vec<u8>,
-    #[serde(alias = "patchBytes")]
+    #[serde(rename = "patchBytesHex", with = "crate::crypto::serde_hex")]
+    #[cfg_attr(feature = "schemars", schemars(with = "String"))]
     pub patch_bytes: Vec<u8>,
 }
 

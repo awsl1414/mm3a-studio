@@ -8,6 +8,7 @@ import io
 import json
 from pathlib import Path
 import struct
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -667,10 +668,10 @@ Idx Name              Size     VMA      Type
             self.assertIn("C20", b1["requiredCaves"], f"{pname} 必须启用全三档共享洞位 C20")
             biquad_safe_hook = anchors["peq_18band_biquad_safe"]
             self.assertEqual(biquad_safe_hook["xcodOffset"], 0x026918)
-            self.assertEqual(len(biquad_safe_hook["patchBytes"]), 4)
+            self.assertEqual(len(bytes.fromhex(biquad_safe_hook["patchBytesHex"])), 4)
             cm_save_safe_hook = anchors["peq_cm_save_800_safe"]
             self.assertEqual(cm_save_safe_hook["xcodOffset"], 0x0269A2)
-            self.assertEqual(len(cm_save_safe_hook["patchBytes"]), 4)
+            self.assertEqual(len(bytes.fromhex(cm_save_safe_hook["patchBytesHex"])), 4)
             c19_hex = "".join(
                 chunk["patchBytesHex"] for chunk in b1["patches"] if chunk.get("cave") == "C19"
             )
@@ -684,14 +685,14 @@ Idx Name              Size     VMA      Type
                     self.assertNotIn(isolated_cave, b1["requiredCaves"])
             hard_rst = anchors["ota_wdt_hard_reset"]
             self.assertEqual(hard_rst["xcodOffset"], 0x01B6CA)
-            self.assertEqual(len(hard_rst["patchBytes"]), 14)
+            self.assertEqual(len(bytes.fromhex(hard_rst["patchBytesHex"])), 14)
             # 必须严格以 c.li a4,1 (0547) + sw a4,0x430(zero) (2328e042) + sw zero,0x444(zero) (23220044) 开头
             self.assertTrue(
                 hard_rst["patchBytesHex"].startswith("05472328e04223220044"),
                 f"{pname} .hook_01b6ca 未按 PICCONCLR=1 -> PICEN=0 顺序关中断：{hard_rst['patchBytesHex']}",
             )
             c3_chunks = [chunk for chunk in b1["patches"] if chunk.get("cave") == "C3"]
-            c3_total = sum(len(chunk["patchBytes"]) for chunk in c3_chunks)
+            c3_total = sum(len(bytes.fromhex(chunk["patchBytesHex"])) for chunk in c3_chunks)
             expected_c3 = 36 if pname == "v2-lite" else 488
             self.assertEqual(
                 c3_total,
@@ -705,26 +706,66 @@ Idx Name              Size     VMA      Type
                 c3_hex,
                 f"{pname} Cave C3 缺少 12 B RAM sw_reset_kick(4) 序列",
             )
+            hex_lower = set("0123456789abcdef")
             for chunk in b1["patches"]:
-                self.assertEqual(len(chunk["expectBytes"]), len(chunk["patchBytes"]))
-                self.assertEqual(bytes(chunk["patchBytes"]).hex(), chunk["patchBytesHex"])
+                self.assertNotIn("expectBytes", chunk, f"{pname} {chunk['id']} 不得再导出冗余整数数组 expectBytes")
+                self.assertNotIn("patchBytes", chunk, f"{pname} {chunk['id']} 不得再导出冗余整数数组 patchBytes")
+                exp_hex = chunk["expectBytesHex"]
+                pat_hex = chunk["patchBytesHex"]
+                self.assertIsInstance(exp_hex, str)
+                self.assertIsInstance(pat_hex, str)
+                self.assertEqual(len(exp_hex) % 2, 0)
+                self.assertEqual(len(pat_hex) % 2, 0)
+                self.assertEqual(len(exp_hex), len(pat_hex))
+                self.assertGreater(len(pat_hex), 0)
+                self.assertTrue(all(ch in hex_lower for ch in exp_hex), f"expectBytesHex 必须为小写十六进制：{exp_hex!r}")
+                self.assertTrue(all(ch in hex_lower for ch in pat_hex), f"patchBytesHex 必须为小写十六进制：{pat_hex!r}")
 
-        # CLI 纯导出模式无需 --baseline
+        # CLI 纯导出模式无需 --baseline，且新鲜导出 JSON 须原生通过 Biome 校验（零膨胀、零格式漂移）
         with tempfile.TemporaryDirectory() as td:
-            out_json = Path(td) / "bundle.json"
-            rc = build_patch.main(
-                [
+            exported_paths: list[Path] = []
+            for pname in ("v2-lite", "v2-full", "v2-debug"):
+                out_json = Path(td) / f"{pname}.json"
+                argv = [
                     "--profile",
-                    str(self.profiles_dir / "v2-full.toml"),
+                    str(self.profiles_dir / f"{pname}.toml"),
                     "--export-bundle",
                     str(out_json),
-                    "--xres-silent-pack",
                 ]
-            )
-            self.assertEqual(rc, 0)
-            loaded = json.loads(out_json.read_text(encoding="utf-8"))
+                if pname == "v2-full":
+                    argv.append("--xres-silent-pack")
+                rc = build_patch.main(argv)
+                self.assertEqual(rc, 0)
+                exported_paths.append(out_json)
+
+            loaded = json.loads((Path(td) / "v2-full.json").read_text(encoding="utf-8"))
             self.assertEqual(loaded["profileId"], "v2-full")
             self.assertTrue(loaded["enableXresSilentPack"])
+            for chunk in loaded["patches"]:
+                self.assertNotIn("expectBytes", chunk)
+                self.assertNotIn("patchBytes", chunk)
+
+            biome_bin = REPO_ROOT / "node_modules" / ".bin" / ("biome.exe" if sys.platform == "win32" else "biome")
+            if biome_bin.is_file():
+                proc = subprocess.run(
+                    [
+                        str(biome_bin),
+                        "check",
+                        "--error-on-warnings",
+                        "--config-path",
+                        str(REPO_ROOT),
+                        *(str(p) for p in exported_paths),
+                    ],
+                    cwd=REPO_ROOT,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(
+                    proc.returncode,
+                    0,
+                    f"build_patch.py 导出的 bundle JSON 未原生满足 biome check：\nstdout={proc.stdout}\nstderr={proc.stderr}",
+                )
 
 
 class TestUpstreamChecksAndDiff(unittest.TestCase):

@@ -259,25 +259,40 @@ class TestDisasmBridgeAndBundlePatching(unittest.TestCase):
     def test_apply_real_v2_full_bundle_on_synthetic_xcod(self) -> None:
         bundle_path = BUNDLES_DIR / "v2-full.json"
         spec = json.loads(bundle_path.read_text(encoding="utf-8"))
-        # 构造一个满足所有 expectBytes 的合成 XCOD 镜像，验证离线补丁合成与篡改校验
+        # 构造一个满足所有 expectBytesHex 的合成 XCOD 镜像，验证离线补丁合成与篡改校验
         stock = bytearray(0x97E00)
         for entry in spec["patches"]:
+            self.assertNotIn("expectBytes", entry)
+            self.assertNotIn("patchBytes", entry)
             off = int(entry["xcodOffset"])
-            expect = bytes(entry["expectBytes"])
+            expect = bytes.fromhex(entry["expectBytesHex"])
             stock[off : off + len(expect)] = expect
 
         patched = apply_patch_bundle_to_xcod(bytes(stock), bundle_path)
         self.assertEqual(len(patched), len(stock))
         first = spec["patches"][0]
         off0 = int(first["xcodOffset"])
-        patch0 = bytes(first["patchBytes"])
+        patch0 = bytes.fromhex(first["patchBytesHex"])
         self.assertEqual(patched[off0 : off0 + len(patch0)], patch0)
 
-        # 篡改 expectBytes 必须 fail-closed 报错
+        # 篡改 expectBytesHex 必须 fail-closed 报错
         bad_stock = bytearray(stock)
         bad_stock[off0] ^= 0xFF
         with self.assertRaises(ValueError):
             apply_patch_bundle_to_xcod(bytes(bad_stock), bundle_path)
+
+        # 缺失或非法十六进制字段必须 fail-closed 报错
+        with tempfile.TemporaryDirectory() as td:
+            for bad_entry in (
+                {"id": "missing_hex", "xcodOffset": 0, "expectBytes": [0], "patchBytes": [1]},
+                {"id": "odd_hex", "xcodOffset": 0, "expectBytesHex": "0", "patchBytesHex": "01"},
+                {"id": "non_hex", "xcodOffset": 0, "expectBytesHex": "zz", "patchBytesHex": "01"},
+                {"id": "space_hex", "xcodOffset": 0, "expectBytesHex": "00 11", "patchBytesHex": "0011"},
+            ):
+                bad_bundle = Path(td) / f"{bad_entry['id']}.json"
+                bad_bundle.write_text(json.dumps({"patches": [bad_entry]}), encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    apply_patch_bundle_to_xcod(bytes(stock), bad_bundle)
 
     def test_rizin_and_llvm_parsers_with_mocked_subproc(self) -> None:
         mock_rizin_out = json.dumps(

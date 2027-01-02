@@ -450,3 +450,39 @@ fn patcher_enforces_cave_isolation_protected_regions_and_profile_tamper_detectio
         None
     );
 }
+
+#[test]
+fn patch_chunk_hex_serde_roundtrips_lowercase_and_rejects_malformed_or_legacy_arrays() {
+    let chunk = PatchChunk {
+        id: "hex_ssot_test".to_owned(),
+        xcod_offset: 0x0000_38DE,
+        expect_bytes: vec![0x63, 0x13, 0xF7, 0x04],
+        patch_bytes: vec![0x63, 0x03, 0x00, 0x04],
+    };
+
+    let json_val = serde_json::to_value(&chunk).unwrap();
+    assert_eq!(json_val["expectBytesHex"], "6313f704");
+    assert_eq!(json_val["patchBytesHex"], "63030004");
+    assert!(json_val.get("expectBytes").is_none());
+    assert!(json_val.get("patchBytes").is_none());
+    assert!(json_val.get("expect_bytes").is_none());
+    assert!(json_val.get("patch_bytes").is_none());
+
+    let decoded: PatchChunk = serde_json::from_value(json_val).unwrap();
+    assert_eq!(decoded, chunk);
+
+    // 严格 fail-closed：拒绝奇数长度、非十六进制字符、内嵌空白、整数数组以及已移除的旧字段名。
+    let bad_payloads = [
+        r#"{"id":"odd","xcodOffset":1,"expectBytesHex":"abc","patchBytesHex":"00"}"#,
+        r#"{"id":"nonhex","xcodOffset":1,"expectBytesHex":"zzzz","patchBytesHex":"0000"}"#,
+        r#"{"id":"space","xcodOffset":1,"expectBytesHex":"00 11","patchBytesHex":"0011"}"#,
+        r#"{"id":"array","xcodOffset":1,"expectBytesHex":[1,2],"patchBytesHex":"0102"}"#,
+        r#"{"id":"legacy","xcodOffset":1,"expectBytes":[1,2],"patchBytes":[3,4]}"#,
+    ];
+    for raw in bad_payloads {
+        assert!(
+            serde_json::from_str::<PatchChunk>(raw).is_err(),
+            "非法或遗留 PatchChunk JSON 必须 fail-closed 拒收：{raw}"
+        );
+    }
+}

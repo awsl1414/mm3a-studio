@@ -911,14 +911,32 @@ def export_patch_bundle(
                 "cave": p.cave,
                 "xcodOffset": p.xcod_offset,
                 "xcodOffsetHex": f"0x{p.xcod_offset:06X}",
-                "expectBytes": list(p.expect_bytes),
                 "expectBytesHex": p.expect_bytes.hex(),
-                "patchBytes": list(p.patch_bytes),
                 "patchBytesHex": p.patch_bytes.hex(),
             }
             for p in resolved_patches
         ],
     }
+
+
+def format_patch_bundle_json(bundle: dict[str, Any]) -> str:
+    """将 PatchBundleSpec 确定性格式化为与仓库 biome.json（2 空格、100 列宽）逐字节一致的 JSON。"""
+    raw = json.dumps(bundle, ensure_ascii=False, indent=2) + "\n"
+    caves = bundle.get("requiredCaves")
+    if isinstance(caves, list) and caves:
+        inline = (
+            '  "requiredCaves": ['
+            + ", ".join(json.dumps(c, ensure_ascii=False) for c in caves)
+            + "],"
+        )
+        if len(inline) <= 100:
+            multiline = (
+                '  "requiredCaves": [\n'
+                + ",\n".join(f"    {json.dumps(c, ensure_ascii=False)}" for c in caves)
+                + "\n  ],"
+            )
+            raw = raw.replace(multiline, inline, 1)
+    return raw
 
 
 def _load_profile_chain(
@@ -1455,7 +1473,7 @@ def main(argv: list[str] | None = None) -> int:
             )
             args.export_bundle.parent.mkdir(parents=True, exist_ok=True)
             args.export_bundle.write_text(
-                json.dumps(bundle, ensure_ascii=False, indent=2) + "\n",
+                format_patch_bundle_json(bundle),
                 encoding="utf-8",
             )
             print(
@@ -1510,7 +1528,7 @@ def main(argv: list[str] | None = None) -> int:
             )
             args.export_bundle.parent.mkdir(parents=True, exist_ok=True)
             args.export_bundle.write_text(
-                json.dumps(bundle, ensure_ascii=False, indent=2) + "\n",
+                format_patch_bundle_json(bundle),
                 encoding="utf-8",
             )
             print(f"✓ 已导出 PatchBundleSpec：{args.export_bundle}")
