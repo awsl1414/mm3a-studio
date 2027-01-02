@@ -18,7 +18,10 @@ import {
   waitForPageTarget,
 } from '../lib/cdp-harness.mjs';
 import { captureScreenshot, DESKTOP_VIEWPORT } from './assertions.mjs';
+import { runBusinessJourneysSuite } from './business-journeys-suite.mjs';
 import { runFeaturePagesSuite, runMainWindowSuite, runSettingsSuite } from './desktop-suites.mjs';
+import { runMobileTouchSuite } from './mobile-touch-suite.mjs';
+import { runOtaLockGeometrySuite } from './ota-lock-suite.mjs';
 import { runPeqCommunitySuite } from './peq-community.mjs';
 import { runPopoverMascotSuites } from './popover-mascot.mjs';
 
@@ -35,6 +38,7 @@ export function parseArgs(argv) {
   let saveScreenshots = true;
   let skipBuild = false;
   let dpr = 2;
+  let onlySuites = null;
 
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -66,6 +70,25 @@ export function parseArgs(argv) {
         throw new Error('--dpr 必须为 1 到 3 之间的数值');
       }
       dpr = value;
+    } else if (arg === '--only') {
+      const value = argv[i + 1];
+      if (!value) throw new Error('--only 缺少套件名参数');
+      onlySuites = new Set(
+        value
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean),
+      );
+      i += 1;
+    } else if (arg.startsWith('--only=')) {
+      const value = arg.slice('--only='.length);
+      if (!value) throw new Error('--only 缺少套件名参数');
+      onlySuites = new Set(
+        value
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean),
+      );
     } else if (arg === '--help' || arg === '-h') {
       console.log(
         [
@@ -76,6 +99,7 @@ export function parseArgs(argv) {
           '  --no-screenshots        Run all assertions without writing PNG files',
           '  --skip-build            Skip pre-flight production build + dist purity check',
           '  --dpr <1..3>            Device pixel ratio for viewport & screenshots (default: 2)',
+          '  --only <suites>         Run selected suites only (comma-separated: main,peq,settings,feature,popover,touch,ota,journeys)',
         ].join('\n'),
       );
       process.exit(0);
@@ -84,7 +108,7 @@ export function parseArgs(argv) {
     }
   }
 
-  return { screenshotDir, saveScreenshots, skipBuild, dpr };
+  return { screenshotDir, saveScreenshots, skipBuild, dpr, onlySuites };
 }
 
 function runPreflightBuild() {
@@ -255,11 +279,15 @@ export async function runE2eUxSuite(argv = process.argv.slice(2)) {
     });
 
     const ctx = { cdp, baseUrl, options, record, saveShot, screenshots };
-    await runMainWindowSuite(ctx);
-    await runPeqCommunitySuite(ctx);
-    await runSettingsSuite(ctx);
-    await runFeaturePagesSuite(ctx);
-    await runPopoverMascotSuites(ctx);
+    const shouldRun = (id) => !options.onlySuites || options.onlySuites.has(id);
+    if (shouldRun('main')) await runMainWindowSuite(ctx);
+    if (shouldRun('peq')) await runPeqCommunitySuite(ctx);
+    if (shouldRun('settings')) await runSettingsSuite(ctx);
+    if (shouldRun('feature')) await runFeaturePagesSuite(ctx);
+    if (shouldRun('popover')) await runPopoverMascotSuites(ctx);
+    if (shouldRun('touch')) await runMobileTouchSuite(ctx);
+    if (shouldRun('ota')) await runOtaLockGeometrySuite(ctx);
+    if (shouldRun('journeys')) await runBusinessJourneysSuite(ctx);
 
     record(
       'Runtime',

@@ -4,7 +4,11 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { ANTI_FALSE_GREEN_RULES, runAntiFalseGreenAudit } from '../verify_anti_false_green.mjs';
+import {
+  ANTI_FALSE_GREEN_RULES,
+  runAntiFalseGreenAudit,
+  SOURCE_GREP_TEST_RATCHET,
+} from '../verify_anti_false_green.mjs';
 
 function withTempProject(files, fn) {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'mm3a-anti-fg-'));
@@ -20,7 +24,7 @@ function withTempProject(files, fn) {
   }
 }
 
-test('ANTI_FALSE_GREEN_RULES 包含全部 4 条零豁免 error 红线', () => {
+test('ANTI_FALSE_GREEN_RULES 包含全部 5 条零豁免 error 红线', () => {
   assert.deepEqual(
     ANTI_FALSE_GREEN_RULES.map((r) => r.id),
     [
@@ -28,6 +32,7 @@ test('ANTI_FALSE_GREEN_RULES 包含全部 4 条零豁免 error 红线', () => {
       'no-silent-always-on-top',
       'no-site-copy-regression',
       'no-component-object-url-export',
+      'no-new-source-grep-tests',
     ],
   );
   for (const rule of ANTI_FALSE_GREEN_RULES) {
@@ -221,4 +226,74 @@ test('no-component-object-url-export: 拦截 .svelte 组件内手写 URL.createO
       assert.ok(res.violations.every((v) => v.file.endsWith('BadModal.svelte')));
     },
   );
+});
+
+test('no-new-source-grep-tests: 拦截 Studio/Site 新增 readFileSync 源码 grep 测试与存量膨胀，放行只降不升与注释', () => {
+  // 1) 新增未登记测试文件调用 readFileSync -> 阻断
+  withTempProject(
+    {
+      'apps/studio/src/components/__tests__/NewBadGrep.test.ts': `
+import { readFileSync } from 'node:fs';
+const s = readFileSync('App.svelte', 'utf8');
+export default s;
+`,
+      'apps/site/src/components/__tests__/SiteBadGrep.test.ts': `
+import fs from 'node:fs';
+const s = fs.readFileSync('DownloadHub.svelte', 'utf8');
+export default s;
+`,
+    },
+    (rootDir) => {
+      const res = runAntiFalseGreenAudit({ rootDir });
+      assert.equal(res.ok, false);
+      assert.equal(res.violations.length, 2);
+      assert.ok(res.violations.every((v) => v.ruleId === 'no-new-source-grep-tests'));
+    },
+  );
+
+  // 2) 存量棘轮文件超限 -> 阻断；等于或低于上限 -> 放行
+  const legacyFile = 'apps/studio/src/components/__tests__/W150UiStyleChain.test.ts';
+  assert.equal(SOURCE_GREP_TEST_RATCHET.get(legacyFile)?.maxCalls, 2);
+
+  withTempProject(
+    {
+      [legacyFile]: `
+import { readFileSync } from 'node:fs';
+const a = readFileSync('a', 'utf8');
+const b = readFileSync('b', 'utf8');
+const c = readFileSync('c', 'utf8');
+export { a, b, c };
+`,
+    },
+    (rootDir) => {
+      const res = runAntiFalseGreenAudit({ rootDir });
+      assert.equal(res.ok, false);
+      assert.equal(res.violations.length, 1);
+      assert.equal(res.violations[0].ruleId, 'no-new-source-grep-tests');
+    },
+  );
+
+  withTempProject(
+    {
+      [legacyFile]: `
+import { readFileSync } from 'node:fs';
+// 注释里的 readFileSync('ignored', 'utf8') 不计入
+const a = readFileSync('a', 'utf8');
+export { a };
+`,
+      'apps/studio/src/lib/__tests__/clean-behavior.test.ts': `
+// 注释说明：禁止 readFileSync('foo.svelte', 'utf8')
+import { describe, expect, it } from 'vitest';
+describe('clean', () => { it('works', () => expect(1).toBe(1)); });
+`,
+    },
+    (rootDir) => {
+      const res = runAntiFalseGreenAudit({ rootDir });
+      assert.equal(res.ok, true);
+    },
+  );
+
+  // 3) 真实仓库回归：当前存量通过棘轮零违规
+  const repoResult = runAntiFalseGreenAudit();
+  assert.equal(repoResult.ok, true, JSON.stringify(repoResult.violations));
 });

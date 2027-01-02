@@ -3,7 +3,7 @@
 .PHONY: help ensure-deps install skills-install skill-add sync check sync-dto check-dto \
 	spec-list spec-specs spec-status spec-doctor spec-context spec-validate spec-view spec-new spec-archive \
 	api-validate rust-fmt rust-clippy rust-test rust-arch-verify workflow-verify anti-false-green scripts-test \
-	web-dev web-check web-test web-build site-dev site-test site-check site-build site-verify site-preview \
+	web-dev web-check web-test web-build site-dev site-test site-check site-build site-verify site-preview site-e2e-verify \
 	ui-arch-verify ui-geometry-verify ui-mobile-geometry-verify ui-e2e-verify ui-e2e-fast ui-native-verify ui-ai-audit studio-dist-purity \
 	studio-debug-scenarios studio-debug-inspect studio-debug-matrix studio-tauri-dev-debug \
 	lint format tauri-dev tauri-build tauri-build-dev-dmg ios-check ios-sim-check ios-sim-build ios-sim-install install-udev bump-version check-version \
@@ -144,6 +144,9 @@ site-verify: site-test site-check site-build ## 一键校验产品官网（单�
 
 site-preview: site-build ## 构建并启动 @mm3a/site 产品官网生产预览（http://localhost:4174，支持 ARGS="--host"）
 	pnpm --filter @mm3a/site exec vite preview --port 4174 $(ARGS)
+
+site-e2e-verify: ensure-deps ## 运行 @mm3a/site 真实浏览器 CDP E2E（OS 工作台、对比页跳转、403/断网兜底）
+	node scripts/e2e/verify_site_e2e.mjs $(ARGS)
 
 ##@ UI 质检与桌面联调
 

@@ -2,7 +2,7 @@
 /**
  * MM3A Studio 静态防假绿灯与防吞错硬门禁（零豁免、极速 < 100ms）。
  *
- * 覆盖 4 条跨层防回归红线：
+ * 覆盖 5 条跨层防回归红线：
  *   1. no-swallowed-daemon-error-as-offline
  *      禁止 `apps/studio/src-tauri/src/services/device/snapshot.rs` 用
  *      `let Ok(...) = daemon.*.await else { return self.transition_disconnected... }`
@@ -16,6 +16,9 @@
  *   4. no-component-object-url-export
  *      扫描 `apps/studio/src/components/` 下全部 `.svelte`，禁止组件内手写 `URL.createObjectURL` /
  *      同步 `revokeObjectURL` 破坏 WKWebView 下载，强制收口至统一 `downloadTextFile` / 宿主导出服务。
+ *   5. no-new-source-grep-tests
+ *      扫描 `apps/{studio,site}/src` 下的 `__tests__` 目录，以只降不升棘轮锁死存量 `readFileSync(` 调用数，
+ *      拦截任何新增源码字符串 grep 假绿灯测试，强制新测试采用真实渲染 DOM / CDP 行为断言。
  */
 
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
@@ -50,7 +53,67 @@ export const ANTI_FALSE_GREEN_RULES = [
     severity: 'error',
     summary: '禁止 .svelte 组件内直接调用 URL.createObjectURL / URL.revokeObjectURL',
   },
+  {
+    id: 'no-new-source-grep-tests',
+    severity: 'error',
+    summary: '只降不升棘轮：禁止在 Studio/Site 前端测试中新增 readFileSync 源码字符串 grep 测试',
+  },
 ];
+
+const TEST_SOURCE_EXTENSIONS = new Set(['.ts', '.mts', '.tsx', '.js', '.mjs', '.jsx']);
+
+/**
+ * 前端测试文件 `readFileSync(` 调用只降不升棘轮表。
+ * - `static-contract`: 合法的跨语言/i18n/JSON-LD 静态契约扫描器
+ * - `legacy-source-grep`: 存量源码字符串 grep 测试，逐步由真实浏览器 E2E 替换并下调至移除
+ */
+export const SOURCE_GREP_TEST_RATCHET = new Map([
+  [
+    'apps/site/src/lib/__tests__/site-content-and-platform.test.ts',
+    { maxCalls: 4, category: 'static-contract' },
+  ],
+  ['apps/studio/src/lib/__tests__/i18n.test.ts', { maxCalls: 1, category: 'static-contract' }],
+  [
+    'apps/studio/src/lib/__tests__/ipc-commands-contract.test.ts',
+    { maxCalls: 2, category: 'static-contract' },
+  ],
+  [
+    'apps/studio/src/components/__tests__/ConcentricRadii.test.ts',
+    { maxCalls: 6, category: 'legacy-source-grep' },
+  ],
+  [
+    'apps/studio/src/components/__tests__/W150UiStyleChain.test.ts',
+    { maxCalls: 2, category: 'legacy-source-grep' },
+  ],
+  [
+    'apps/studio/src/lib/__tests__/android-native-shell.test.ts',
+    { maxCalls: 2, category: 'legacy-source-grep' },
+  ],
+  [
+    'apps/studio/src/lib/__tests__/glass-parity-perf.test.ts',
+    { maxCalls: 1, category: 'legacy-source-grep' },
+  ],
+  [
+    'apps/studio/src/lib/__tests__/gpu-rendering-perf.test.ts',
+    { maxCalls: 3, category: 'legacy-source-grep' },
+  ],
+  [
+    'apps/studio/src/lib/__tests__/liquid-control-state-machine.test.ts',
+    { maxCalls: 1, category: 'legacy-source-grep' },
+  ],
+  [
+    'apps/studio/src/lib/__tests__/liquid-segment-controller.test.ts',
+    { maxCalls: 2, category: 'legacy-source-grep' },
+  ],
+  [
+    'apps/studio/src/lib/__tests__/mobile-dock-touch-press.test.ts',
+    { maxCalls: 2, category: 'legacy-source-grep' },
+  ],
+  [
+    'apps/studio/src/lib/__tests__/visual-registries.test.ts',
+    { maxCalls: 4, category: 'legacy-source-grep' },
+  ],
+]);
 
 const SITE_TEXT_EXTENSIONS = new Set(['.html', '.svelte', '.ts', '.js', '.mjs', '.json', '.css']);
 
@@ -253,8 +316,58 @@ function checkComponentObjectUrlExport(rootDir) {
   return { scanned: targets.length, violations };
 }
 
+function checkFrontendSourceGrepTestRatchet(rootDir, ratchet = SOURCE_GREP_TEST_RATCHET) {
+  const roots = [join(rootDir, 'apps', 'studio', 'src'), join(rootDir, 'apps', 'site', 'src')];
+  const targets = roots.flatMap((srcRoot) =>
+    collectFilesRecursive(srcRoot, (fullPath, name) => {
+      const rel = toPosix(relative(rootDir, fullPath));
+      if (!rel.includes('/__tests__/')) return false;
+      return TEST_SOURCE_EXTENSIONS.has(extname(name).toLowerCase());
+    }),
+  );
+
+  const violations = [];
+  const callPattern = /\breadFileSync\s*\(/g;
+
+  for (const fullPath of targets) {
+    const relPath = toPosix(relative(rootDir, fullPath));
+    const ext = extname(fullPath).toLowerCase();
+    const raw = readFileSync(fullPath, 'utf8');
+    const cleaned = stripSiteComments(raw, ext === '.tsx' || ext === '.jsx' ? '.ts' : ext);
+    const matches = Array.from(cleaned.matchAll(callPattern));
+    if (matches.length === 0) continue;
+
+    const entry = ratchet.get(relPath);
+    if (!entry) {
+      const firstLine = lineNumberAt(cleaned, matches[0].index ?? 0);
+      violations.push({
+        ruleId: 'no-new-source-grep-tests',
+        severity: 'error',
+        file: relPath,
+        line: firstLine,
+        message: `禁止在前端测试中新增 readFileSync 源码字符串 grep 测试（发现 ${matches.length} 处调用），请改用真实 DOM / CDP 行为断言`,
+      });
+      continue;
+    }
+
+    if (matches.length > entry.maxCalls) {
+      const overflowMatch = matches[entry.maxCalls];
+      const line = lineNumberAt(cleaned, overflowMatch?.index ?? 0);
+      violations.push({
+        ruleId: 'no-new-source-grep-tests',
+        severity: 'error',
+        file: relPath,
+        line,
+        message: `存量棘轮只降不升：readFileSync 调用数由上限 ${entry.maxCalls} 膨胀至 ${matches.length}，请勿在已有文件中追加源码字符串 grep 断言`,
+      });
+    }
+  }
+
+  return { scanned: targets.length, violations };
+}
+
 /**
- * 执行全部 4 项防假绿灯静态审计（零豁免严格模式）。
+ * 执行全部 5 项防假绿灯静态审计（零豁免严格模式）。
  */
 export function runAntiFalseGreenAudit({ rootDir = DEFAULT_ROOT_DIR } = {}) {
   const start = performance.now();
@@ -263,6 +376,7 @@ export function runAntiFalseGreenAudit({ rootDir = DEFAULT_ROOT_DIR } = {}) {
     checkSilentAlwaysOnTop(rootDir),
     checkSiteCopyRegression(rootDir),
     checkComponentObjectUrlExport(rootDir),
+    checkFrontendSourceGrepTestRatchet(rootDir),
   ];
 
   const filesScanned = checks.reduce((acc, c) => acc + c.scanned, 0);
