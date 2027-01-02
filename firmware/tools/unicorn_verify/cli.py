@@ -26,7 +26,7 @@
 from __future__ import annotations
 
 import argparse
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 import os
 from pathlib import Path
 import subprocess
@@ -77,6 +77,47 @@ def _worker_check7(xcod_125: bytes, fot_125: bytes) -> dict:
 
 def _worker_check8(xcod_125: bytes, fot_125: bytes) -> dict:
     return check_8_u10_downgrade_safety(xcod_125, fot_125)
+
+
+def _run_checks_2_to_5(r1: dict) -> dict:
+    r2 = check_2_acm8625s_crossover_safety(r1["xcod_125"])
+    print(
+        f"[PASS] Check 2 — 双 ACM8625S 分频安全证明: "
+        f"96kHz 差异={r2['96kHz']['diff_bytes']}B (仅 P04:20..2F, Ch1 100Hz={r2['96kHz']['ch1_100Hz_dB']}dB / "
+        f"10kHz={r2['96kHz']['ch1_10kHz_dB']}dB, Ch2 100Hz={r2['96kHz']['ch2_100Hz_dB']}dB / "
+        f"10kHz={r2['96kHz']['ch2_10kHz_dB']}dB); "
+        f"48kHz 差异={r2['48kHz']['diff_bytes']}B (仅 P04:20..2F, 30/30 Biquad 一致)"
+    )
+
+    r3 = check_3_hid_4b_unicorn(r1["xcod_125"])
+    print(
+        f"[PASS] Check 3 — Unicorn USB HID 0x4B 分发器 (0x1000C048): "
+        f"PRE_GAIN 单位确认为 1/60 dB {[(a, b, c) for a, b, c, _ in r3['pregain_cases'][:3]]}, "
+        f"投递 0x794 -> cm_save_page(变更={r3['event_0x794_changed_commits']}, "
+        f"重复={r3['event_0x794_repeat_commits']}); "
+        f"0x01/0x04=空操作; 0x30 GET={r3['lr_get_prefix']} (reply[3]==0x00) SET_reinit={r3['lr_set_called_reinit']}; "
+        f"0x39 丢弃@{r3['cmd_0x39_dropped_at']}; rep0x54 丢弃@{r3['report_0x54_dropped_at']}"
+    )
+
+    r4 = check_4_ble_gaia_unicorn(r1["xcod_125"])
+    print(
+        f"[PASS] Check 4 — Unicorn 原厂 BLE GAIA (0x10028176): "
+        f"F30 SET={r4['f30_set_on_rsp']} GET={r4['f30_get_rsp']} acm_reinit={r4['f30_acm_reinit_calls']}; "
+        f"F5 SET={r4['f5_set_music_rsps']} GET={r4['f5_get_rsp']} "
+        f"eq_apply={r4['f5_eq_apply_calls']} eq_save={r4['f5_eq_save_calls']}"
+    )
+
+    r5 = check_5_uac_fu_restoration_and_ep0(r1["xcod_125"], r1["fot_125"])
+    print(
+        f"[PASS] Check 5 — Unicorn UAC Feature Unit ID=2 恢复 PoC 与 EP0 控制: "
+        f"原厂={r5['stock_desc_len']}B (AC={r5['stock_ac_len']}B, 无 FU) -> "
+        f"补丁={r5['patched_desc_len']}B (AC={r5['patched_ac_len']}B, IT1->FU2(0x03)->OT3, "
+        f"原地修改 {r5['patch_bytes_changed']}B, PoC FOT SHA={r5['repacked_poc_sha256'][:16]}...); "
+        f"EP0 MIN/MAX/RES={r5['ep0_get_min_max_res']}, 17/17 档位 0..16 通过 "
+        f"(step0={r5['ep0_vol_trace'][0][2]}..step16={r5['ep0_vol_trace'][16][2]}), "
+        f"mute/unmute={r5['ep0_mute_calls']}, cm_write={r5['ep0_cm_write_count']}, cm_sync={r5['ep0_cm_sync_count']}"
+    )
+    return r5
 
 
 def _resolve_firmware_dir(cli_dir: Path | None) -> Path:
@@ -230,59 +271,26 @@ def main(argv: list[str] | None = None) -> int:
         f"hifi4_sram.bin={r1['hifi4_sram_bin'][1]}B @ {r1['hifi4_sram_bin'][0]:#x})"
     )
 
-    r2 = check_2_acm8625s_crossover_safety(r1["xcod_125"])
-    print(
-        f"[PASS] Check 2 — 双 ACM8625S 分频安全证明: "
-        f"96kHz 差异={r2['96kHz']['diff_bytes']}B (仅 P04:20..2F, Ch1 100Hz={r2['96kHz']['ch1_100Hz_dB']}dB / "
-        f"10kHz={r2['96kHz']['ch1_10kHz_dB']}dB, Ch2 100Hz={r2['96kHz']['ch2_100Hz_dB']}dB / "
-        f"10kHz={r2['96kHz']['ch2_10kHz_dB']}dB); "
-        f"48kHz 差异={r2['48kHz']['diff_bytes']}B (仅 P04:20..2F, 30/30 Biquad 一致)"
-    )
-
-    r3 = check_3_hid_4b_unicorn(r1["xcod_125"])
-    print(
-        f"[PASS] Check 3 — Unicorn USB HID 0x4B 分发器 (0x1000C048): "
-        f"PRE_GAIN 单位确认为 1/60 dB {[(a, b, c) for a, b, c, _ in r3['pregain_cases'][:3]]}, "
-        f"投递 0x794 -> cm_save_page(变更={r3['event_0x794_changed_commits']}, "
-        f"重复={r3['event_0x794_repeat_commits']}); "
-        f"0x01/0x04=空操作; 0x30 GET={r3['lr_get_prefix']} (reply[3]==0x00) SET_reinit={r3['lr_set_called_reinit']}; "
-        f"0x39 丢弃@{r3['cmd_0x39_dropped_at']}; rep0x54 丢弃@{r3['report_0x54_dropped_at']}"
-    )
-
-    r4 = check_4_ble_gaia_unicorn(r1["xcod_125"])
-    print(
-        f"[PASS] Check 4 — Unicorn 原厂 BLE GAIA (0x10028176): "
-        f"F30 SET={r4['f30_set_on_rsp']} GET={r4['f30_get_rsp']} acm_reinit={r4['f30_acm_reinit_calls']}; "
-        f"F5 SET={r4['f5_set_music_rsps']} GET={r4['f5_get_rsp']} "
-        f"eq_apply={r4['f5_eq_apply_calls']} eq_save={r4['f5_eq_save_calls']}"
-    )
-
-    r5 = check_5_uac_fu_restoration_and_ep0(r1["xcod_125"], r1["fot_125"])
-    print(
-        f"[PASS] Check 5 — Unicorn UAC Feature Unit ID=2 恢复 PoC 与 EP0 控制: "
-        f"原厂={r5['stock_desc_len']}B (AC={r5['stock_ac_len']}B, 无 FU) -> "
-        f"补丁={r5['patched_desc_len']}B (AC={r5['patched_ac_len']}B, IT1->FU2(0x03)->OT3, "
-        f"原地修改 {r5['patch_bytes_changed']}B, PoC FOT SHA={r5['repacked_poc_sha256'][:16]}...); "
-        f"EP0 MIN/MAX/RES={r5['ep0_get_min_max_res']}, 17/17 档位 0..16 通过 "
-        f"(step0={r5['ep0_vol_trace'][0][2]}..step16={r5['ep0_vol_trace'][16][2]}), "
-        f"mute/unmute={r5['ep0_mute_calls']}, cm_write={r5['ep0_cm_write_count']}, cm_sync={r5['ep0_cm_sync_count']}"
-    )
-
-    # Check 6..8: 先在主进程一次性编译并缓存全部三档固件，再按配置并发或串行执行 5 组独立重型 Unicorn 校验套件
-    baseline_img = fot_tool.parse_fot(r1["fot_125"])
+    # Check 2..8 流水线编排：
+    # Check 7/8 仅依赖 Check 1 产物（xcod_125 / fot_125），多进程模式下立即入池与 Check 2..5 + 并发三档补丁构建完全重叠，
+    # 随后将 Check 6 三档入池，把 ~1.8s 编译与基础检查完全折叠进 Check 8 关键路径。
     profile_order = ("v2-lite", "v2-full", "v2-debug")
+    heavy_profile_order = ("v2-debug", "v2-full", "v2-lite")
     workers = _resolve_worker_count(args.workers)
     with tempfile.TemporaryDirectory(prefix="mm3a-unicorn-all-profiles-") as td:
         td_path = Path(td)
-        out_fots: dict[str, Path] = {}
-        for pname in profile_order:
+
+        def _build_profile_fot(pname: str) -> tuple[str, Path]:
             prof = build_patch.load_profile(DEFAULT_PROFILES_DIR / f"{pname}.toml", MANIFEST)
             patched_bytes, _audit = build_patch.build_patched_fot(prof, r1["fot_125"], MANIFEST)
             out_fot = td_path / f"MM3A-{pname}.fot"
             out_fot.write_bytes(patched_bytes)
-            out_fots[pname] = out_fot
+            return pname, out_fot
 
         if workers <= 1:
+            r5 = _run_checks_2_to_5(r1)
+            baseline_img = fot_tool.parse_fot(r1["fot_125"])
+            out_fots = dict(_build_profile_fot(pname) for pname in profile_order)
             check6_results = {
                 pname: check_patched_fot_regression(out_fots[pname], baseline_img, pname)
                 for pname in profile_order
@@ -291,18 +299,29 @@ def main(argv: list[str] | None = None) -> int:
             r8 = check_8_u10_downgrade_safety(r1["xcod_125"], r1["fot_125"])
         else:
             with ProcessPoolExecutor(max_workers=workers) as pool:
-                # 重负载优先入队，最大化多核负载均衡
                 f_c8 = pool.submit(_worker_check8, r1["xcod_125"], r1["fot_125"])
                 f_c7 = pool.submit(_worker_check7, r1["xcod_125"], r1["fot_125"])
-                f_c6 = {
-                    pname: pool.submit(
-                        _worker_check6_profile,
-                        pname,
-                        str(out_fots[pname]),
-                        r1["fot_125"],
-                    )
-                    for pname in ("v2-debug", "v2-full", "v2-lite")
-                }
+                try:
+                    with ThreadPoolExecutor(max_workers=3) as build_pool:
+                        build_futs = {
+                            pname: build_pool.submit(_build_profile_fot, pname)
+                            for pname in heavy_profile_order
+                        }
+                        r5 = _run_checks_2_to_5(r1)
+                        f_c6 = {}
+                        for pname in heavy_profile_order:
+                            _, out_fot = build_futs[pname].result()
+                            f_c6[pname] = pool.submit(
+                                _worker_check6_profile,
+                                pname,
+                                str(out_fot),
+                                r1["fot_125"],
+                            )
+                except BaseException:
+                    f_c7.cancel()
+                    f_c8.cancel()
+                    raise
+
                 check6_results = {pname: f_c6[pname].result() for pname in profile_order}
                 r7 = f_c7.result()
                 r8 = f_c8.result()

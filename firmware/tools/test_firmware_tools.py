@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+from concurrent.futures import ThreadPoolExecutor
 import io
 import json
 from pathlib import Path
@@ -601,24 +602,34 @@ Idx Name              Size     VMA      Type
             self.skipTest("需要 LLVM/LLD RV32IMC 工具链以交叉验证纯 Python ELF32 提取与 llvm-objcopy")
         clang_bin = build_patch.resolve_llvm_tool("clang") or "clang"
         lld_bin = build_patch.resolve_llvm_tool("ld.lld") or "ld.lld"
-        for pname in ("v2-lite", "v2-full", "v2-debug"):
+
+        def _extract_profile(pname: str) -> tuple[str, list, list]:
             prof = build_patch.load_profile(self.profiles_dir / f"{pname}.toml", self.manifest)
             with tempfile.TemporaryDirectory(prefix=f"mm3a_elf_ab_{pname}_") as td:
                 td_path = Path(td)
                 elf_path = build_patch._compile_asm_to_elf(prof, td_path, clang_bin, lld_bin)
                 direct_secs = build_patch._extract_elf32_alloc_sections(elf_path.read_bytes())
                 objcopy_secs = build_patch._extract_elf32_sections_via_objcopy(elf_path, td_path)
-                self.assertGreaterEqual(len(direct_secs), 30)
-                self.assertEqual(
-                    [(n, sz, vma, blob) for n, sz, vma, blob in direct_secs],
-                    objcopy_secs,
-                    f"{pname} 纯 Python ELF32 段提取与 llvm-objcopy 结果逐字节不一致",
-                )
+            return pname, direct_secs, objcopy_secs
+
+        profiles = ("v2-lite", "v2-full", "v2-debug")
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            results = list(pool.map(_extract_profile, profiles))
+
+        for pname, direct_secs, objcopy_secs in results:
+            self.assertGreaterEqual(len(direct_secs), 30)
+            self.assertEqual(
+                [(n, sz, vma, blob) for n, sz, vma, blob in direct_secs],
+                objcopy_secs,
+                f"{pname} 纯 Python ELF32 段提取与 llvm-objcopy 结果逐字节不一致",
+            )
 
     def test_export_patch_bundle_deterministic_schema(self) -> None:
         if not build_patch.llvm_toolchain_available():
             self.skipTest("当前环境未安装 clang/ld.lld，跳过 PatchBundleSpec 导出测试")
-        for pname, expected_id in (("v2-lite", 1), ("v2-full", 2), ("v2-debug", 3)):
+
+        def _export_profile_pair(item: tuple[str, int]) -> tuple[str, int, dict, dict]:
+            pname, expected_id = item
             prof = build_patch.load_profile(self.profiles_dir / f"{pname}.toml", self.manifest)
             # 每次至少执行一次冷编译 (use_cache=False) 与一次缓存复用 (use_cache=True) 交叉比对；
             # v2-lite 额外执行第二次冷编译以验证并行 clang 两次冷产物 100% 确定性一致。
@@ -631,6 +642,13 @@ Idx Name              Size     VMA      Type
                 enable_xres_silent_pack=False,
                 use_cache=(pname != "v2-lite"),
             )
+            return pname, expected_id, b1, b2
+
+        profile_specs = (("v2-lite", 1), ("v2-full", 2), ("v2-debug", 3))
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            exported_pairs = list(pool.map(_export_profile_pair, profile_specs))
+
+        for pname, expected_id, b1, b2 in exported_pairs:
             self.assertEqual(b1, b2, f"{pname} PatchBundleSpec 导出必须确定性一致")
             self.assertEqual(b1["profileId"], pname)
             self.assertEqual(b1["v2ProfileId"], expected_id)

@@ -379,7 +379,7 @@ def _extract_elf32_alloc_sections(elf_bytes: bytes) -> list[tuple[str, int, int,
 
 
 def _extract_elf32_sections_via_objcopy(elf_path: Path, work_dir: Path) -> list[tuple[str, int, int, bytes]]:
-    """通过 llvm-objdump + llvm-objcopy 提取全部非空 ALLOC 段，供单测交叉验证与直接 ELF32 解析逐字节一致。"""
+    """通过 llvm-objdump + 单次批量 llvm-objcopy --dump-section 提取全部非空 ALLOC 段，供单测交叉验证与直接 ELF32 解析逐字节一致。"""
     objdump_bin = resolve_llvm_tool("llvm-objdump") or "llvm-objdump"
     objcopy_bin = resolve_llvm_tool("llvm-objcopy") or "llvm-objcopy"
     hdr_res = subprocess.run(
@@ -389,28 +389,28 @@ def _extract_elf32_sections_via_objcopy(elf_path: Path, work_dir: Path) -> list[
         check=True,
     )
     sections = _parse_objdump_alloc_sections(hdr_res.stdout)
+    if not sections:
+        return []
 
-    def _extract_one(item: tuple[int, tuple[str, int, int]]) -> tuple[int, tuple[str, int, int, bytes]]:
-        idx, (sec_name, sec_size, sec_vma) = item
+    dump_targets: list[tuple[str, int, int, Path]] = []
+    cmd: list[str] = [objcopy_bin]
+    for idx, (sec_name, sec_size, sec_vma) in enumerate(sections):
         bin_path = work_dir / f"{idx:03d}_{sec_name.lstrip('.')}.bin"
-        objcopy_res = subprocess.run(
-            [objcopy_bin, "-O", "binary", "-j", sec_name, str(elf_path), str(bin_path)],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if objcopy_res.returncode != 0:
-            raise RuntimeError(f"提取段 {sec_name} 失败：{objcopy_res.stderr.strip()}")
+        cmd.extend(["--dump-section", f"{sec_name}={bin_path}"])
+        dump_targets.append((sec_name, sec_size, sec_vma, bin_path))
+    cmd.extend([str(elf_path), os.devnull])
+
+    objcopy_res = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    if objcopy_res.returncode != 0:
+        raise RuntimeError(f"批量提取 ELF 段失败：{objcopy_res.stderr.strip()}")
+
+    extracted: list[tuple[str, int, int, bytes]] = []
+    for sec_name, sec_size, sec_vma, bin_path in dump_targets:
         blob = bin_path.read_bytes()
         if len(blob) != sec_size:
             raise RuntimeError(f"段 {sec_name} 提取字节数异常：预期 {sec_size} B，实际 {len(blob)} B")
-        return idx, (sec_name, sec_size, sec_vma, blob)
-
-    max_workers = min(max(1, len(sections)), max(2, os.cpu_count() or 4))
-    with ThreadPoolExecutor(max_workers=max_workers) as pool:
-        extracted = list(pool.map(_extract_one, enumerate(sections)))
-    extracted.sort(key=lambda pair: pair[0])
-    return [entry for _, entry in extracted]
+        extracted.append((sec_name, sec_size, sec_vma, blob))
+    return extracted
 
 
 def _get_tool_version(tool_bin: str) -> str:

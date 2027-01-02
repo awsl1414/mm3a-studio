@@ -1,7 +1,12 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { generateTypeScript, renderType } from '../generate_studio_types.mjs';
+import {
+  buildCargoExporterArgs,
+  generateTypeScript,
+  renderType,
+  resolveUseAllFeatures,
+} from '../generate_studio_types.mjs';
 
 test('renderType: JSON Schema 2020-12 prefixItems 渲染为 TS 元组', () => {
   const ctx = { defs: {}, defToTsName: new Map(), indent: 0 };
@@ -105,4 +110,31 @@ test('generateTypeScript: 处理 sibling properties 与 allOf / oneOf / addition
   assert.match(content, /export type FlattenedMapDto = \{ id: string \} & Record<string, number>;/);
   assert.match(content, /export type FlattenedUnionDto = \{ id: string \} & \{ extra: boolean \};/);
   assert.match(content, /export type TupleDto = \[number, string\];/);
+});
+
+test('buildCargoExporterArgs 与 resolveUseAllFeatures: 默认 dto-schema，按标志/环境变量切换 --all-features', () => {
+  assert.equal(resolveUseAllFeatures(['--check'], {}), false);
+  assert.equal(resolveUseAllFeatures(['--check', '--all-features'], {}), true);
+  assert.equal(resolveUseAllFeatures(['--check'], { MM3A_CARGO_ALL_FEATURES: '1' }), true);
+  assert.equal(resolveUseAllFeatures(['--check'], { MM3A_CARGO_ALL_FEATURES: '0' }), false);
+
+  assert.deepEqual(buildCargoExporterArgs({ allFeatures: false }), [
+    'run',
+    '--quiet',
+    '-p',
+    'mm3a-studio',
+    '--features',
+    'dto-schema',
+    '--example',
+    'export_studio_dto_schema',
+  ]);
+  assert.deepEqual(buildCargoExporterArgs({ allFeatures: true }), [
+    'run',
+    '--quiet',
+    '-p',
+    'mm3a-studio',
+    '--all-features',
+    '--example',
+    'export_studio_dto_schema',
+  ]);
 });

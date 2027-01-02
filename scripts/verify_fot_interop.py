@@ -42,7 +42,11 @@ def resolve_cli_bin() -> Path:
 
     exe_name = "mm3a-cli.exe" if os.name == "nt" else "mm3a-cli"
     # 除非显式传入 MM3A_CLI_BIN，否则始终增量构建 mm3a-cli（最新时仅毫秒级 no-op），避免复用陈旧二进制产生假绿灯。
-    subprocess.run(["cargo", "build", "--quiet", "-p", "mm3a-cli"], cwd=REPO_ROOT, check=True)
+    # 当调用方已编译 `--all-features`（如 verify.mjs 跑完 Rust 组）时，通过 MM3A_CARGO_ALL_FEATURES=1 复用同一特性哈希产物。
+    cargo_cmd = ["cargo", "build", "--quiet", "-p", "mm3a-cli"]
+    if os.environ.get("MM3A_CARGO_ALL_FEATURES") == "1":
+        cargo_cmd.append("--all-features")
+    subprocess.run(cargo_cmd, cwd=REPO_ROOT, check=True)
     target_root = Path(os.environ.get("CARGO_TARGET_DIR") or (REPO_ROOT / "target"))
     candidate = target_root / "debug" / exe_name
     if not candidate.is_file():
@@ -301,7 +305,12 @@ def _has_unicorn_runtime() -> bool:
         return False
 
 
-def verify_rust_protocol_vs_unicorn_firmware(cli_bin: Path, official: Path) -> None:
+def verify_rust_protocol_vs_unicorn_firmware(
+    cli_bin: Path,
+    official: Path,
+    *,
+    prebuilt_fots: dict[str, Path] | None = None,
+) -> None:
     """将 Rust mm3a-protocol 真实编码的 HID 0x24..0x3E 与 GAIA F31 op 0x01..0x0F 字节帧
     直接喂入 Unicorn 运行编译后的 MM3A-v2-full.fot 与 MM3A-v2-debug.fot，
     并将固件真实回复字节回送 Rust mm3a-protocol 解码器做 100% 真字节闭环验证。
@@ -318,13 +327,13 @@ def verify_rust_protocol_vs_unicorn_firmware(cli_bin: Path, official: Path) -> N
     import mm3a_unicorn_verify as uverify  # noqa: E402
 
     # 仅触发一次 cargo 增量编译检查，随后两次调用直接复用示例二进制避免重复 cargo 启动开销
-    subprocess.run(
-        ["cargo", "build", "--quiet", "-p", "mm3a-protocol", "--example", "wire_codec_interop"],
-        cwd=REPO_ROOT,
-        check=True,
-    )
+    example_cmd = ["cargo", "build", "--quiet", "-p", "mm3a-protocol", "--example", "wire_codec_interop"]
+    if os.environ.get("MM3A_CARGO_ALL_FEATURES") == "1":
+        example_cmd.append("--all-features")
+    subprocess.run(example_cmd, cwd=REPO_ROOT, check=True)
     example_name = "wire_codec_interop.exe" if os.name == "nt" else "wire_codec_interop"
-    example_bin = REPO_ROOT / "target" / "debug" / "examples" / example_name
+    target_root = Path(os.environ.get("CARGO_TARGET_DIR") or (REPO_ROOT / "target"))
+    example_bin = target_root / "debug" / "examples" / example_name
     require(example_bin.is_file(), f"未找到已构建示例二进制：{example_bin}")
 
     # 1. 从 Rust mm3a-protocol 真实编码导出全部请求字节帧
@@ -361,36 +370,40 @@ def verify_rust_protocol_vs_unicorn_firmware(cli_bin: Path, official: Path) -> N
 
     with tempfile.TemporaryDirectory(prefix="mm3a-rust-unicorn-") as td:
         tmp_dir = Path(td)
-        full_fot_path = tmp_dir / "MM3A-v2-full.fot"
-        debug_fot_path = tmp_dir / "MM3A-v2-debug.fot"
         bundles_dir = REPO_ROOT / "firmware" / "patches" / "bundles"
 
-        run_cli_json(
-            cli_bin,
-            [
-                "fot",
-                "build",
-                "--baseline",
-                str(official),
-                "--bundle",
-                str(bundles_dir / "v2-full.json"),
-                "--output",
-                str(full_fot_path),
-            ],
-        )
-        run_cli_json(
-            cli_bin,
-            [
-                "fot",
-                "build",
-                "--baseline",
-                str(official),
-                "--bundle",
-                str(bundles_dir / "v2-debug.json"),
-                "--output",
-                str(debug_fot_path),
-            ],
-        )
+        if prebuilt_fots and "v2-full" in prebuilt_fots and "v2-debug" in prebuilt_fots:
+            full_fot_path = prebuilt_fots["v2-full"]
+            debug_fot_path = prebuilt_fots["v2-debug"]
+        else:
+            full_fot_path = tmp_dir / "MM3A-v2-full.fot"
+            debug_fot_path = tmp_dir / "MM3A-v2-debug.fot"
+            run_cli_json(
+                cli_bin,
+                [
+                    "fot",
+                    "build",
+                    "--baseline",
+                    str(official),
+                    "--bundle",
+                    str(bundles_dir / "v2-full.json"),
+                    "--output",
+                    str(full_fot_path),
+                ],
+            )
+            run_cli_json(
+                cli_bin,
+                [
+                    "fot",
+                    "build",
+                    "--baseline",
+                    str(official),
+                    "--bundle",
+                    str(bundles_dir / "v2-debug.json"),
+                    "--output",
+                    str(debug_fot_path),
+                ],
+            )
 
         full_xcod = fot_tool.parse_fot(full_fot_path.read_bytes()).xcod
         debug_xcod = fot_tool.parse_fot(debug_fot_path.read_bytes()).xcod
@@ -841,7 +854,7 @@ def verify_committed_patch_bundles_ssot() -> None:
     bundles_dir = REPO_ROOT / "firmware" / "patches" / "bundles"
     profiles = ("v2-lite", "v2-full", "v2-debug")
 
-    for profile_id in profiles:
+    def _verify_one_bundle(profile_id: str) -> None:
         profile_toml = profiles_dir / f"{profile_id}.toml"
         committed_path = bundles_dir / f"{profile_id}.json"
         require(profile_toml.is_file(), f"缺少补丁配置：{profile_toml}")
@@ -866,13 +879,23 @@ def verify_committed_patch_bundles_ssot() -> None:
                 f"差异字段：{diff_keys}"
             )
 
+    with ThreadPoolExecutor(max_workers=len(profiles)) as pool:
+        futs = [pool.submit(_verify_one_bundle, pid) for pid in profiles]
+        for fut in futs:
+            fut.result()
+
     print(
         f"✓ PatchBundleSpec SSOT 零漂移校验通过（{' / '.join(profiles)} 共 {len(profiles)} 档，"
         "与 build_patch.py 导出规范化 JSON 字段完全一致）"
     )
 
 
-def compare_patched_fot_python_vs_rust(cli_bin: Path, official: Path) -> None:
+def compare_patched_fot_python_vs_rust(
+    cli_bin: Path,
+    official: Path,
+    *,
+    run_protocol_unicorn: bool = False,
+) -> None:
     """验证 Python build_patch.py 与 Rust mm3a-cli fot build 对全三档 v2-lite/v2-full(+silent)/v2-debug 逐字节一致。"""
     py_exe = sys.executable
     profiles_dir = REPO_ROOT / "firmware" / "patches" / "profiles"
@@ -883,16 +906,13 @@ def compare_patched_fot_python_vs_rust(cli_bin: Path, official: Path) -> None:
 
     with tempfile.TemporaryDirectory(prefix="mm3a-patch-interop-") as td:
         tmp_dir = Path(td)
-        rs_built: dict[str, Path] = {}
-        loaded_profiles: dict[str, build_patch.ResolvedProfile] = {}
 
-        for profile_id in ("v2-lite", "v2-full", "v2-debug"):
+        def _build_and_compare_profile(profile_id: str) -> tuple[str, Path, str]:
             profile_toml = profiles_dir / f"{profile_id}.toml"
             committed_bundle = bundles_dir / f"{profile_id}.json"
             rs_out = tmp_dir / f"rs-{profile_id}.fot"
 
             prof = build_patch.load_profile(profile_toml, manifest)
-            loaded_profiles[profile_id] = prof
             py_bytes, _audit = build_patch.build_patched_fot(prof, official_bytes, manifest)
             run_cli_json(
                 cli_bin,
@@ -908,50 +928,71 @@ def compare_patched_fot_python_vs_rust(cli_bin: Path, official: Path) -> None:
                 ],
             )
             rs_bytes = rs_out.read_bytes()
-            require(py_bytes == rs_bytes, f"[{profile_id}] Python 与 Rust 构建产物不一致：py={fot_tool.sha256_hex(py_bytes)} "
-                f"rs={fot_tool.sha256_hex(rs_bytes)}")
-            rs_built[profile_id] = rs_out
+            require(
+                py_bytes == rs_bytes,
+                f"[{profile_id}] Python 与 Rust 构建产物不一致：py={fot_tool.sha256_hex(py_bytes)} "
+                f"rs={fot_tool.sha256_hex(rs_bytes)}",
+            )
+            return profile_id, rs_out, fot_tool.sha256_hex(rs_bytes)
+
+        def _build_and_compare_full_silent() -> tuple[str, Path, str]:
+            bundle_silent = tmp_dir / "bundle-v2-full-silent.json"
+            rs_silent = tmp_dir / "rs-v2-full-silent.fot"
+            full_prof = build_patch.load_profile(profiles_dir / "v2-full.toml", manifest)
+            py_silent_bytes, _audit_silent = build_patch.build_patched_fot(
+                full_prof, official_bytes, manifest, xres_silent_pack=True
+            )
+            silent_bundle_obj = build_patch.export_patch_bundle(
+                full_prof, manifest, enable_xres_silent_pack=True
+            )
+            bundle_silent.write_text(
+                json.dumps(silent_bundle_obj, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
+            run_cli_json(
+                cli_bin,
+                [
+                    "fot",
+                    "build",
+                    "--baseline",
+                    str(official),
+                    "--bundle",
+                    str(bundle_silent),
+                    "--output",
+                    str(rs_silent),
+                    "--xres-silent-pack",
+                ],
+            )
+            rs_silent_bytes = rs_silent.read_bytes()
+            require(
+                py_silent_bytes == rs_silent_bytes,
+                f"[v2-full+silent] Python 与 Rust 构建产物不一致：py={fot_tool.sha256_hex(py_silent_bytes)} "
+                f"rs={fot_tool.sha256_hex(rs_silent_bytes)}",
+            )
+            return "v2-full+silent", rs_silent, fot_tool.sha256_hex(rs_silent_bytes)
+
+        # 4 档补丁构建彼此 100% 独立，各自写入独立临时路径，并发执行并按确定性顺序核验输出
+        with ThreadPoolExecutor(max_workers=4) as build_pool:
+            profile_futs = [
+                build_pool.submit(_build_and_compare_profile, pid)
+                for pid in ("v2-lite", "v2-full", "v2-debug")
+            ]
+            silent_fut = build_pool.submit(_build_and_compare_full_silent)
+
+            rs_built: dict[str, Path] = {}
+            for fut in profile_futs:
+                profile_id, rs_out, sha = fut.result()
+                rs_built[profile_id] = rs_out
+                print(
+                    f"✓ {profile_id} 离线补丁构建跨语言逐字节一致：sha256={sha[:16]}..."
+                )
+            _, rs_silent, silent_sha = silent_fut.result()
             print(
-                f"✓ {profile_id} 离线补丁构建跨语言逐字节一致：sha256={fot_tool.sha256_hex(rs_bytes)[:16]}..."
+                "✓ v2-full --xres-silent-pack 离线补丁构建跨语言逐字节一致："
+                f"sha256={silent_sha[:16]}..."
             )
 
-        # 同时校验 v2-full --xres-silent-pack 逐字节一致
-        bundle_silent = tmp_dir / "bundle-v2-full-silent.json"
-        rs_silent = tmp_dir / "rs-v2-full-silent.fot"
-        full_prof = loaded_profiles["v2-full"]
-        py_silent_bytes, _audit_silent = build_patch.build_patched_fot(
-            full_prof, official_bytes, manifest, xres_silent_pack=True
-        )
-        silent_bundle_obj = build_patch.export_patch_bundle(
-            full_prof, manifest, enable_xres_silent_pack=True
-        )
-        bundle_silent.write_text(
-            json.dumps(silent_bundle_obj, ensure_ascii=False, indent=2) + "\n",
-            encoding="utf-8",
-        )
-        run_cli_json(
-            cli_bin,
-            [
-                "fot",
-                "build",
-                "--baseline",
-                str(official),
-                "--bundle",
-                str(bundle_silent),
-                "--output",
-                str(rs_silent),
-                "--xres-silent-pack",
-            ],
-        )
-        rs_silent_bytes = rs_silent.read_bytes()
-        require(py_silent_bytes == rs_silent_bytes, f"[v2-full+silent] Python 与 Rust 构建产物不一致：py={fot_tool.sha256_hex(py_silent_bytes)} "
-            f"rs={fot_tool.sha256_hex(rs_silent_bytes)}")
-        print(
-            "✓ v2-full --xres-silent-pack 离线补丁构建跨语言逐字节一致："
-            f"sha256={fot_tool.sha256_hex(rs_silent_bytes)[:16]}..."
-        )
-
-        # 若当前 Python 环境具备 unicorn + capstone，并发对 Rust 构建的 v2-full (+ silent) 与 v2-lite 跑 Unicorn 门禁
+        # 若当前 Python 环境具备 unicorn + capstone，并发执行全部尾部 Unicorn 门禁（2 组子进程 + 可选 Rust 协议闭环）
         require_unicorn = os.environ.get("MM3A_REQUIRE_UNICORN") == "1"
         has_sim = _has_unicorn_runtime()
         if not has_sim and require_unicorn:
@@ -985,11 +1026,26 @@ def compare_patched_fot_python_vs_rust(cli_bin: Path, official: Path) -> None:
             def _run_unicorn_cmd(cmd: list[str]) -> None:
                 subprocess.run(cmd, cwd=REPO_ROOT, check=True, stdout=subprocess.DEVNULL)
 
-            with ThreadPoolExecutor(max_workers=2) as pool:
-                futures = [pool.submit(_run_unicorn_cmd, cmd) for cmd in unicorn_cmds]
-                for fut in futures:
+            max_unicorn_workers = 3 if run_protocol_unicorn else 2
+            with ThreadPoolExecutor(max_workers=max_unicorn_workers) as pool:
+                sub_futs = [pool.submit(_run_unicorn_cmd, cmd) for cmd in unicorn_cmds]
+                proto_fut = (
+                    pool.submit(
+                        verify_rust_protocol_vs_unicorn_firmware,
+                        cli_bin,
+                        official,
+                        prebuilt_fots=rs_built,
+                    )
+                    if run_protocol_unicorn
+                    else None
+                )
+                for fut in sub_futs:
                     fut.result()
-            print("✓ Rust 构建的 v2-lite 与 v2-full (+ silent) 通过 Unicorn RV32IMC 全套回归与 U-RT 往返")
+                print("✓ Rust 构建的 v2-lite 与 v2-full (+ silent) 通过 Unicorn RV32IMC 全套回归与 U-RT 往返")
+                if proto_fut is not None:
+                    proto_fut.result()
+        elif run_protocol_unicorn:
+            verify_rust_protocol_vs_unicorn_firmware(cli_bin, official, prebuilt_fots=rs_built)
 
 
 def main() -> int:
@@ -1023,8 +1079,7 @@ def main() -> int:
     official = find_official_baseline()
     if official is not None:
         compare_fot_python_vs_rust(cli_bin, official, "官方基线MM3A-1.2.5.fot")
-        compare_patched_fot_python_vs_rust(cli_bin, official)
-        verify_rust_protocol_vs_unicorn_firmware(cli_bin, official)
+        compare_patched_fot_python_vs_rust(cli_bin, official, run_protocol_unicorn=True)
     elif require_unicorn:
         raise RuntimeError(
             "MM3A_REQUIRE_UNICORN=1 但未找到官方基线 MM3A-1.2.5.fot（请设置 MM3A_OFFICIAL_FW_DIR 或放入 firmware/assets/official/）"

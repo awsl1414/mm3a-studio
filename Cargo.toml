@@ -59,3 +59,13 @@ debug = "line-tables-only"
 
 [profile.dev.package."*"]
 debug = 0
+
+# 加速测试期 857 KiB .fot LFSR/CRC16/SHA-256 与 SQLite WAL 吞吐，同时保持本仓业务 crate opt-level = 0 增量编译速度
+[profile.dev.package.sha2]
+opt-level = 3
+
+[profile.dev.package.libsqlite3-sys]
+opt-level = 2
+
+[profile.dev.package.mm3a-fot]
+opt-level = 2

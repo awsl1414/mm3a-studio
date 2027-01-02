@@ -25,29 +25,43 @@ const LINE_WIDTH = 100;
 const IDENTIFIER_RE = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
 
 /**
+ * 解析是否使用 `--all-features` 复用工作区编译缓存（避免与 `--features dto-schema` 特性哈希抖动）。
+ * @param {string[]} [args]
+ * @param {Record<string, string | undefined>} [env]
+ */
+export function resolveUseAllFeatures(args = process.argv.slice(2), env = process.env) {
+  return args.includes('--all-features') || env.MM3A_CARGO_ALL_FEATURES === '1';
+}
+
+/**
+ * 构造调用 Rust `export_studio_dto_schema` 的 `cargo` 参数列表。
+ * @param {{ allFeatures?: boolean }} [options]
+ */
+export function buildCargoExporterArgs(options = {}) {
+  const featureArgs = options.allFeatures ? ['--all-features'] : ['--features', 'dto-schema'];
+  return [
+    'run',
+    '--quiet',
+    '-p',
+    'mm3a-studio',
+    ...featureArgs,
+    '--example',
+    'export_studio_dto_schema',
+  ];
+}
+
+/**
  * 执行 Rust `export_studio_dto_schema` 并解析其输出的 JSON Schema 包。
+ * @param {{ allFeatures?: boolean }} [options]
  * @returns {{ schemaVersion: number; exports: Record<string, unknown>; $defs: Record<string, unknown> }}
  */
-function runRustSchemaExporter() {
-  const result = spawnSync(
-    'cargo',
-    [
-      'run',
-      '--quiet',
-      '-p',
-      'mm3a-studio',
-      '--features',
-      'dto-schema',
-      '--example',
-      'export_studio_dto_schema',
-    ],
-    {
-      cwd: REPO_ROOT,
-      encoding: 'utf8',
-      maxBuffer: 32 * 1024 * 1024,
-      stdio: ['ignore', 'pipe', 'pipe'],
-    },
-  );
+function runRustSchemaExporter(options = {}) {
+  const result = spawnSync('cargo', buildCargoExporterArgs(options), {
+    cwd: REPO_ROOT,
+    encoding: 'utf8',
+    maxBuffer: 32 * 1024 * 1024,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
 
   if (result.error) {
     throw new Error(`启动 cargo 导出器失败: ${result.error.message}`);
@@ -581,14 +595,15 @@ export function formatFirstDiff(expected, actual) {
 function main() {
   const args = process.argv.slice(2);
   const checkOnly = args.includes('--check');
-  const unknownArgs = args.filter((arg) => arg !== '--check');
+  const allFeatures = resolveUseAllFeatures(args, process.env);
+  const unknownArgs = args.filter((arg) => arg !== '--check' && arg !== '--all-features');
   if (unknownArgs.length > 0) {
     console.error(`Unknown arguments: ${unknownArgs.join(', ')}`);
-    console.error('Usage: node scripts/generate_studio_types.mjs [--check]');
+    console.error('Usage: node scripts/generate_studio_types.mjs [--check] [--all-features]');
     process.exit(2);
   }
 
-  const bundle = runRustSchemaExporter();
+  const bundle = runRustSchemaExporter({ allFeatures });
   const { content, exportCount } = generateTypeScript(bundle);
 
   if (checkOnly) {

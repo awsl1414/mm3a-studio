@@ -1,5 +1,7 @@
 //! 离线合成 `.fot` 容器构造夹具（仅在 `test` 或 `test-utils` feature 下编译）。
 
+use std::sync::OnceLock;
+
 use crate::crypto::{crc16_ccitt_false, lfsr_crypt, write_u16_le};
 use crate::layout::{
     BOOT_HDR_CODE_OFF_OFFSET, BOOT_HDR_CODE_SIZE_OFFSET, BOOT_HDR_CRC_OFFSET,
@@ -174,12 +176,17 @@ pub fn build_synthetic_fot(xcod_plain: &[u8], xres_plain: &[u8]) -> Vec<u8> {
     out
 }
 
-/// 构造默认包含合法 `XRES` 空目录的合成 `.fot` 容器。
+/// 构造默认包含合法 `XRES` 空目录的合成 `.fot` 容器（进程内缓存不可变字节以避免重复加密 857 KiB 镜像）。
 pub fn build_default_synthetic_fot() -> Vec<u8> {
-    let xcod = vec![0x55_u8; CODE_SIZE];
-    let mut xres = vec![0x00_u8; XRES_SIZE];
-    xres[..XRES_MAGIC.len()].copy_from_slice(&XRES_MAGIC);
-    xres[XRES_ENTRY_COUNT_OFFSET..XRES_ENTRY_COUNT_OFFSET + 4]
-        .copy_from_slice(&0_u32.to_le_bytes());
-    build_synthetic_fot(&xcod, &xres)
+    static DEFAULT_SYNTHETIC_FOT: OnceLock<Vec<u8>> = OnceLock::new();
+    DEFAULT_SYNTHETIC_FOT
+        .get_or_init(|| {
+            let xcod = vec![0x55_u8; CODE_SIZE];
+            let mut xres = vec![0x00_u8; XRES_SIZE];
+            xres[..XRES_MAGIC.len()].copy_from_slice(&XRES_MAGIC);
+            xres[XRES_ENTRY_COUNT_OFFSET..XRES_ENTRY_COUNT_OFFSET + 4]
+                .copy_from_slice(&0_u32.to_le_bytes());
+            build_synthetic_fot(&xcod, &xres)
+        })
+        .clone()
 }
