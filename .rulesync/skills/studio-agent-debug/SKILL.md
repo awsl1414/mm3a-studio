@@ -22,7 +22,7 @@ description: 面向 Agent 开发、排查、截图与回归 apps/studio 前端 U
   - `make studio-dist-purity` / `pnpm run verify:dist-purity`（生产包纯净度门禁）
   - `make studio-debug-scenarios` / `make studio-debug-inspect ARGS="..."` / `make studio-debug-matrix ARGS="--fail-on-error"`
   - `make studio-tauri-dev-debug` / `pnpm run studio:tauri:dev:debug`
-  - `make ui-geometry-verify` / `make ui-mobile-geometry-verify` / `make ui-e2e-verify`
+  - `make ui-geometry-verify` / `make ui-mobile-geometry-verify` / `make ui-e2e-verify` / `make site-e2e-verify`
   - `make ui-native-verify` / `make ui-ai-audit ARGS="--dir <dir>"`
 
 ## 2. Agent CLI 调试探针（`scripts/studio-debug.mjs`）
@@ -104,7 +104,7 @@ Chrome Headless 无法替代真实 macOS WKWebView 与双层玻璃合成。项�
 
 | 层级 | 工具入口 | 负责边界 | 适用时机 |
 |---|---|---|---|
-| **Tier 1：Chrome 逻辑与几何层** | `make ui-geometry-verify`、`make ui-mobile-geometry-verify`、`make ui-e2e-verify`、`make studio-debug-matrix` | 7 页 + 托盘浮窗 0 px 跳变、双语零折行、920×620 / 360×520 / 260×280 与 5 视口移动几何、11 场景契约 | 布局、文案、状态机或主题变动 |
+| **Tier 1：Chrome 逻辑与几何层** | `make ui-geometry-verify`、`make ui-mobile-geometry-verify`、`make ui-e2e-verify`、`make site-e2e-verify`、`make studio-debug-matrix` | 7 页 + 托盘浮窗 0 px 跳变、双语零折行、920×620 / 360×520 / 260×280 与 5 视口移动几何、11 场景与官网 CDP 契约 | 布局、文案、状态机、官网或主题变动 |
 | **Tier 2：Native macOS 三窗系统层** | `make ui-native-verify`（`scripts/verify_studio_native_macos.mjs`） | `NSGlassEffectView` + `NSVisualEffectView` 双层玻璃、交通灯安全区、透明 `layer=5` 桌宠窗口、系统通知、WKWebView 渲染与零错误追踪 | 壳体、玻璃材质、桌宠、托盘浮窗、通知或 WKWebView 变动 |
 | **Tier 3：确定性像素门禁与审查包** | `make ui-ai-audit`（`scripts/ai_visual_qa_judge.mjs`） | 零依赖 PNG 像素硬检（`checkNonBlankRender` 拦空白/单色崩溃屏、`checkTransparentPetAlpha` 检四角 6×6 严格透明、`checkWashedOutOverlay` 拦惨白洗白块）+ `agent-review-bundle.json` | 串联在 Tier 2 后或复审任意实拍目录 |
 

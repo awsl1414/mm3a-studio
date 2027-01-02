@@ -72,8 +72,8 @@ mm3a-studio/
 ├── apps/
 │   ├── site/                    # @mm3a/site: 双语产品官网（GitHub Pages 自动部署）
 │   └── studio/                  # @mm3a/studio: Tauri 2 + Svelte 5 + Vite 8 + Tailwind v4
-│       ├── src/                 # 桌面三窗与移动视图、components/{ui,firmware,mobile}/、lib/{liquid-glass,mobile,ui-engines,ambient-engine,mock,controllers,dev,stores/{device,theme},types.generated.ts}
-│       └── src-tauri/           # 子模块化 Rust 壳层（commands/、services/device/、services/official_firmware.rs、bridge/、snapshot/、mascot/、liquid_glass/、vendor/{mm3a-macos-glass,mm3a-ios-tabbar,mm3a-os-audio}/、tests/）
+│       ├── src/                 # 桌面三窗与移动视图、components/{ui,firmware,mobile}/、lib/{liquid-glass,mobile,ui-engines,ambient-engine,mock,controllers,dev,stores/{device,theme},bluetooth-feature-advisories.ts,types.generated.ts}
+│       └── src-tauri/           # 子模块化 Rust 壳层（commands/、services/{device/,mobile_discovery.rs,official_firmware.rs}、bridge/、snapshot/、mascot/、liquid_glass/、vendor/{mm3a-macos-glass,mm3a-ios-tabbar,mm3a-os-audio}/、tests/）
 ├── crates/                      # 9 个子模块化 Rust Crate（生产文件受 600/800 L 门禁约束）
 │   ├── mm3a-protocol/           # 无 I/O 纯协议、v2_cfg_t 与声学数学库（原生支持 wasm32-unknown-unknown）
 │   ├── mm3a-fot/                # .fot 容器验证/补丁/重打包 + patcher + sans-I/O FF15 状态机
@@ -96,9 +96,12 @@ mm3a-studio/
 ├── scripts/
 │   ├── verify.mjs               # 并行验证门禁脚本（agents/spec/api/rust/web/firmware + 串行 interop/dto）
 │   ├── generate_studio_types.mjs # 163 Rust DTO → apps/studio/src/lib/types.generated.ts 自动生成与零漂移校验
-│   ├── verify_rust_architecture.mjs # Rust 8 条静态红线与反膨胀棘轮（600/800 L、too_many_lines、block_on、Feature/TLS）
+│   ├── verify_rust_architecture.mjs # Rust 8 条静态红线与反膨胀棘轮（600/800 L、12 条存量文件棘轮、too_many_lines<=28、block_on=0、Feature/TLS）
 │   ├── verify_ui_architecture.mjs   # Svelte/GPU/UI 分层静态守门（规则源 scripts/ui-arch/）
+│   ├── verify_anti_false_green.mjs  # 5 条反假绿灯与零吞错守门（含 0 遗留前端 readFileSync 源码正则测试棘轮）
+│   ├── verify_workflow_hygiene.mjs  # GitHub Actions 40 位 SHA 锁定与内联脚本卫生门禁
 │   ├── verify_dist_purity.mjs   # 生产 dist/ 零 Mock/调试残留纯净度门禁
+│   ├── e2e/verify_site_e2e.mjs  # 官网双语交互、下载中心与比较页 Headless Chromium CDP E2E 门禁
 │   └── verify_fot_interop.py    # Python ↔ Rust 跨语言 .fot 与 v2_cfg_t 互验脚本
 ├── Makefile                     # 统一开发、治理与缓存清理入口（含 make clean-artifacts）
 └── .kache.toml / biome.json / Cargo.toml / package.json / pnpm-workspace.yaml
@@ -151,10 +154,10 @@ mm3a-studio/
 完整配置模板、权限叠加文件与打包检查清单统一归口 [packaging/README.md](../packaging/README.md)。桌面三端通过独立 vendor crate **`apps/studio/src-tauri/vendor/mm3a-os-audio`**（`CoreAudio` / `WASAPI` / Linux `wpctl`/`pactl`/`amixer`）隔离原生音频 FFI 并实现 Studio ↔ OS USB 音频端点双向音量与静音同步（同级 vendor 隔离 crate 另有 `mm3a-macos-glass` 与 `mm3a-ios-tabbar`）。
 
 - **macOS**（[packaging/macos/](../packaging/macos/)）：禁用 App Sandbox（否则 IOKit HID 报 `not permitted`）；使用固定签名证书（禁用 ad-hoc，避免 TCC `cdhash` 变更失效）；使用 `CoreAudio` + `IOKit` `IOUSBHostDevice` 祖先核验；监听 `NSWorkspace` 休眠/唤醒通知；守护进程端点 `$XDG_RUNTIME_DIR/mm3a-daemon.sock`（缺省回退 `/tmp/mm3a-daemon.sock`，`0600`）。
-- **Windows**（[packaging/windows/](../packaging/windows/)）：使用 `hidapi` (`windows-native`) + `btleplug`；通过 `WASAPI` `IMMDeviceEnumerator` + `PKEY_Device_ContainerId` / `SetupAPI` 关联默认输出与 `VID_35D8&PID_012E` HID 节点；守护进程端点 `\\.\pipe\mm3a-daemon`。
+- **Windows**（[packaging/windows/](../packaging/windows/)）：使用 `hidapi` (`windows-native`) + `btleplug`；通过 `WASAPI` `IMMDeviceEnumerator` + `PKEY_Device_ContainerId` / `SetupAPI`（含 `usbccgp` 复合设备祖先归一化）关联默认输出与 `VID_35D8&PID_012E` HID 节点；守护进程端点 `\\.\pipe\mm3a-daemon` 启用 **`reject_remote_clients(true)` + 仅当前用户安全 DACL**；应用内打开外部更新链接通过 Win32 **`ShellExecuteW`** + URL 元字符白名单，杜绝 `cmd /C start` 注入风险；前台窗口检测走原生 Win32 FFI。
 - **Linux**（[packaging/linux/](../packaging/linux/)）：使用 `hidapi` (`linux-native-basic-udev`) + BlueZ；打包附带 `udev` 规则 `70-mm3a-studio.rules`（`ATTRS{idVendor}=="35d8", ATTRS{idProduct}=="012e", MODE="0660", TAG+="uaccess"`；前缀必须 `< 73` 以便早于 systemd `/usr/lib/udev/rules.d/73-seat-late.rules` 执行使 `uaccess` 生效）与 systemd 用户级单元 `mm3a-daemon.service`；PipeWire/ALSA `sysfs` `syspath` 匹配；Wayland 全局快捷键经 XDG Desktop Portal `GlobalShortcuts` 或 `mm3a-cli` 接入。
-- **Android**（[packaging/android/](../packaging/android/)）：支持 BLE GATT（`00001100` / `0000FF12`，API 31+ `neverForLocation`）与 USB OTG HID（`0x4B`，过滤器 `13784:302`），通过权限声明与动态授权管理。
-- **iOS**（[packaging/ios/](../packaging/ios/)）：仅走 **BLE GATT**（CoreBluetooth），无需 Apple MFi 认证，不申请 `ExternalAccessory` 或有线 HID 权限；仍可完整覆盖 L/R、预设/PEQ、提示音静音、LDAC、输入直切（`v2`）、休眠/LED（`v2-full`）与安全 `FF15` OTA 向导。
+- **Android**（[packaging/android/](../packaging/android/)）：当前移动入口走 **BLE GATT**（`00001100` / `0000FF12`，API 31+ `neverForLocation`；原生 USB OTG HID JNI 驱动尚未接线，`PlatformCapabilities.supports_usb_hid = false`、`mobile_discovery.rs` 跳过空转轮询）；发布包启用 **R8/ProGuard 混淆压缩**、Release `network_security_config.xml` 强制禁用明文流量（`cleartextTrafficPermitted="false"`，仅 Debug 变体开放本地联调）、`MainActivity.kt` 校验可信来源（`isTrustedAppOrigin`）拦截非受信任 WebView 权限请求，并集成原生返回手势栈（`OnBackPressedCallback`）、系统状态栏/导航栏亮暗对比度（`WindowInsetsControllerCompat`）与原生安全区边距注入。
+- **iOS**（[packaging/ios/](../packaging/ios/)）：仅走 **BLE GATT**（CoreBluetooth，经 `services/mobile_discovery.rs` 与防丢失唤醒死锁的 `MobileMonitorGate` 驱动），无需 Apple MFi 认证，不申请 `ExternalAccessory` 或有线 HID 权限；`Info.plist` 收紧 **ATS（App Transport Security）** 策略，完整覆盖 L/R、预设/PEQ、提示音静音、LDAC、输入直切（`v2`）、休眠/LED（`v2-full`）与安全 `FF15` OTA 向导。
 
 ---
 
@@ -170,7 +173,7 @@ mm3a-studio/
 6. **写后对账与 `1/60 dB` 量化容差**：关键写入执行读回对账（超时不盲目重放写操作）；`PRE_GAIN` 读回允许 `1/60 dB` 量化偏差（`≤ 0.03 dB`），`-32768` 与 `0` 精确匹配；检测到意外 `CMD` 回包时提示用户关闭浏览器版 MOONDROP Hub WebHID。
 7. **PEQ 防爆音写入规程**：写 8 段（原厂/`v2-lite`）或对称 18 段（`v2-full`/`v2-debug`）PEQ (`0x09`) 时强制执行 `duckPreGainOnEqWrite`（先压低 `-128.0 dB` → 间隔 25 ms 写段 → 恢复钳位至 `≤ 0 dB` 的余量 → 仅用户保存时发 `0x01`/`0x04`）。
 8. **BLE 非 BT 懒订阅与快速切源防断联**：`NativeBleTransport` 连接期仅强制订阅 GAIA TX (`1102`)，OTA TX (`FF14`) 在 Guard v2 返回 `ATT 0x08` 时暂缓并在进入蓝牙 OTA 前按需补订；`SessionState` 缓存 `usb_keepalive_ram_armed`，切源交互读超时放宽至 `1,200 ms`（3 次退避重试 `250/400/600 ms`）并设 `>= 2,000 ms` 静默保护窗；`probe_via_ble` 对 `F31 op 0x07` 首次超时执行短退避复探防止误降级 `V2Full→V2Lite`；`device_service` 严禁因单次 `ble_timeout` 驱逐健康 BLE 句柄（须连续 `>= 3` 次超时且探活失败）；前端 `DeviceStore` 执行 `120 ms` 输入切换意图合并防抖。
-9. **全端 GitHub Releases 自升级与 OTA 硬拦截**：桌面端集成 `tauri-plugin-updater`（Ed25519 Minisign 验签、`Stable`/`Pre-release` 双轨、`release.yml` 签名产出 `latest.json`），移动端提供检新与下载引导；BLE `FF15` OTA 活跃期间硬拦截一切应用升级安装与重启。
+9. **全端自升级、退出门禁与守护进程 OTA 优雅停机护栏**：桌面端集成 `tauri-plugin-updater`（Ed25519 Minisign 验签、`Stable`/`Pre-release` 双轨、`release.yml` 签名产出 `latest.json`），移动端提供检新与下载引导；BLE `FF15` OTA 活动期与 `>= 5 s` 保连窗口内，桌面端硬拦截应用升级安装/重启及 `ExitRequested` 退出，本地守护进程（`mm3a-daemon` `main.rs` / `runtime/ota_handlers.rs`）收到 `SIGINT`/`SIGTERM` 时自动等待在途 OTA 与保连期安全收敛后再退出，Unix 套接字创建原子化 `0600` 权限防并发竞态。
 
 ---
 
@@ -178,12 +181,12 @@ mm3a-studio/
 
 - **双分支与「3+1 消化节拍」**：**`main`** 为稳定发布分支，日常开发一律在 **`dev`** 分支推进；每 3 个功能波次或每次 `dev → main` 合入发版前执行 1 次轻量消化巡检（拆分、去重、依赖/Feature 清理、OpenSpec 归档与文档口径校准）。
 - **6 道反熵增自动化防线（Agent-First）**：
-  1. 生产单文件粒度红线：软预警 `600 L` / 硬红线 `800 L`（存量超限文件仅由递减棘轮托管，超限先拆后改）；
-  2. 复杂度棘轮：`#[allow(clippy::too_many_lines)]` 全仓计数只降不升（由 `verify_rust_architecture.mjs` 锁定）；
+  1. 生产单文件粒度红线：软预警 `600 L` / 硬红线 `800 L`（存量超限文件仅由递减棘轮托管，当前 `RUST_FILE_LINE_RATCHET_LIMITS` 仅余 `12` 条，超限先拆后改）；
+  2. 复杂度棘轮：`#[allow(clippy::too_many_lines)]` 全仓计数只降不升（由 `verify_rust_architecture.mjs` 锁定上限 `28`）；
   3. 并发防阻塞：异步 Rust 生产代码严禁新增 `block_on`（当前白名单 `0` 处）；
   4. 依赖与 Feature 隔离：库 Crate `default` 禁含 `clap`/`mock`/`schemars`，桌面生产构建禁双 TLS（`ring` + `aws-lc-rs`）；
-  5. 先复用后新建与同步退役旧债：禁止并存历史兼容壳或临时草稿入仓；
-  6. 途中 Bug 联查与链式排查：修改途中发现的缺陷须沿上下游排查根因并补齐回归测试。
+  5. 反假绿灯与工作流卫生：`verify_anti_false_green.mjs` 强制执行 5 条规则（含 `SOURCE_GREP_TEST_RATCHET` 清零全部遗留前端 `readFileSync` 源码正则测试，仅留 3 个合法静态契约扫描器），`verify_workflow_hygiene.mjs` 强制全工作流 40 位 commit SHA 锁定与内联脚本 `<= 30` 行；
+  6. 先复用后新建、同步退役旧债与途中 Bug 链式排查：禁止并存历史兼容壳或临时草稿入仓，修改途中发现的缺陷须沿上下游排查根因并补齐回归测试（发版前叠加 `make site-e2e-verify` 与 `make pre-release-check` 全链预检）。
 - **规则与规格治理**：`.rulesync/` + `rulesync.jsonc` → `make sync` 生成各 Agent 配置（生成目录已忽略入库，`AGENTS.md <= 6,500 B`）；`openspec/specs/` + `openspec/changes/` 由 `make spec-validate` 校验。
 - **并行门禁（`scripts/verify.mjs`）**：通过 `Promise.all` 并行运行以下检查组并输出精确耗时：
   - `agents`：`rulesync doctor` 与 `rulesync generate --check`；

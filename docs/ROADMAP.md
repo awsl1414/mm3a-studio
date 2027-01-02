@@ -30,7 +30,7 @@ flowchart LR
 ## S2：API-First 契约与 Rust 核心底座（已完成）
 
 - 在 `api/` 下落盘三套权威契约：`moondrop-community/openapi.json`（OpenAPI 3.1）、`cli-json/{envelope,error-codes}.schema.json`（`schemaVersion: "1.0.0"` 与 11 个稳定错误码及精确退出码 `1..11`）与 `daemon-rpc/rpc.schema.json`。
-- 落地并加固 Rust Edition 2024 Workspace（根 `Cargo.toml` 特性收窄，零弃用与 `unsafe_code = "forbid"`）：
+- 落地并加固 Rust Edition 2024 Workspace（根 `Cargo.toml` 特性收窄，零弃用与默认 `unsafe_code = "deny"`，仅必要原生 FFI 隔离 crate 允许最小作用域豁免并附 `// SAFETY:`）：
   - `mm3a-protocol`：HID `0x4B`、BLE GAIA `F0/F5/F14/F16/F23/F24/F30/F31`、`Q8.8 ↔ 1/60 dB`、24 B 快照、`v2_cfg_t` NVRAM、`HID 0x26 page=1` / `0x29`、RBJ Biquad 与 AutoEQ 求解器（100% 离线单测）；
   - `mm3a-fot`：消费 `firmware/baselines/manifest.json` 唯一真相源、`.fot` 解析/全量 CRC/SHA-256/`857,088 B + 0xC6A3A868` 校验器（拦截 E-10 误标 `1.2.2`）+ sans-I/O `BleFf15OtaMachine` 状态机（对齐 Auth 无回复、`91 00 01`、14 B Start 回复、`seq` 从 `2` 起算、`90 8B FF` 终块与 ≥ 5 s 保连状态）；
   - `mm3a-transport`：对象安全 `HidTransport` / `BleTransport` / `GaiaTransport`、两级 Fail-Closed 物理身份门控与 `ActivationFence`；
@@ -42,11 +42,15 @@ flowchart LR
 ## S3：桌面三窗口应用、跨平台原生能力与 SSOT 加固（macOS / Android 真机已验；Win/Linux/iOS 待真机签收）
 
 - 桌面三窗口 `apps/studio`（`main` / `popover` / 按需透明 `mascot`，Tauri 2 + Svelte 5 Runes + Vite 8 + Tailwind CSS v4 + `bits-ui`）已落地多 Store/DI、Vitest 单测、正交外观极性 × 双变体主题与自定义工坊、三位原创透明 WebP 旗舰伙伴（米娅/小晴/露娜）、独立高频 `studio://vu-telemetry` 频道、真实跨平台开机自启（macOS LaunchAgent / Windows HKCU Run / Linux XDG `.desktop`）、`automation_runtime.rs` 跨平台前台应用检测与 Wayland 优雅降级、安全清单默认未勾选与原厂 `1.2.5` 音量滑块硬锁止。
-- 验证金字塔（`scripts/verify.mjs`）已升级纳入 6 道反熵增自动化门禁（`verify_rust_architecture.mjs` / `verify_ui_architecture.mjs`）、**`162` Rust DTO → `types.generated.ts` 零漂移校验**、Rust `--all-features` 与 `--no-default-features`、API Schema 校验、Vitest、`verify_dist_purity.mjs`、跨语言 Python↔Rust `.fot`/`v2_cfg_t` 互验（`scripts/verify_fot_interop.py`）与条件 Unicorn 模块包回归（`firmware/tools/unicorn_verify/`）。
+- 验证金字塔（`scripts/verify.mjs`）已升级纳入 6 道反熵增自动化门禁（`verify_rust_architecture.mjs` 12 条存量文件棘轮 / `too_many_lines <= 28`、`verify_ui_architecture.mjs`、`verify_anti_false_green.mjs` 5 条规则含 0 遗留源码正则测试棘轮、`verify_workflow_hygiene.mjs`）、**`163` Rust DTO → `types.generated.ts` 零漂移校验**、Rust `--all-features` 与 `--no-default-features`、API Schema 校验、Vitest、`verify_dist_purity.mjs`、`make site-e2e-verify`（官网 CDP E2E）、跨语言 Python↔Rust `.fot`/`v2_cfg_t` 互验（`scripts/verify_fot_interop.py`）与条件 Unicorn 模块包回归（`firmware/tools/unicorn_verify/`）。
 - 全 5 端（桌面 + Android + iOS）已落地 **匿名一键自动下载官方 `1.2.5` 基线 + E-10/SSRF 白名单/SHA-256 校验缓存 + 本地纯 Rust 合成 `v2-*`**（保留本地 `.fot` 导入与桌面离线构建兜底），并配合官方新版感知横幅与未知新版原厂安全兼容模式。
+- **`v1.0.0-rc.4` 已达成里程碑收口**：
+  - 固件与声学：全三档 `0..100`（`0.50 dB`/步）精细主音量与回滚安全双 NVRAM（`C21`）、`200 ms` BLE 广播抗干扰、`+40 ms` 一拖二+低延迟安全缓冲底线（`100/120 ms`）与暖重启状态存活、`NVRAM[0xEB]` `PROMPT_MUTE` 单一真相源、`peq_cm_save_800_safe`（`<24000 Hz` / `|gain|<=24 dB`）三档共享清洗；
+  - 桌面与移动体验：Studio ↔ OS USB 音频双向音量/静音同步（`mm3a-os-audio`）、快速切源防断联连续性优化、单项与组合蓝牙功能提示横幅、内置双分类「声学与功能词典」、全端刷写风险免责提示、MIT `bilalgursen/liquid-glass` WebGL2 光学引擎与明暗落位一致、移动端按住搓动底栏与 44 px 触控工学、Android 原生返回手势栈/安全区/状态栏极性；
+  - 全仓安全与质量门禁：`mm3a-daemon` 优雅退出 OTA 保连守卫、`ExitRequested` OTA 退出门禁、Windows Named Pipe DACL 与 `ShellExecuteW`、Android R8/明文禁止/来源校验、iOS ATS、零遗留前端 `readFileSync` 源码正则假绿测试与官网 CDP E2E（`make site-e2e-verify` / `make pre-release-check`）。
 - **Track A（原厂 `1.2.5` 零刷机）与平台联调状态**：
-  - **macOS（USB-C + 纯蓝牙）**：已完成实体 MM3A 探测、只读快照、托盘快捷调音同步与重启/重连真实 PEQ 回读（含 `W97` `ac10e9d` USB-C `mm3a-cli` 18 段 PEQ 临时写入 → 真实回读 → 逐位恢复闭环）；
-  - **Android（小米 13 BLE / USB OTG）**：已完成 BLE + USB OTG 真机联调验证；
+  - **macOS（USB-C + 纯蓝牙）**：已完成实体 MM3A 探测、只读快照、托盘快捷调音同步与重启/重连真实 PEQ 回读（含 USB-C `mm3a-cli` 18 段 PEQ 临时写入 → 真实回读 → 逐位恢复闭环）；
+  - **Android（ARM64，纯蓝牙）**：已完成 BLE 真机联调、返回手势栈与原生安全区适配（原生 USB OTG HID JNI 驱动尚未接线，当前诚实上报 `supports_usb_hid = false`）；
   - **Windows / Linux（x86_64 & ARM64）桌面**：CI 构建（含 Linux `.AppImage` / `.deb` / Arch Pacman `.pkg.tar.zst` / `.rpm`）通过，待社区真机反馈；
   - **iOS 移动端**：已完成 iOS 27.3 模拟器验证，待实体 iPhone 真机签收。
 - 核心能力范围：
@@ -59,7 +63,7 @@ flowchart LR
 
 ## S4：统一自定义固件 `v2` 与安全 OTA 刷机闭环（macOS + 实体 MM3A 真机已签收）
 
-- 已在 `firmware/` 落地声明式补丁配置 `firmware/patches/profiles/{v2-lite,v2-full,v2-debug}.toml`、`firmware/tools/build_patch.py` 静态安全门禁、动态加载 `manifest.json` 全部洞位（`R0..R2/C1..C19/M1..M5`，共 27 洞 / 67 锚点，`63/96/101` 补丁）的 `check_upstream_firmware.py` 与支持 `--patched-fot`/`--require-firmware` 的 `mm3a_unicorn_verify.py`（含对称 18 段 PEQ Check 7、跨轨降级声学稳定 Check 8 `U-10` 与切模式防杂音/跨模静音/BLE `F23` RAM 保活 `Case U-09` 端到端仿真门禁）。
+- 已在 `firmware/` 落地声明式补丁配置 `firmware/patches/profiles/{v2-lite,v2-full,v2-debug}.toml`、`firmware/tools/build_patch.py` 静态安全门禁、动态加载 `manifest.json` 全部洞位（`R0..R2/C1..C21/M1..M5`，共 29 洞 / 83 锚点，`79/114/119` 补丁）的 `check_upstream_firmware.py` 与支持 `--patched-fot`/`--require-firmware` 的 `mm3a_unicorn_verify.py`（Check 1..8，含对称 18 段 PEQ Check 7、跨轨降级声学稳定 Check 8 `U-10`、切模式防杂音/跨模静音/BLE `F23` RAM 保活 `Case U-09`、全三档 `0..100` 精细主音量 `Case U-12` 与双槽往返 `U-RT` 端到端仿真门禁）。
 - **实体 MM3A 真机验证进展**（详细签收摘要见 [REAL_DEVICE_VERIFICATION_SOP.md](./REAL_DEVICE_VERIFICATION_SOP.md)；未测平台与实验室探针仍保持诚实待填）：
   1. **Phase 0（原厂零写入）**：macOS 纯蓝牙 `F0`/`F5`/`F14`/`F16`/`F30` 只读探测与快照、USB-C 基线及 `1.2.5` 回滚对比已通过；
   2. **Phase 1（`v2-lite` 最小闭环）**：已完成实体 MM3A 6 跳真机 OTA 实测（含 `W78B` `v2-lite`/`v2-full`/`v2-debug` 与免按键 `sw_reset_kick(4)` 6–10 s 自动重启回连 + 原厂 `1.2.5` 回滚闭环）；
@@ -67,9 +71,9 @@ flowchart LR
 
 ## S5：全 5 平台与已确认扩展全面落地
 
-- **全 5 平台系统集成与打包配置**：统一归口 [packaging/README.md](../packaging/README.md)，包含 Linux `udev` (`35d8:012e`, `0660`/`uaccess`) 与 systemd/Wayland 快捷键、macOS 非沙盒 `Entitlements.plist` 与固定签名指引、Windows NSIS/MSI/Named Pipe 说明、Android（BLE + USB OTG HID）与 iOS（纯 BLE GATT，零 MFi）Tauri 2 Mobile 叠加配置。
-  - **已实机验证**：macOS（USB-C + 纯蓝牙）、Android（小米 13 BLE / USB OTG）；
-  - **待社区/真机签收**：Windows、Linux（x86_64 & ARM64，含 Arch Pacman `.pkg.tar.zst`）桌面（CI 构建通过，待社区真机反馈）、iOS（iOS 27.3 模拟器验证，待实体 iPhone 真机签收）。
+- **全 5 平台系统集成与打包配置**：统一归口 [packaging/README.md](../packaging/README.md)，包含 Linux `udev` (`35d8:012e`, `0660`/`uaccess`) 与 systemd/Wayland 快捷键、macOS 非沙盒 `Entitlements.plist` 与固定签名指引、Windows NSIS/MSI/Named Pipe 说明、Android（当前纯 BLE GATT；USB OTG HID JNI 驱动规划中）与 iOS（纯 BLE GATT，零 MFi）Tauri 2 Mobile 叠加配置。
+  - **已实机验证**：macOS（USB-C + 纯蓝牙）、Android（ARM64 纯蓝牙）；
+  - **待社区/真机签收**：Windows、Linux（x86_64 & ARM64，含 Arch Pacman `.pkg.tar.zst`）桌面（CI 构建通过，待社区真机反馈）、iOS（iOS 27.3 模拟器验证，待实体 iPhone 真机签收）；Android 原生 USB OTG HID 驱动留待后续迭代接线。
 - **声学与硬件扩展（`v2.1` 协议扩展，严格沿用 E-16 非冲突槽位）**：
   - 实时硬件立体声 VU 表与真实采样率徽章（`0x14366/6A/68`、`SYS+0x52`，`HID 0x26 page=1` / `0x3B`）；
   - 0.05 dB 演播室级 L/R 平衡微调与一键单声道下混（`ACM8625S` `P04:0x7C..0x83` 与 `P04:0x20..0x2F`）；

@@ -251,8 +251,8 @@ export function resolveSurfaceConfig(
 
 - **架构与静态守门**：
   - `make ui-arch-verify`（或 `pnpm run verify:ui-arch`）：运行 `scripts/verify_ui_architecture.mjs`（规则源 `scripts/ui-arch/`），检查 UI 分层、GPU 热路径禁令、`<script>` 与 `800 L` 棘轮及 Tailwind/WKWebView 规范；
-  - `node scripts/verify_rust_architecture.mjs`：检查阻塞型同步 `#[tauri::command]`、持锁阻塞 I/O、`600/800 L`、`too_many_lines` 棘轮、零新增 `block_on` 与 Cargo Feature/TLS 隔离；
-  - `make check-dto`（`node scripts/generate_studio_types.mjs --check`）：校验 `162` 个 Rust DTO 与 `apps/studio/src/lib/types.generated.ts` 零漂移（已接入 `make verify` 串行 `after` 阶段）；
+  - `node scripts/verify_rust_architecture.mjs`：检查阻塞型同步 `#[tauri::command]`、持锁阻塞 I/O、`600/800 L`（`12` 条存量文件棘轮）、`too_many_lines` 棘轮（上限 `28`）、零新增 `block_on` 与 Cargo Feature/TLS 隔离；
+  - `make check-dto`（`node scripts/generate_studio_types.mjs --check`）：校验 `163` 个 Rust DTO 与 `apps/studio/src/lib/types.generated.ts` 零漂移（已接入 `make verify` 串行 `after` 阶段）；
   - `node --test scripts/__tests__/*.test.mjs`：运行全部门禁与工具脚本单测；
   - `make check`：校验 `rulesync doctor` 零警告与零同步漂移。
 - **前端与几何/纯净度回归**：

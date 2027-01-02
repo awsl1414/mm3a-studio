@@ -78,7 +78,7 @@ globs: ["apps/studio/**", "crates/**", "scripts/verify_*_architecture.mjs", "scr
    - 生产源码（`crates/*/src/**/*.rs`、`apps/studio/src-tauri/src/**/*.rs`、`apps/studio/src/**/*.{ts,svelte}`，排除测试、生成类型与 `i18n/locales/`）软预警 **`600 L`**、硬红线 **`800 L`**，确保任何 Agent 单次 `read_file` 可完整阅读；
    - 存量超限文件仅由守门脚本的显式递减棘轮白名单托管，**只准降不准涨**；新增需求落到超限文件时必须**先拆模块再追加功能**。
 2. **复杂度与并发棘轮**：
-   - 严禁新增 `#[allow(clippy::too_many_lines)]` / `#![allow(clippy::too_many_lines)]`，全仓豁免计数受 `scripts/verify_rust_architecture.mjs` 棘轮门禁锁定，只准降不准升；
+   - 严禁新增 `#[allow(clippy::too_many_lines)]` / `#![allow(clippy::too_many_lines)]`，全仓豁免计数与存量超 `800 L` 文件白名单受 `scripts/verify_rust_architecture.mjs` 棘轮门禁锁定（当前 `MAX_CLIPPY_TOO_MANY_LINES_ALLOWS = 28`、`RUST_FILE_LINE_RATCHET_LIMITS` 仅余 `12` 条），只准降不准升；
    - 异步 Rust 生产代码严禁新增 `block_on`（同步桥接例外必须显式审校登记）。
 3. **先复用后新建与同步退役旧债**：
    - 新增任何基础设施（脱敏器、CDP 浏览器控制、合成 `.fot` 构造、PEQ 数学求值等）前必须先全仓检索复用；

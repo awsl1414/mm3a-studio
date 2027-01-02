@@ -23,8 +23,9 @@
 - **移动 4-Tab 统一心智与悬浮液态底栏**：Android 悬浮液态胶囊与 iOS 原生 `UITabBar` 共享唯一词条源（`common.mobileTabs`）：**`主控` / `调音` / `设备` / `设置`**（英文：`Console` / `EQ` / `Device` / `Settings`）。WebView 悬浮底栏（`MobileBottomDock.svelte` + `apps/studio/src/lib/mobile/{tab-bar-motion,dock-motion-driver}.ts`）采用纯净通透无彩色光晕胶囊造型，遵循四项硬约束：
   1. **系统手势条安全避让**：底部保持清晰呼吸间距（`max(14px, safe-area-inset-bottom + 6px)`；Android 额外保证 `calc(max(safe-area-inset-bottom, 12px) + 10px)` 即 `>= 22px` 离底余量），绝不遮挡或压住系统底部手势横线；
   2. **透镜内界约束**：启用 `lensMode="tab"` 与 `MOBILE_DOCK_LENS_CAPS`（`clampToTrackBounds: true`、`maxLiftScaleX: 1.09`、`maxLiftScaleY: 1.15`、`restSync: true`），透镜浮升严格收敛于底栏内界；
-  3. **跟手拖拽、速度拉伸与越界回弹**：水平滑动期间实时驱动速度拉伸（横向轻度拉长、纵向微收束）与边缘橡胶过拉回弹，并在 `pointercancel` / `lostpointercapture` / `blur` / OTA 锁定态下可靠归零复位；
-  4. **静止与滑动视觉合一**：透镜滑移或拖拽预览期间自动将外部底层标签退回中性色（消除新旧两枚 Tab 同时亮色重影），并通过 `computeHandoffEnvelope()` 实现落位零跳变无缝衔接与静息 0% GPU 开销。
+  3. **真机按住搓动（press-hold-scrub）、速度拉伸与越界回弹**：支持在真机触摸屏上直接按住激活胶囊并左右滑动连续切换 Tab（`pointerdown` 即刻捕获 + 水平滑动跟手预览 + 松手提交），驱动速度拉伸（横向轻度拉长、纵向微收束）与边缘橡胶过拉回弹，并在 `pointercancel` / `lostpointercapture` / `blur` / OTA 锁定态下可靠归零复位；
+  4. **静止与滑动视觉合一**：透镜滑移或拖拽预览期间自动将外部底层标签退回中性色（消除新旧两枚 Tab 同时亮色重影），并通过 `computeHandoffEnvelope()` 实现落位零跳变无缝衔接与静息 0% GPU 开销；
+  5. **移动端 44 px 触控工学与原生返回手势栈**：滑块热区（`StudioSlider`）与关键操作按钮达 `44 px` 触控目标、PEQ 页配备吸底操作条、声学词典在移动端自动转为底部抽屉（`MobileBottomSheet`）；Android 通过原生 `OnBackPressedCallback` 维护统一返回手势栈——**优先级：打开中的模态弹窗/底部抽屉逐级关闭（即使在 OTA 活动期亦允许安全收起信息/说明类弹窗或抽屉）→ 非 OTA 期间返回上一主标签/页面（OTA 锁定态下拦截导航切换与下拉刷新）→ 首页交还系统退到后台**。
 
 ### 1.2 顶栏（Header）克制红线
 
@@ -50,7 +51,7 @@
 
 - **尺寸与滚动**：默认 `1220×780`，最小 `920×620`；主内容滚动区固定 `scrollbar-gutter: stable`，避免切换不同长度页面时水平跳变。
 - **关闭拦截规则**：
-  1. **固件升级活动期**（`handshaking` / `streaming` / `post_commit_hold`）：严禁关闭窗口或经托盘退出应用；自动拉起并聚焦主控台，提示升级尚未完成。
+  1. **固件升级活动期**（`handshaking` / `streaming` / `post_commit_hold`）：严禁关闭窗口、经托盘退出或由操作系统触发进程级退出（`RunEvent::ExitRequested` 同样受 OTA 退出门禁拦截）；自动拉起并聚焦主控台，提示升级尚未完成；同时本地守护进程 `mm3a-daemon` 收到 `SIGINT`/`SIGTERM` 时自动等待在途无线升级与 `>= 5 s` 保连窗口收敛后再安全停机。
   2. **非升级期**：读取持久化偏好 `minimizeToTray`；开启时拦截关闭事件并隐藏到系统托盘，关闭时正常退出应用。
 
 ### 2.2 托盘快捷控制浮窗（`popover`）—— 拖拽、置顶与防误消失规范
@@ -173,7 +174,7 @@
 - **面板指示灯**：夜间熄屏开关、亮度滑块、跟随输入源/自定义颜色/音乐律动与 RGB 拾色；能力不支持时明确标注所需固件版本。
 - **声音与启动**：静音提示音开关（涵盖 7 项非人声提示音：开关机、切源、蓝牙配对/连接/断开与最大音量，可随时恢复）、通电默认输入源（上次/5 路硬件源）。
 - **电源与休眠**：无信号自动休眠开关与时长滑块（详细说明收入 `<InfoTip>`）、定时关机（纯蓝牙时显示 `仅 USB` 徽章与说明）。
-- **蓝牙与无线（大一统）**：60ms 游戏低延迟、Sony LDAC 高码率、蓝牙一拖二实验开关（双勾选互斥弹窗），以及底部紧凑维护行（进入配对 / 清空列表 / 重置并关机二次确认弹窗）。
+- **蓝牙与无线（大一统）**：60ms 游戏低延迟、Sony LDAC 高码率、蓝牙一拖二实验开关（双勾选互斥确认弹窗，联动展示开启一拖二+游戏低延迟时的 `+40 ms` 保护缓冲说明，且点击确认提交成功后自动收起弹窗不再滞留）与 USB 保持蓝牙连接；由 `apps/studio/src/lib/bluetooth-feature-advisories.ts` 实时派生**单项与组合蓝牙功能提示横幅**（如游戏低延迟 + LDAC 并存、一拖二 + 低延迟缓冲增至 `100/120 ms`、USB 保活双同名系统设备提醒），底部提供紧凑维护行（进入配对 / 清空列表 / 重置并关机二次确认弹窗）。
 
 ### 5.4 固件升级（`FirmwareView` + `components/firmware/`）
 

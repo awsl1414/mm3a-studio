@@ -92,8 +92,9 @@
    - 拉取评论：`GET /api/v2/peq-config-comments/all?peqConfigUuid=<uuid>`（必须使用 `peqConfigUuid` 且不得附带 `pageIndex`/`pageSize`，否则返回 `HTTP 400`）；评论条目包含 `uuid`、`nickname`、`profilepic`、`comment`、`score`、`createTime`。
    - 发表评论：`POST /api/v2/peq-config-comments`，JSON 请求体为 `{"peqConfigUuid": "<uuid>", "peqConfigComments": [{"comment": "<text>", "score": 5}]}`。
    - **已验证线上统计与空列表差异**：官方 Web 端 `hub.moondroplab.tech`（前端产物 `index-ps-34gMh.js`）调用完全相同的 `GET /api/v2/peq-config-comments/all?peqConfigUuid=<uuid>`；但对实测前 8 个有评论预设（`comment_count` 为 `50 / 9 / 8 / 7 / 5 / 4 / 3 / 2`，且均与 `score_count` 相等，例如 `6c0a051c-73ad-4d86-89e1-506c2b859603`），服务端当前仍返回 `{"code":0,"desc":"success","data":[]}`（疑似受审核队列 `"please-wait-for-review"` 影响及/或 `comment_count` 将仅评分条目计入总数）。客户端在 `commentsCount > 0 && comments.length === 0` 时应如实说明上游暂未返回评论并提供重新拉取按钮；`RawCommunityComment` 已完整兼容官方 `CommentItem` 载荷，上游恢复返回后即可自动展示。
-3. **列表响应信封与字符串数字字段**：
-   - 线上响应包裹在 `{"code": 0, "desc": "success", "data": {"list": [...], "total": ...}}` 中（客户端同时兼容直接 `{"list": [...], "total": ...}` 响应）。
+3. **列表响应信封、HTTP 200 业务错误码校验与 `POST peq-configs` 驼峰序列化**：
+   - 线上响应包裹在 `{"code": 0, "desc": "success", "data": {"list": [...], "total": ...}}` 中（客户端同时兼容直接 `{"list": [...], "total": ...}` 响应）；**所有 HTTP 200 响应在解包前必须校验 `code` 字段**，凡存在非成功业务码（`code ∉ {0, 200}`）必须作为显式接口错误返回，严禁静默忽略或视作成功。
+   - `POST /api/v2/peq-configs` 请求体严格按 `camelCase` 序列化（对应 `CommunityPeqConfig` `#[serde(rename_all = "camelCase")]` 与 `api/moondrop-community/openapi.json`：`productUuid`、`deviceModel`、`preGainDb`、`likeCount`、`favoriteCount`、`downloadCount`、`createdAt`、`isLiked`、`isFavorited`、`isFeatured`、`newTags` 等）。
    - `like`、`dislike`、`favorite`、`downloadcount`、`comment_count` 在线上以**数字字符串**返回（如 `"0"`），反序列化器必须同时兼容整数与数字字符串。
    - 列表项同时可能出现 `productuuid` 与 `productUuid`、`tags`（`[{uuid, name}]` 或字符串数组）与 `newTags`（`[{uuid, title, type}]`），详情接口同时返回整数 `id` 与字符串 `uuid`，客户端须无冲突兼容解析。
 4. **静态 CDN PEQ 文件载荷（`peq-config-file/*.txt`）**：

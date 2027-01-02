@@ -4,14 +4,14 @@
 
 ## 适用边界与分治原则
 
-| 交互边界                                                        | 契约方式                                                                                                                         | 权威位置                                                                 |
-| --------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
-| **水月雨官方社区 API 客户端**（`mm3a-community`）               | OpenAPI 3.1 / JSON Schema                                                                                                        | `api/moondrop-community/`（语义基线见 `docs/MOONDROP_COMMUNITY_API.md`） |
-| **本地守护进程 RPC**（Unix Domain Socket / Windows Named Pipe） | JSON Schema / RPC 信封定义                                                                                                       | `api/daemon-rpc/`                                                        |
-| **`mm3a-cli --json` 命令行输出契约**                            | JSON Schema（供脚本、Raycast、Alfred、Stream Deck、Wayland 快捷键消费）                                                          | `api/cli-json/`                                                          |
-| **Tauri 2 内部 Command / Event IPC**                            | **不放本目录** — 直接以 Rust 强类型 DTO 为唯一真相源（`serde` 序列化），手动对齐前端 TypeScript 类型（不引入 `tauri-specta` RC） | `apps/studio/src-tauri/` 与 `apps/studio/src/lib/`                       |
+| 交互边界                                                        | 契约方式                                                                                                                                                                                                                                            | 权威位置                                                                 |
+| --------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
+| **水月雨官方社区 API 客户端**（`mm3a-community`）               | OpenAPI 3.1 / JSON Schema                                                                                                                                                                                                                           | `api/moondrop-community/`（语义基线见 `docs/MOONDROP_COMMUNITY_API.md`） |
+| **本地守护进程 RPC**（Unix Domain Socket / Windows Named Pipe） | JSON Schema / RPC 信封定义                                                                                                                                                                                                                          | `api/daemon-rpc/`                                                        |
+| **`mm3a-cli --json` 命令行输出契约**                            | JSON Schema（供脚本、Raycast、Alfred、Stream Deck、Wayland 快捷键消费）                                                                                                                                                                             | `api/cli-json/`                                                          |
+| **Tauri 2 内部 Command / Event IPC**                            | **不放本目录** — 直接以 Rust 强类型 DTO 为唯一真相源，通过 feature-gated `schemars` + `make sync-dto` / `make check-dto` 自动生成 `163` 个 TypeScript DTO 至 `apps/studio/src/lib/types.generated.ts`（运行期零新增依赖，不引入 `tauri-specta` RC） | `apps/studio/src-tauri/` 与 `apps/studio/src/lib/types.generated.ts`     |
 
-## 规划中的目录布局
+## 当前目录布局
 
 ```text
 api/
