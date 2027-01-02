@@ -259,6 +259,9 @@ pub enum Commands {
         action: PeqCommands,
     },
     /// 水月雨官方社区（`mitsukiai`）账号与 PEQ 配置互动
+    #[command(
+        long_about = "水月雨官方社区（mitsukiai）账号登录、状态查询与 PEQ 配置互动。\n\n注意：mm3a-cli 仅读写用户隔离配置目录中的本地凭据文件，不与桌面端 Studio 的系统 Keyring 共享会话。"
+    )]
     Community {
         #[command(subcommand)]
         action: CommunityCommands,

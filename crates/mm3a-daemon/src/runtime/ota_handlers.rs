@@ -1,12 +1,13 @@
 //! BLE `FF15` 安全 OTA 预检、会话互斥守卫、后台刷写与进度广播处理器。
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use mm3a_core::{
     Mm3aController, OtaConfig, OtaPreFlightContext, OtaProgress, validate_ota_preflight,
 };
-use mm3a_protocol::InputSource;
+use mm3a_protocol::{DeviceSnapshot, InputSource};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::{broadcast, watch};
@@ -153,13 +154,14 @@ impl DaemonRuntime {
             progress_rx,
             Arc::clone(&self.ota_status),
             self.event_tx.clone(),
-            start_rev,
+            Arc::clone(&self.revision),
         );
         spawn_ota_flash_task(
             Arc::clone(&self.controller),
             Arc::clone(&self.ota_status),
+            Arc::clone(&self.last_snapshot),
             self.event_tx.clone(),
-            start_rev,
+            Arc::clone(&self.revision),
             fot_bytes,
             ctx,
             cfg,
@@ -187,17 +189,22 @@ impl DaemonRuntime {
     }
 }
 
+fn bump_atomic_revision(revision: &AtomicU64) -> u64 {
+    revision.fetch_add(1, Ordering::SeqCst) + 1
+}
+
 fn spawn_ota_progress_watcher(
     mut progress_rx: watch::Receiver<OtaProgress>,
     ota_status: Arc<Mutex<OtaSessionStatus>>,
     event_tx: broadcast::Sender<RpcEvent>,
-    start_rev: u64,
+    revision: Arc<AtomicU64>,
 ) {
     tokio::spawn(async move {
         while progress_rx.changed().await.is_ok() {
             let latest = progress_rx.borrow().clone();
             if let Ok(payload) = serde_json::to_value(&latest) {
-                let _ = event_tx.send(RpcEvent::new(EventTopic::OtaProgress, start_rev, payload));
+                let rev = bump_atomic_revision(&revision);
+                let _ = event_tx.send(RpcEvent::new(EventTopic::OtaProgress, rev, payload));
             }
             ota_status
                 .lock()
@@ -211,8 +218,9 @@ fn spawn_ota_progress_watcher(
 fn spawn_ota_flash_task(
     controller: Arc<Mm3aController>,
     ota_status: Arc<Mutex<OtaSessionStatus>>,
+    last_snapshot: Arc<Mutex<Option<DeviceSnapshot>>>,
     event_tx: broadcast::Sender<RpcEvent>,
-    start_rev: u64,
+    revision: Arc<AtomicU64>,
     fot_bytes: Vec<u8>,
     ctx: OtaPreFlightContext,
     cfg: OtaConfig,
@@ -223,33 +231,58 @@ fn spawn_ota_flash_task(
         let outcome = controller
             .flash_fot_ble(&fot_bytes, ctx, &cfg, Some(progress_tx))
             .await;
-        if outcome.is_ok() {
+        let disconnected_after_ota = if outcome.is_ok() {
             // OTA 刷写完成后设备即将重启至新固件轨道，显式断开并卸载旧 BLE 句柄触发干净重连复探。
             // 维持 `in_progress_guard` 直至断开完成，彻底杜绝排队写请求在终块提交后抢锁发帧。
             controller.disconnect_ble().await;
+            true
         } else {
             // 若 OTA 因 BLE 写入超时或链路断连失败，立即清理失效句柄以解除占用并允许重连。
             let _ = controller.prune_disconnected_ble().await;
+            let (has_hid, has_ble) = controller.transport_status().await;
+            !has_hid && !has_ble
+        };
+        if disconnected_after_ota {
+            *last_snapshot
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         }
         let mut st = ota_status
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        match outcome {
+        let disconnect_reason = match outcome {
             Ok(report) => {
                 st.last_report = Some(report);
                 st.last_error = None;
+                Some("ota_completed_reboot")
             }
             Err(err) => {
                 let rpc_err = map_core_error(err);
                 if let Ok(payload) = serde_json::to_value(&rpc_err) {
-                    let _ =
-                        event_tx.send(RpcEvent::new(EventTopic::DaemonWarning, start_rev, payload));
+                    let rev = bump_atomic_revision(&revision);
+                    let _ = event_tx.send(RpcEvent::new(EventTopic::DaemonWarning, rev, payload));
                 }
                 st.last_error = Some(rpc_err);
+                disconnected_after_ota.then_some("ota_failed_disconnected")
             }
-        }
+        };
         st.in_progress = false;
+        drop(st);
         in_progress_guard.disarm();
+
+        if let Some(reason) = disconnect_reason {
+            let rev = bump_atomic_revision(&revision);
+            let _ = event_tx.send(RpcEvent::new(
+                EventTopic::DeviceConnectionChanged,
+                rev,
+                json!({
+                    "connected": false,
+                    "hidConnected": false,
+                    "bleConnected": false,
+                    "reason": reason,
+                }),
+            ));
+        }
     });
 }
 

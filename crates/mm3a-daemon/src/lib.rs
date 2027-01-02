@@ -10,20 +10,30 @@ pub mod discovery;
 pub mod protocol;
 pub mod runtime;
 pub mod server;
+#[cfg(windows)]
+mod server_windows;
 
-pub use client::{DaemonClient, DaemonRpcBackend};
+pub use client::{
+    DEFAULT_CLIENT_CALL_TIMEOUT, DEFAULT_CLIENT_CONNECT_TIMEOUT, DEFAULT_CLIENT_PING_TIMEOUT,
+    DaemonClient, DaemonRpcBackend, MAX_BUFFERED_EVENTS,
+};
 pub use discovery::{
     DEFAULT_NATIVE_BLE_SCAN_TIMEOUT, NativeDiscoverySource, refresh_native_transports,
     refresh_transports_with_source,
 };
 pub use protocol::{
     DAEMON_NAME, DAEMON_RPC_SCHEMA_VERSION, DAEMON_VERSION, DEFAULT_EVENT_CHANNEL_CAPACITY,
-    DaemonConfig, DaemonError, DaemonHealth, DaemonStatus, EventTopic, MAX_NDJSON_LINE_BYTES,
-    OtaSessionStatus, RequestId, RpcErrorCode, RpcErrorObject, RpcEvent, RpcMethod, RpcRequest,
-    RpcResponse, ServerFrame, default_daemon_endpoint, resolve_shared_storage_paths,
+    DaemonConfig, DaemonError, DaemonHealth, DaemonStatus, EventTopic, MAX_CLIENT_NAME_CHARS,
+    MAX_NDJSON_LINE_BYTES, MAX_REQUEST_ID_CHARS, OtaSessionStatus, RequestId, RpcErrorCode,
+    RpcErrorObject, RpcEvent, RpcMethod, RpcRequest, RpcResponse, ServerFrame,
+    UNATTRIBUTED_ERROR_REQUEST_ID, VolumeCommandRpcParams, default_daemon_endpoint,
+    resolve_shared_storage_paths,
 };
 pub use runtime::{DaemonRuntime, map_core_error};
-pub use server::{DaemonServer, serve_ndjson_stream};
+pub use server::{
+    DEFAULT_SERVER_WRITE_TIMEOUT, DaemonServer, serve_ndjson_stream,
+    serve_ndjson_stream_with_write_timeout,
+};
 
 #[cfg(test)]
 mod tests {

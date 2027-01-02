@@ -288,3 +288,200 @@ async fn cli_direct_discovery_skips_active_ble_scan_when_usb_or_cached_ble_prese
     assert!(ble.is_some());
     assert_eq!(active_calls.load(Ordering::Acquire), 1);
 }
+
+struct CountingSwitchTransport {
+    inner: InMemoryMockTransport,
+    switched: std::sync::atomic::AtomicBool,
+    post_switch_snapshot_reads: std::sync::atomic::AtomicUsize,
+}
+
+impl mm3a_transport::HidTransport for CountingSwitchTransport {
+    fn write_report<'a>(
+        &'a self,
+        frame: &'a [u8; mm3a_protocol::constants::HID_REPORT_LEN],
+    ) -> mm3a_transport::BoxFuture<'a, Result<(), mm3a_transport::TransportError>> {
+        use std::sync::atomic::Ordering;
+        if frame[2] == mm3a_protocol::hid::HidCommand::InputSource as u8 {
+            self.switched.store(true, Ordering::Release);
+        } else if frame[2] == mm3a_protocol::hid::HidCommand::StatusSnapshot as u8
+            && self.switched.load(Ordering::Acquire)
+        {
+            self.post_switch_snapshot_reads
+                .fetch_add(1, Ordering::AcqRel);
+        }
+        self.inner.write_report(frame)
+    }
+
+    fn read_report(
+        &self,
+        timeout_ms: u64,
+    ) -> mm3a_transport::BoxFuture<
+        '_,
+        Result<
+            Option<[u8; mm3a_protocol::constants::HID_REPORT_LEN]>,
+            mm3a_transport::TransportError,
+        >,
+    > {
+        self.inner.read_report(timeout_ms)
+    }
+
+    fn drain_stale_reports(
+        &self,
+        max_reads: usize,
+    ) -> mm3a_transport::BoxFuture<'_, Result<usize, mm3a_transport::TransportError>> {
+        self.inner.drain_stale_reports(max_reads)
+    }
+
+    fn identity(&self) -> Option<&mm3a_transport::PhysicalDeviceIdentity> {
+        mm3a_transport::HidTransport::identity(&self.inner)
+    }
+}
+
+impl mm3a_transport::BleTransport for CountingSwitchTransport {
+    fn write_gaia<'a>(
+        &'a self,
+        pdu: &'a [u8],
+    ) -> mm3a_transport::BoxFuture<'a, Result<(), mm3a_transport::TransportError>> {
+        use std::sync::atomic::Ordering;
+        if pdu.len() >= 5
+            && pdu[0..4] == [0x00, 0x1D, 0x00, 0x1F]
+            && pdu[4] == 0x07
+            && self.switched.load(Ordering::Acquire)
+        {
+            self.post_switch_snapshot_reads
+                .fetch_add(1, Ordering::AcqRel);
+        }
+        mm3a_transport::BleTransport::write_gaia(&self.inner, pdu)
+    }
+
+    fn read_gaia_notification(
+        &self,
+        timeout_ms: u64,
+    ) -> mm3a_transport::BoxFuture<'_, Result<Option<Vec<u8>>, mm3a_transport::TransportError>>
+    {
+        mm3a_transport::BleTransport::read_gaia_notification(&self.inner, timeout_ms)
+    }
+
+    fn write_ota<'a>(
+        &'a self,
+        data: &'a [u8],
+    ) -> mm3a_transport::BoxFuture<'a, Result<(), mm3a_transport::TransportError>> {
+        self.inner.write_ota(data)
+    }
+
+    fn read_ota_notification(
+        &self,
+        timeout_ms: u64,
+    ) -> mm3a_transport::BoxFuture<'_, Result<Option<Vec<u8>>, mm3a_transport::TransportError>>
+    {
+        self.inner.read_ota_notification(timeout_ms)
+    }
+
+    fn identity(&self) -> Option<&mm3a_transport::BleDeviceIdentity> {
+        mm3a_transport::BleTransport::identity(&self.inner)
+    }
+
+    fn negotiated_mtu(&self) -> usize {
+        mm3a_transport::BleTransport::negotiated_mtu(&self.inner)
+    }
+
+    fn is_connected(&self) -> bool {
+        mm3a_transport::BleTransport::is_connected(&self.inner)
+    }
+
+    fn disconnect(
+        &self,
+    ) -> mm3a_transport::BoxFuture<'_, Result<(), mm3a_transport::TransportError>> {
+        self.inner.disconnect()
+    }
+}
+
+#[tokio::test]
+async fn h06_direct_backend_set_source_avoids_blackout_read_storm_and_reports_hid_frame() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    let transport = Arc::new(CountingSwitchTransport {
+        inner: InMemoryMockTransport::new(FirmwareTrack::V2Full),
+        switched: AtomicBool::new(false),
+        post_switch_snapshot_reads: AtomicUsize::new(0),
+    });
+    let ctrl = Mm3aController::with_timing(
+        Some(transport.clone()),
+        Some(transport.clone()),
+        ControllerTiming::fast_for_tests(),
+    );
+    let mut backend = DirectBackend::with_controller(ctrl);
+
+    // 预热快照缓存，验证切源下发后不向黑洞窗口发任何快照盲读。
+    let _ = backend.snapshot().await.unwrap();
+    let res = backend.set_source(InputSource::Optical).await.unwrap();
+    assert!(transport.switched.load(Ordering::Acquire));
+    assert_eq!(
+        transport.post_switch_snapshot_reads.load(Ordering::Acquire),
+        0,
+        "DirectBackend::set_source 切源后不得向切模黑洞发起盲目快照读"
+    );
+    assert!(
+        res.transport_frame_hex.starts_with("4b012d"),
+        "切源前 USB HID 在位，必须记录真实下发的 HID 0x2D 帧而非回落 GAIA F23，实际 {}",
+        res.transport_frame_hex
+    );
+    assert_eq!(res.snapshot.source, InputSource::Optical);
+    assert_eq!(
+        res.snapshot.internal_mode,
+        InputSource::Optical.internal_mode()
+    );
+
+    // M-03: 此时 HID 已在切离 USB 时卸载，纯 BLE 路径设置休眠超时必须上报 timeoutAppliedViaHid=false。
+    let ble_sleep = backend.set_sleep(true, 600).await.unwrap();
+    assert_eq!(ble_sleep["timeoutAppliedViaHid"], false);
+}
+
+#[tokio::test]
+async fn m07_direct_backend_prompt_tone_only_boot_config_preserves_default_source_and_fails_closed()
+{
+    use mm3a_protocol::{PersistenceMode, V2_FLAG_BOOT_SOURCE_OVERRIDE, V2_FLAG_PROMPT_TONE_MUTED};
+
+    let ble = Arc::new(InMemoryMockTransport::new(FirmwareTrack::V2Full));
+    let ctrl =
+        Mm3aController::with_timing(None, Some(ble.clone()), ControllerTiming::fast_for_tests());
+    let mut backend = DirectBackend::with_controller(ctrl);
+
+    // 先设置开机默认源为 Optical。
+    let initial = backend
+        .set_boot_config_with_persistence(
+            Some(InputSource::Optical),
+            V2_FLAG_BOOT_SOURCE_OVERRIDE,
+            V2_FLAG_BOOT_SOURCE_OVERRIDE,
+            PersistenceMode::Temporary,
+        )
+        .await
+        .unwrap();
+    assert_eq!(initial.boot_default_source, Some(InputSource::Optical));
+
+    // 仅改提示音静音（未置位 V2_FLAG_BOOT_SOURCE_OVERRIDE，传 None）：必须通过强读保留 Optical。
+    let updated = backend
+        .set_boot_config_with_persistence(
+            None,
+            V2_FLAG_PROMPT_TONE_MUTED,
+            V2_FLAG_PROMPT_TONE_MUTED,
+            PersistenceMode::Temporary,
+        )
+        .await
+        .unwrap();
+    assert_eq!(updated.boot_default_source, Some(InputSource::Optical));
+    assert!(updated.prompt_tone_muted);
+
+    // 断开 BLE 模拟 F31 op 0x08 不可达：必须 Fail-Closed 报错，绝不静默写 0xFF。
+    backend.shutdown().await;
+    let err = backend
+        .set_boot_config_with_persistence(
+            None,
+            V2_FLAG_PROMPT_TONE_MUTED,
+            0,
+            PersistenceMode::Temporary,
+        )
+        .await
+        .unwrap_err();
+    assert_ne!(err.code, CliErrorCode::InvalidArgs);
+}

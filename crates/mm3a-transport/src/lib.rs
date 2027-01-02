@@ -31,9 +31,11 @@ pub use native_hid::{
     DiscoveredHidDevice, EnumeratedHidDevice, NativeHidTransport, audio_ancestors_match,
     discover_mm3a_hid_devices, enumerate_mm3a_hid_devices, normalize_linux_sysfs_usb_ancestor,
     normalize_macos_audio_iokit_usb_ancestor, normalize_macos_iokit_usb_ancestor,
-    normalize_windows_audio_setupapi_usb_ancestor, normalize_windows_setupapi_usb_ancestor,
-    probe_linux_audio_usb_ancestor_in_root, report_descriptor_has_report_4b,
-    resolve_hid_usb_ancestor_path, resolve_linux_audio_usb_ancestor,
+    normalize_windows_audio_setupapi_usb_ancestor, normalize_windows_container_id,
+    normalize_windows_setupapi_usb_ancestor, probe_linux_audio_usb_ancestor_in_root,
+    report_descriptor_has_report_4b, resolve_hid_usb_ancestor_path,
+    resolve_linux_audio_usb_ancestor, resolve_windows_audio_usb_ancestor,
+    select_windows_usb_composite_parent,
 };
 pub use traits::{BleTransport, BoxFuture, GaiaTransport, HidTransport, TransportError};
 
@@ -503,5 +505,67 @@ mod tests {
         assert_eq!(effective_ble_mtu(20), BLE_MIN_ATT_MTU);
         assert_eq!(effective_ble_mtu(23), 23);
         assert_eq!(effective_ble_mtu(247), 247);
+    }
+
+    #[cfg(feature = "native-hid")]
+    #[test]
+    fn m08_windows_composite_usbccgp_and_container_id_ancestor_matching() {
+        // 1. ContainerId 归一化：大小写/花括号不敏感，严格拒绝全零 Nil GUID 与非法格式。
+        let cid_hid =
+            normalize_windows_container_id("{A1B2C3D4-1111-2222-3333-445566778899}").unwrap();
+        let cid_audio =
+            normalize_windows_audio_setupapi_usb_ancestor("a1b2c3d4-1111-2222-3333-445566778899")
+                .unwrap();
+        assert_eq!(
+            cid_hid,
+            "win-container:a1b2c3d4-1111-2222-3333-445566778899"
+        );
+        assert!(audio_ancestors_match(&cid_hid, &cid_audio));
+        assert_eq!(
+            normalize_windows_container_id("{00000000-0000-0000-0000-000000000000}"),
+            None
+        );
+        assert_eq!(normalize_windows_container_id("not-a-guid"), None);
+
+        // 2. 真实 Windows usbccgp 复合设备：HID (&MI_02) 与 Audio (&MI_00) 子接口 instance_id 不同，
+        //    但沿 CM_Get_Parent 上溯到同一复合父节点 USB\VID_35D8&PID_012E\6&port1&0&2 后严格一致。
+        let hid_chain = [
+            r"HID\VID_35D8&PID_012E&MI_02\8&hidhash&0&0000",
+            r"USB\VID_35D8&PID_012E&MI_02\7&midhash&0&0002",
+            r"USB\VID_35D8&PID_012E\6&port1&0&2",
+            r"USB\ROOT_HUB30\4&root&0",
+        ];
+        let audio_chain = [
+            r"USB\VID_35D8&PID_012E&MI_00\7&audhash&0&0000",
+            r"USB\VID_35D8&PID_012E\6&port1&0&2",
+            r"USB\ROOT_HUB30\4&root&0",
+        ];
+        let other_unit_audio_chain = [
+            r"USB\VID_35D8&PID_012E&MI_00\7&other&0&0000",
+            r"USB\VID_35D8&PID_012E\6&port2&0&3",
+        ];
+        let hid_parent = select_windows_usb_composite_parent(&hid_chain).unwrap();
+        let audio_parent = select_windows_usb_composite_parent(&audio_chain).unwrap();
+        let other_parent = select_windows_usb_composite_parent(&other_unit_audio_chain).unwrap();
+        assert_eq!(hid_parent, "win-usb:vid_35d8&pid_012e#6&port1&0&2");
+        assert!(audio_ancestors_match(&hid_parent, &audio_parent));
+        assert!(!audio_ancestors_match(&hid_parent, &other_parent));
+
+        // 3. 被动 HID 枚举产出 audio_usb_ancestor_path = None：过 Level-1、拒 Level-2 音量键接管。
+        let passive_identity = PhysicalDeviceIdentity {
+            usb_vid: Some(mm3a_protocol::constants::USB_VID),
+            usb_pid: Some(mm3a_protocol::constants::USB_PID),
+            hid_usb_ancestor_path: Some(hid_parent),
+            audio_usb_ancestor_path: None,
+            hid_has_report_4b: true,
+            usb_serial: None,
+            ble_address: None,
+            advertised_name: Some("MOONDROP MM3A".to_owned()),
+        };
+        assert_eq!(passive_identity.verify_usb_device_fail_closed(), Ok(()));
+        assert_eq!(
+            passive_identity.verify_audio_output_ancestor_match(),
+            Err(IdentityRejection::MissingAudioAncestorPath)
+        );
     }
 }

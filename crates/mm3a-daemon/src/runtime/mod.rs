@@ -35,13 +35,13 @@ pub(crate) use helpers::parse_event_topics;
 pub struct DaemonRuntime {
     pub(super) config: DaemonConfig,
     pub(super) controller: Arc<Mm3aController>,
-    pub(super) revision: AtomicU64,
+    pub(super) revision: Arc<AtomicU64>,
     pub(super) started_at_ms: u64,
     pub(super) event_tx: broadcast::Sender<RpcEvent>,
     pub(super) ota_status: Arc<Mutex<OtaSessionStatus>>,
     pub(super) automation: Mutex<AutomationEngine>,
     /// 最近一次实机读回成功的状态快照，仅用于在瞬时读回失败时保留真实来源/版本基线。
-    pub(super) last_snapshot: Mutex<Option<DeviceSnapshot>>,
+    pub(super) last_snapshot: Arc<Mutex<Option<DeviceSnapshot>>>,
     /// 串行化全部写请求（含 `expectedRevision` 校验、硬件写入与 `bump_revision()`），彻底消除并发写竞态。
     pub(super) write_lock: AsyncMutex<()>,
 }
@@ -69,12 +69,12 @@ impl DaemonRuntime {
         Self {
             config,
             controller,
-            revision: AtomicU64::new(0),
+            revision: Arc::new(AtomicU64::new(0)),
             started_at_ms: current_unix_ms(),
             event_tx,
             ota_status: Arc::new(Mutex::new(OtaSessionStatus::default())),
             automation: Mutex::new(AutomationEngine::new(Vec::new())),
-            last_snapshot: Mutex::new(None),
+            last_snapshot: Arc::new(Mutex::new(None)),
             write_lock: AsyncMutex::new(()),
         }
     }
@@ -100,6 +100,14 @@ impl DaemonRuntime {
 
     pub fn bump_revision(&self) -> u64 {
         self.revision.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    /// 在设备断连、关机或 OTA 刷写重启后清除陈旧的快照缓存，避免跨会话污染后续回退快照。
+    pub fn clear_last_snapshot(&self) {
+        *self
+            .last_snapshot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
     }
 
     /// 订阅守护进程实时事件广播流。
@@ -191,7 +199,7 @@ impl DaemonRuntime {
             Ok(v) => v,
             Err(err) => {
                 return RpcResponse::err(
-                    RequestId::Integer(0),
+                    RequestId::unattributed_error(),
                     rev,
                     RpcErrorObject {
                         code: RpcErrorCode::ProtocolError,
@@ -206,7 +214,8 @@ impl DaemonRuntime {
         let extracted_id = raw_val
             .get("id")
             .and_then(|v| serde_json::from_value::<RequestId>(v.clone()).ok())
-            .unwrap_or(RequestId::Integer(0));
+            .filter(RequestId::is_valid)
+            .unwrap_or_else(RequestId::unattributed_error);
 
         // 显式识别并永久拒绝任何未登记方法或尝试触碰 HID 0x3A / MSC 0xF0 的非法方法名。
         let req: RpcRequest = match serde_json::from_value(raw_val) {

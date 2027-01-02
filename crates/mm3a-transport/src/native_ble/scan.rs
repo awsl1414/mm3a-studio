@@ -2,6 +2,7 @@
 
 use std::collections::HashSet;
 use std::future::Future;
+use std::sync::Arc;
 use std::time::Duration;
 
 use btleplug::api::{
@@ -21,6 +22,7 @@ use super::negative_cache::{
     is_stage2_probe_negatively_cached, record_stage2_probe_negative_cache,
     remove_stage2_probe_negative_cache,
 };
+use super::probe_guard::{KeptOpenProbeGuard, disarm_kept_open_probe_guard};
 use crate::identity::BleDeviceIdentity;
 use crate::traits::TransportError;
 
@@ -102,16 +104,32 @@ pub const fn should_keep_probe_connection(has_gaia_service: bool, has_ota_servic
 }
 
 /// 经 GATT 服务 UUID 过滤并通过 `BleDeviceIdentity::verify_ble_fail_closed` 校验的 BLE 外设。
+///
+/// 若该外设在 Stage-2 GATT 探针中新建立并保留了连接，内部持有 RAII 断连守卫：
+/// - 正常移交至 [`super::NativeBleTransport::connect`] 或 [`disconnect_discovered_peripheral`] 时自动解除；
+/// - 若外层超时取消扫描或调用方未消费即丢弃 `Vec<DiscoveredBlePeripheral>`，守卫会在 Drop 时异步断连，
+///   彻底杜绝 CoreBluetooth/BlueZ 悬空 GATT 句柄泄漏。
 #[derive(Debug, Clone)]
 pub struct DiscoveredBlePeripheral {
     pub peripheral: Peripheral,
     pub identity: BleDeviceIdentity,
     pub has_gaia_service: bool,
     pub has_ota_service: bool,
+    kept_open_guard: Option<Arc<KeptOpenProbeGuard>>,
+}
+
+impl DiscoveredBlePeripheral {
+    /// 显式解除 Stage-2 探针保留连接的自动断连守卫（移交连接所有权前调用）。
+    pub fn disarm_probe_keepalive(&self) {
+        if let Some(guard) = &self.kept_open_guard {
+            guard.disarm();
+        }
+    }
 }
 
 /// 安全断开未选中的已发现 BLE 外设（避免两阶段探针保留连接后造成多余 GATT 占用）。
 pub async fn disconnect_discovered_peripheral(peripheral: &Peripheral) {
+    disarm_kept_open_probe_guard(&peripheral.id().to_string());
     if check_peripheral_is_connected(peripheral).await {
         disconnect_peripheral_best_effort(peripheral, BLE_GATT_PROBE_DISCONNECT_TIMEOUT).await;
     }
@@ -466,6 +484,52 @@ pub(super) enum Stage2ProbeOutcome {
     TransientFailure,
 }
 
+/// 纯函数：判断广播阶段与本地内存 GATT 缓存均未命中目标服务时，是否允许发起空中 `discover_services()` 探针。
+///
+/// - 若本地内存 `peripheral.services()` 已非空（且先前已判定不含 `1100`/`FF12`），说明该外设已确认非 MM3A，
+///   严禁再向无关已连外设（鼠标/键盘/手表等）发空中 GATT 发现流量；
+/// - 仅当外设来自 OS `retrieve_peripherals(FF12/1100)` 明确服务匹配，或满足 `is_mm3a_ble_probe_candidate`
+///   （Bluetrum `0x0642` / MM3A 广播名且无冲突服务 UUID）时才允许进入 Stage-2 探针。
+pub(super) fn should_enter_stage2_gatt_probe(
+    from_service_retrieval: bool,
+    adv_uuids: &[&str],
+    cached_gatt_uuids: &[&str],
+    manufacturer_company_ids: &[u16],
+    local_name: Option<&str>,
+) -> bool {
+    if !cached_gatt_uuids.is_empty() {
+        return false;
+    }
+    if from_service_retrieval {
+        return true;
+    }
+    is_mm3a_ble_probe_candidate(adv_uuids, manufacturer_company_ids, local_name)
+}
+
+/// 纯函数：对 `discover_services()` 之后读取到的 GATT 服务 UUID 列表分类。
+///
+/// 任何真实 BLE GATT 服务端至少会暴露 GAP (`0x1800`) / GATT (`0x1801`)；若返回空集合，
+/// 说明触发了 `BlueZ` `ServicesResolved` 竞态或 `CoreBluetooth` 断连竞态，必须归为
+/// `TransientFailure` 以避免污染 5 分钟负缓存。
+pub(super) fn classify_stage2_discovered_services(
+    service_uuids: Vec<String>,
+) -> Stage2ProbeOutcome {
+    if service_uuids.is_empty() {
+        return Stage2ProbeOutcome::TransientFailure;
+    }
+    let refs: Vec<&str> = service_uuids.iter().map(String::as_str).collect();
+    let (has_gaia, has_ota) = filter_mm3a_ble_services(&refs);
+    if should_keep_probe_connection(has_gaia, has_ota) {
+        Stage2ProbeOutcome::Verified {
+            service_uuids,
+            has_gaia,
+            has_ota,
+        }
+    } else {
+        Stage2ProbeOutcome::ConfirmedNotMm3a
+    }
+}
+
 async fn evaluate_discovered_peripheral(
     peripheral: Peripheral,
     from_service_retrieval: bool,
@@ -487,22 +551,33 @@ async fn evaluate_discovered_peripheral(
     let adv_uuid_refs: Vec<&str> = adv_uuid_strings.iter().map(String::as_str).collect();
     let (adv_has_gaia, adv_has_ota) = filter_mm3a_ble_services(&adv_uuid_refs);
 
+    // 优先检查本地内存 GATT 缓存（零射频），既可免去冗余空中 discover_services，
+    // 也可直接排除已暴露非 MM3A 服务的已连外设（鼠标/键盘/手表等）。
+    let cached_gatt_uuids: Vec<String> = peripheral
+        .services()
+        .into_iter()
+        .map(|svc| svc.uuid.to_string())
+        .collect();
+    let cached_gatt_refs: Vec<&str> = cached_gatt_uuids.iter().map(String::as_str).collect();
+    let (cached_has_gaia, cached_has_ota) = filter_mm3a_ble_services(&cached_gatt_refs);
+
     let mut probed_in_stage2 = false;
+    let mut kept_open_guard = None;
     let (uuid_strings, has_gaia_service, has_ota_service) = if adv_has_gaia || adv_has_ota {
         (adv_uuid_strings, adv_has_gaia, adv_has_ota)
+    } else if cached_has_gaia || cached_has_ota {
+        (cached_gatt_uuids, cached_has_gaia, cached_has_ota)
     } else {
         let company_ids: Vec<u16> = props
             .as_ref()
             .map_or_default(|p| p.manufacturer_data.keys().copied().collect());
-        let is_already_connected = check_peripheral_is_connected(&peripheral).await;
-        if !from_service_retrieval
-            && !is_already_connected
-            && !is_mm3a_ble_probe_candidate(
-                &adv_uuid_refs,
-                &company_ids,
-                advertised_name.as_deref(),
-            )
-        {
+        if !should_enter_stage2_gatt_probe(
+            from_service_retrieval,
+            &adv_uuid_refs,
+            &cached_gatt_refs,
+            &company_ids,
+            advertised_name.as_deref(),
+        ) {
             return None;
         }
         // OS 服务检索已明确匹配 FF12/1100 的外设不跳过；普通广播候选在 Stage-2 负缓存期内直接跳过 GATT 建连。
@@ -513,13 +588,20 @@ async fn evaluate_discovered_peripheral(
             );
             return None;
         }
-        match probe_and_verify_mm3a_gatt_services(&peripheral).await {
+        let (outcome, opened_by_probe) = probe_and_verify_mm3a_gatt_services(&peripheral).await;
+        match outcome {
             Stage2ProbeOutcome::Verified {
                 service_uuids,
                 has_gaia,
                 has_ota,
             } => {
                 probed_in_stage2 = true;
+                if opened_by_probe {
+                    kept_open_guard = Some(Arc::new(KeptOpenProbeGuard::new(
+                        peripheral.clone(),
+                        peripheral_id.clone(),
+                    )));
+                }
                 (service_uuids, has_gaia, has_ota)
             }
             Stage2ProbeOutcome::ConfirmedNotMm3a => {
@@ -537,6 +619,9 @@ async fn evaluate_discovered_peripheral(
         reported_serial: None,
     };
     if identity.verify_ble_fail_closed().is_err() {
+        if let Some(guard) = kept_open_guard.as_ref() {
+            guard.disarm();
+        }
         if probed_in_stage2 {
             record_stage2_probe_negative_cache(&peripheral_id);
             disconnect_discovered_peripheral(&peripheral).await;
@@ -550,11 +635,17 @@ async fn evaluate_discovered_peripheral(
         identity,
         has_gaia_service,
         has_ota_service,
+        kept_open_guard,
     })
 }
 
 /// 对广播未声明服务 UUID 的候选外设执行限时 GATT 探针并按 Fail-Closed 判定是否保留连接。
-async fn probe_and_verify_mm3a_gatt_services(peripheral: &Peripheral) -> Stage2ProbeOutcome {
+///
+/// 返回 `(outcome, opened_by_probe)`，其中 `opened_by_probe == true` 表示本次探针新建立并保留了连接，
+/// 调用方必须为其绑定 [`KeptOpenProbeGuard`] 防止外层超时取消时泄漏连接。
+async fn probe_and_verify_mm3a_gatt_services(
+    peripheral: &Peripheral,
+) -> (Stage2ProbeOutcome, bool) {
     let was_connected = check_peripheral_is_connected(peripheral).await;
     let mut disconnect_guard = if was_connected {
         None
@@ -569,7 +660,7 @@ async fn probe_and_verify_mm3a_gatt_services(peripheral: &Peripheral) -> Stage2P
                 if let Some(guard) = disconnect_guard.as_mut() {
                     guard.disarm();
                 }
-                return Stage2ProbeOutcome::TransientFailure;
+                return (Stage2ProbeOutcome::TransientFailure, false);
             }
             Err(_) => {
                 if let Some(guard) = disconnect_guard.as_mut() {
@@ -578,7 +669,7 @@ async fn probe_and_verify_mm3a_gatt_services(peripheral: &Peripheral) -> Stage2P
                 // 超时后显式取消挂起连接，避免 CoreBluetooth/BlueZ 后台泄露句柄。
                 disconnect_peripheral_best_effort(peripheral, BLE_GATT_PROBE_DISCONNECT_TIMEOUT)
                     .await;
-                return Stage2ProbeOutcome::TransientFailure;
+                return (Stage2ProbeOutcome::TransientFailure, false);
             }
         }
     }
@@ -590,17 +681,7 @@ async fn probe_and_verify_mm3a_gatt_services(peripheral: &Peripheral) -> Stage2P
                 .into_iter()
                 .map(|svc| svc.uuid.to_string())
                 .collect();
-            let refs: Vec<&str> = uuids.iter().map(String::as_str).collect();
-            let (has_gaia, has_ota) = filter_mm3a_ble_services(&refs);
-            if should_keep_probe_connection(has_gaia, has_ota) {
-                Stage2ProbeOutcome::Verified {
-                    service_uuids: uuids,
-                    has_gaia,
-                    has_ota,
-                }
-            } else {
-                Stage2ProbeOutcome::ConfirmedNotMm3a
-            }
+            classify_stage2_discovered_services(uuids)
         }
         Ok(Err(_)) | Err(_) => Stage2ProbeOutcome::TransientFailure,
     };
@@ -609,11 +690,14 @@ async fn probe_and_verify_mm3a_gatt_services(peripheral: &Peripheral) -> Stage2P
         if let Some(guard) = disconnect_guard.as_mut() {
             guard.disarm();
         }
-    } else if !was_connected {
-        if let Some(guard) = disconnect_guard.as_mut() {
-            guard.disarm();
+        (outcome, !was_connected)
+    } else {
+        if !was_connected {
+            if let Some(guard) = disconnect_guard.as_mut() {
+                guard.disarm();
+            }
+            disconnect_peripheral_best_effort(peripheral, BLE_GATT_PROBE_DISCONNECT_TIMEOUT).await;
         }
-        disconnect_peripheral_best_effort(peripheral, BLE_GATT_PROBE_DISCONNECT_TIMEOUT).await;
+        (outcome, false)
     }
-    outcome
 }

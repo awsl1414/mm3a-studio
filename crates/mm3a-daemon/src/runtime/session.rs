@@ -34,6 +34,9 @@ impl DaemonRuntime {
             return snap;
         }
         let (has_hid, has_ble) = self.controller.transport_status().await;
+        if !has_hid && !has_ble {
+            self.clear_last_snapshot();
+        }
         let fw = self
             .controller
             .probed_firmware_version()
@@ -46,10 +49,14 @@ impl DaemonRuntime {
         snap
     }
 
-    pub(super) async fn read_post_mutation_snapshot(
+    pub(super) async fn read_post_mutation_snapshot_with_patch<F>(
         &self,
         expected_eq_preset: Option<EqPreset>,
-    ) -> DeviceSnapshot {
+        apply_optimistic: F,
+    ) -> (DeviceSnapshot, bool)
+    where
+        F: FnOnce(&mut DeviceSnapshot),
+    {
         let track = self.controller.track();
         let settle_ms = self.controller.timing().eq_preset_settle_ms;
         let first = self.read_snapshot_best_effort().await;
@@ -65,21 +72,33 @@ impl DaemonRuntime {
             (Ok(_), None) => false,
         };
 
-        let mut snapshot = if needs_retry {
+        let (mut snapshot, snapshot_stale) = if needs_retry {
             if settle_ms > 0 {
                 tokio::time::sleep(std::time::Duration::from_millis(settle_ms)).await;
             }
-            match self.read_snapshot_best_effort().await {
-                Ok(s) => s,
-                Err(_) => match first {
-                    Ok(s) => s,
-                    Err(_) => self.fallback_snapshot_for_track(track).await,
-                },
+            if let Ok(s) = self.read_snapshot_best_effort().await {
+                (s, false)
+            } else if let Ok(s) = first {
+                (s, false)
+            } else {
+                let mut fb = self.fallback_snapshot_for_track(track).await;
+                apply_optimistic(&mut fb);
+                *self
+                    .last_snapshot
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(fb.clone());
+                (fb, true)
             }
         } else if let Ok(s) = first {
-            s
+            (s, false)
         } else {
-            self.fallback_snapshot_for_track(track).await
+            let mut fb = self.fallback_snapshot_for_track(track).await;
+            apply_optimistic(&mut fb);
+            *self
+                .last_snapshot
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(fb.clone());
+            (fb, true)
         };
 
         // 若当前为纯 USB 原厂/v2-lite（硬件无 HID 读回 EQ 预设能力）或两次读回仍瞬时失败，
@@ -91,9 +110,75 @@ impl DaemonRuntime {
                 caps.supports_hid_snapshot || caps.supports_ble_gaia_f31 || has_ble;
             if !has_live_eq_readback || snapshot.eq_preset != expected {
                 snapshot.eq_preset = expected;
+                *self
+                    .last_snapshot
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(snapshot.clone());
             }
         }
-        snapshot
+        (snapshot, snapshot_stale)
+    }
+
+    pub(super) async fn build_mutation_response_with_patch<F>(
+        &self,
+        id: RequestId,
+        action: &str,
+        frame_hex: String,
+        expected_eq_preset: Option<EqPreset>,
+        apply_optimistic: F,
+    ) -> RpcResponse
+    where
+        F: FnOnce(&mut DeviceSnapshot),
+    {
+        let rev = self.bump_revision();
+        let track = self.controller.track();
+        let (snapshot, snapshot_stale) = self
+            .read_post_mutation_snapshot_with_patch(expected_eq_preset, apply_optimistic)
+            .await;
+        if let Ok(mut snap_val) = serde_json::to_value(&snapshot) {
+            if snapshot_stale && let Some(obj) = snap_val.as_object_mut() {
+                obj.insert("snapshotStale".to_owned(), json!(true));
+            }
+            self.publish_event(EventTopic::DeviceSnapshotUpdated, rev, snap_val);
+        }
+        let mut result = json!({
+            "backend": "daemon",
+            "track": track,
+            "action": action,
+            "applied": true,
+            "transportFrameHex": frame_hex,
+            "snapshot": snapshot,
+        });
+        if snapshot_stale && let Some(obj) = result.as_object_mut() {
+            obj.insert("snapshotStale".to_owned(), json!(true));
+        }
+        RpcResponse::ok(id, rev, result)
+    }
+
+    /// 针对不走 `build_mutation_response` 的写操作，刷新并广播 `DeviceSnapshotUpdated`；
+    /// 若瞬时读回失败，则对缓存快照应用乐观变更并标记 `snapshotStale: true`，避免 UI 停留在旧态。
+    pub(super) async fn sync_and_broadcast_snapshot<F>(&self, rev: u64, apply_optimistic: F)
+    where
+        F: FnOnce(&mut DeviceSnapshot),
+    {
+        let (snapshot, snapshot_stale) = if let Ok(snap) = self.read_snapshot_best_effort().await {
+            (snap, false)
+        } else {
+            let track = self.controller.track();
+            let mut fb = self.fallback_snapshot_for_track(track).await;
+            apply_optimistic(&mut fb);
+            *self
+                .last_snapshot
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(fb.clone());
+            (fb, true)
+        };
+        if let Ok(mut snap_val) = serde_json::to_value(&snapshot) {
+            if snapshot_stale && let Some(obj) = snap_val.as_object_mut() {
+                obj.insert("snapshotStale".to_owned(), json!(true));
+            }
+            self.publish_event(EventTopic::DeviceSnapshotUpdated, rev, snap_val);
+        }
     }
 
     pub(super) async fn build_mutation_response_with_expected_preset(
@@ -103,33 +188,7 @@ impl DaemonRuntime {
         frame_hex: String,
         expected_eq_preset: Option<EqPreset>,
     ) -> RpcResponse {
-        let rev = self.bump_revision();
-        let track = self.controller.track();
-        let snapshot = self.read_post_mutation_snapshot(expected_eq_preset).await;
-        if let Ok(snap_val) = serde_json::to_value(&snapshot) {
-            self.publish_event(EventTopic::DeviceSnapshotUpdated, rev, snap_val);
-        }
-        RpcResponse::ok(
-            id,
-            rev,
-            json!({
-                "backend": "daemon",
-                "track": track,
-                "action": action,
-                "applied": true,
-                "transportFrameHex": frame_hex,
-                "snapshot": snapshot,
-            }),
-        )
-    }
-
-    pub(super) async fn build_mutation_response(
-        &self,
-        id: RequestId,
-        action: &str,
-        frame_hex: String,
-    ) -> RpcResponse {
-        self.build_mutation_response_with_expected_preset(id, action, frame_hex, None)
+        self.build_mutation_response_with_patch(id, action, frame_hex, expected_eq_preset, |_| {})
             .await
     }
 
@@ -183,6 +242,9 @@ impl DaemonRuntime {
             let _ = self.controller.prune_disconnected_ble().await;
         }
         let (has_hid, has_ble) = self.controller.transport_status().await;
+        if !has_hid && !has_ble {
+            self.clear_last_snapshot();
+        }
         if (has_hid || has_ble)
             && self.controller.needs_capability_probe()
             && !self.is_ota_in_progress()

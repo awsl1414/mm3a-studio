@@ -3,8 +3,9 @@
 use serde_json::json;
 
 use crate::protocol::{
-    DAEMON_NAME, DAEMON_RPC_SCHEMA_VERSION, DAEMON_VERSION, RequestId, RpcErrorCode,
-    RpcErrorObject, RpcMethod, RpcRequest, RpcResponse,
+    DAEMON_NAME, DAEMON_RPC_SCHEMA_VERSION, DAEMON_VERSION, MAX_CLIENT_NAME_CHARS,
+    MAX_REQUEST_ID_CHARS, RequestId, RpcErrorCode, RpcErrorObject, RpcMethod, RpcRequest,
+    RpcResponse,
 };
 
 use super::DaemonRuntime;
@@ -160,8 +161,8 @@ async fn dispatch_readonly(
         RpcMethod::DeviceSnapshot => runtime.handle_device_snapshot(id, rev).await,
         RpcMethod::DeviceReadVuTelemetry => runtime.handle_read_vu(id, rev).await,
         RpcMethod::DeviceReadPeqBands => runtime.handle_read_peq_bands(id, rev).await,
-        RpcMethod::PeqSolveAutoEq => runtime.handle_solve_autoeq(id, rev, &request.params),
-        RpcMethod::PeqImportApo => runtime.handle_import_apo(id, rev, &request.params),
+        RpcMethod::PeqSolveAutoEq => runtime.handle_solve_autoeq(id, rev, &request.params).await,
+        RpcMethod::PeqImportApo => runtime.handle_import_apo(id, rev, &request.params).await,
         RpcMethod::PeqExportApo => runtime.handle_export_apo(id, rev, &request.params),
         RpcMethod::OtaPreflight => runtime.handle_ota_preflight(id, rev, &request.params).await,
         RpcMethod::OtaStatus => runtime.handle_ota_status(id, rev),
@@ -232,6 +233,20 @@ fn validate_request_envelope(runtime: &DaemonRuntime, request: &RpcRequest) -> O
 
 fn validate_request_header(runtime: &DaemonRuntime, request: &RpcRequest) -> Option<RpcResponse> {
     let rev = runtime.current_revision();
+    if !request.id.is_valid() {
+        return Some(RpcResponse::err(
+            RequestId::unattributed_error(),
+            rev,
+            RpcErrorObject {
+                code: RpcErrorCode::InvalidArgs,
+                message: format!(
+                    "非法 RequestId：整数须 >= 1，字符串长度须为 1..={MAX_REQUEST_ID_CHARS}"
+                ),
+                recoverable: false,
+                details: None,
+            },
+        ));
+    }
     if request.schema_version != DAEMON_RPC_SCHEMA_VERSION {
         return Some(RpcResponse::err(
             request.id.clone(),
@@ -257,6 +272,35 @@ fn validate_request_header(runtime: &DaemonRuntime, request: &RpcRequest) -> Opt
             RpcErrorObject {
                 code: RpcErrorCode::ProtocolError,
                 message: format!("非法帧类型 `{}`，仅接受 `request`", request.kind),
+                recoverable: false,
+                details: None,
+            },
+        ));
+    }
+    if let Some(client_name) = request.client_name.as_deref() {
+        let len = client_name.chars().count();
+        if !(1..=MAX_CLIENT_NAME_CHARS).contains(&len) {
+            return Some(RpcResponse::err(
+                request.id.clone(),
+                rev,
+                RpcErrorObject {
+                    code: RpcErrorCode::InvalidArgs,
+                    message: format!(
+                        "非法 clientName：长度须为 1..={MAX_CLIENT_NAME_CHARS}（实际 {len}）"
+                    ),
+                    recoverable: false,
+                    details: None,
+                },
+            ));
+        }
+    }
+    if !request.params.is_object() {
+        return Some(RpcResponse::err(
+            request.id.clone(),
+            rev,
+            RpcErrorObject {
+                code: RpcErrorCode::InvalidArgs,
+                message: "请求字段 `params` 必须为 JSON 对象".to_owned(),
                 recoverable: false,
                 details: None,
             },

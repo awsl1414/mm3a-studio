@@ -235,7 +235,8 @@ async fn discover_and_open_native_ble_for_action(
 
     let mut opened = Vec::new();
     for item in peripherals {
-        if item.identity.verify_ble_fail_closed().is_err() {
+        // 单拥有者守护进程仅挂载首个合法 BLE 句柄，其余候选立即显式断连释放，避免空开多余连接。
+        if !opened.is_empty() || item.identity.verify_ble_fail_closed().is_err() {
             mm3a_transport::native_ble::disconnect_discovered_peripheral(&item.peripheral).await;
             continue;
         }
@@ -245,6 +246,7 @@ async fn discover_and_open_native_ble_for_action(
             .peripheral_id
             .as_deref()
             .map_or_else(|| "ble-mm3a".to_owned(), |id| format!("ble-id:{id}"));
+        item.disarm_probe_keepalive();
         let Ok(Ok(transport)) = tokio::time::timeout(
             NATIVE_BLE_CONNECT_TIMEOUT,
             mm3a_transport::native_ble::NativeBleTransport::connect(

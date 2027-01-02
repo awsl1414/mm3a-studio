@@ -1,5 +1,9 @@
 //! 基于 `hidapi` 的跨平台原生 USB HID 发现、报告描述符 `0x4B` 校验与独立阻塞 I/O 工作线程实现（`native-hid` feature）。
 
+#[cfg(target_os = "windows")]
+#[path = "native_hid_windows.rs"]
+mod windows_ancestor;
+
 use std::ffi::CString;
 use std::path::Path;
 use std::sync::{Mutex, mpsc};
@@ -159,17 +163,58 @@ pub fn normalize_macos_iokit_usb_ancestor(hid_path: &str) -> Option<String> {
     Some(trimmed.to_owned())
 }
 
-/// 从 Windows `SetupAPI` HID 设备路径（如 `\\?\hid#vid_35d8&pid_012e&mi_02#7&...#{...}`）
-/// 剥离接口号与 GUID 后缀，归一化出稳定物理 USB 设备祖先摘要。
+/// 将 Windows `DEVPKEY_Device_ContainerId` GUID 字符串归一化为 `win-container:<uuid>`；
+/// 拒绝全零 Nil GUID（`00000000-0000-0000-0000-000000000000`）与非法格式。
+pub fn normalize_windows_container_id(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let without_prefix = lower
+        .strip_prefix("win-container:")
+        .or_else(|| lower.strip_prefix("container_id:"))
+        .unwrap_or(&lower)
+        .trim();
+    let unwrapped = without_prefix
+        .strip_prefix('{')
+        .and_then(|s| s.strip_suffix('}'))
+        .unwrap_or(without_prefix)
+        .trim();
+    let parts: Vec<&str> = unwrapped.split('-').collect();
+    if parts.len() != 5 {
+        return None;
+    }
+    let expected_lens = [8_usize, 4, 4, 4, 12];
+    if !parts
+        .iter()
+        .zip(expected_lens)
+        .all(|(p, len)| p.len() == len && p.bytes().all(|b| b.is_ascii_hexdigit()))
+    {
+        return None;
+    }
+    if unwrapped == "00000000-0000-0000-0000-000000000000" {
+        return None;
+    }
+    Some(format!("win-container:{unwrapped}"))
+}
+
+/// 从 Windows `SetupAPI` HID 设备路径（如 `\\?\hid#vid_35d8&pid_012e&mi_02#7&...#{...}`）、
+/// `PnP` 设备实例 ID（如 `USB\VID_35D8&PID_012E\6&...`）或 `ContainerId` GUID
+/// 归一化出稳定物理 USB 设备祖先摘要。
 pub fn normalize_windows_setupapi_usb_ancestor(hid_path: &str) -> Option<String> {
     let trimmed = hid_path.trim();
     if trimmed.is_empty() {
         return None;
     }
+    if let Some(cid) = normalize_windows_container_id(trimmed) {
+        return Some(cid);
+    }
     let lower = trimmed.to_ascii_lowercase();
     let stripped = lower.strip_prefix(r"\\?\").unwrap_or(&lower);
-    let mut parts = stripped.split('#');
-    let _bus = parts.next()?;
+    let sep = if stripped.contains('#') { '#' } else { '\\' };
+    let mut parts = stripped.split(sep);
+    let _bus = parts.next()?.trim();
     let hw_id = parts.next()?.trim();
     let instance_id = parts.next()?.trim();
     if hw_id.is_empty() || instance_id.is_empty() {
@@ -185,6 +230,38 @@ pub fn normalize_windows_setupapi_usb_ancestor(hid_path: &str) -> Option<String>
         return None;
     }
     Some(format!("win-usb:{base_hw_id}#{instance_id}"))
+}
+
+/// 从 Windows `CM_Get_Parent` 上溯得到的设备实例 ID 链 `[leaf, parent, ...]` 中
+/// 选择共享的 `usbccgp` 复合 USB 父设备节点（`USB\VID_...&PID_...` 且不含 `&MI_`），
+/// 使同一物理设备下不同深度的 HID（`&MI_02`）与音频（`&MI_00`）接口解析出完全一致的物理祖先键。
+pub fn select_windows_usb_composite_parent(ancestor_dev_instance_ids: &[&str]) -> Option<String> {
+    for raw in ancestor_dev_instance_ids {
+        let lower = raw.trim().to_ascii_lowercase();
+        let stripped = lower.strip_prefix(r"\\?\").unwrap_or(&lower);
+        let sep = if stripped.contains('\\') { '\\' } else { '#' };
+        let mut parts = stripped.split(sep);
+        let Some(bus) = parts.next().map(str::trim) else {
+            continue;
+        };
+        let Some(hw_id) = parts.next().map(str::trim) else {
+            continue;
+        };
+        let Some(instance_id) = parts.next().map(str::trim) else {
+            continue;
+        };
+        if bus == "usb"
+            && hw_id.contains("vid_")
+            && hw_id.contains("pid_")
+            && !hw_id.split('&').any(|seg| seg.starts_with("mi_"))
+            && !instance_id.is_empty()
+        {
+            return normalize_windows_setupapi_usb_ancestor(raw);
+        }
+    }
+    ancestor_dev_instance_ids
+        .first()
+        .and_then(|leaf| normalize_windows_setupapi_usb_ancestor(leaf))
 }
 
 /// 从 macOS `IOKit` 音频设备路径或 `CoreAudio` UID 提取物理 `IOUSBHostDevice` 祖先路径摘要，
@@ -223,21 +300,52 @@ pub fn normalize_macos_audio_iokit_usb_ancestor(audio_path: &str) -> Option<Stri
     normalize_macos_iokit_usb_ancestor(trimmed)
 }
 
-/// 从 Windows `SetupAPI` / `WASAPI` 音频端点设备路径（如 `\\?\usb#vid_35d8&pid_012e&mi_00#7&...#{...}`）
-/// 剥离接口号与 GUID 后缀，使其与 [`normalize_windows_setupapi_usb_ancestor`] 对同一物理设备对齐。
+/// 从 Windows `SetupAPI` / `WASAPI` 音频端点设备路径或 `ContainerId`
+/// 归一化出物理 USB 祖先摘要，使其与 [`normalize_windows_setupapi_usb_ancestor`] 对同一物理设备对齐。
 pub fn normalize_windows_audio_setupapi_usb_ancestor(endpoint_path: &str) -> Option<String> {
     let trimmed = endpoint_path.trim();
     if trimmed.is_empty() {
         return None;
     }
+    if let Some(cid) = normalize_windows_container_id(trimmed) {
+        return Some(cid);
+    }
     let lower = trimmed.to_ascii_lowercase();
     // 排除非 USB 总线音频端点（如板载 HDAUDIO / SWD 虚拟设备）。
     let stripped = lower.strip_prefix(r"\\?\").unwrap_or(&lower);
-    let bus = stripped.split('#').next()?.trim();
+    let sep = if stripped.contains('#') { '#' } else { '\\' };
+    let bus = stripped.split(sep).next()?.trim();
     if !matches!(bus, "usb" | "hid" | "usbaudio") {
         return None;
     }
     normalize_windows_setupapi_usb_ancestor(trimmed)
+}
+
+/// 解析 Windows 音频端点路径对应的共享物理 USB 祖先键：
+/// 在 Windows 上优先通过 `CfgMgr32` 查询 `DEVPKEY_Device_ContainerId` / `CM_Get_Parent`，
+/// 与 [`resolve_hid_usb_ancestor_path`] 对同一 `usbccgp` 复合设备产出一致键；失败时安全回退字符串归一化。
+pub fn resolve_windows_audio_usb_ancestor(endpoint_path: &str) -> Option<String> {
+    let trimmed = endpoint_path.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(cid) = normalize_windows_container_id(trimmed) {
+        return Some(cid);
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let stripped = lower.strip_prefix(r"\\?\").unwrap_or(&lower);
+    let sep = if stripped.contains('#') { '#' } else { '\\' };
+    let bus = stripped.split(sep).next()?.trim();
+    if !matches!(bus, "usb" | "hid" | "usbaudio") {
+        return None;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(resolved) = windows_ancestor::resolve_windows_interface_usb_ancestor(trimmed) {
+            return Some(resolved);
+        }
+    }
+    normalize_windows_audio_setupapi_usb_ancestor(trimmed)
 }
 
 pub use crate::identity::audio_ancestors_match;
@@ -333,7 +441,8 @@ pub fn resolve_hid_usb_ancestor_path(hid_path: &str) -> Option<String> {
 
     #[cfg(target_os = "windows")]
     {
-        normalize_windows_setupapi_usb_ancestor(trimmed)
+        windows_ancestor::resolve_windows_interface_usb_ancestor(trimmed)
+            .or_else(|| normalize_windows_setupapi_usb_ancestor(trimmed))
     }
 
     #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
@@ -401,11 +510,9 @@ pub fn discover_mm3a_hid_devices() -> Result<Vec<DiscoveredHidDevice>, Transport
         }
 
         let hid_ancestor = resolve_hid_usb_ancestor_path(&path);
-        #[cfg(target_os = "linux")]
-        let audio_ancestor = hid_ancestor
-            .as_deref()
-            .and_then(resolve_linux_audio_usb_ancestor);
-        #[cfg(not(target_os = "linux"))]
+        // ADR-007 Level-2 要求 `audio_usb_ancestor_path` 严格来自系统当前活动默认音频输出
+        // （CoreAudio/WASAPI/PipeWire/PulseAudio 默认 Sink），被动 HID 枚举阶段禁止用任意
+        // `/sys/class/sound/card*` 预填，否则在耳机/HDMI 为默认输出时会误放行音量键拦截。
         let audio_ancestor = None;
 
         let identity = PhysicalDeviceIdentity {

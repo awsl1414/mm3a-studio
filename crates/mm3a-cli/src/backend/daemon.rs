@@ -261,11 +261,11 @@ impl DeviceBackend for DaemonRpcBackend {
                 obj.insert("enabled".to_owned(), json!(enabled));
                 obj.insert("timeoutSec".to_owned(), json!(timeout_sec));
                 obj.insert("persistence".to_owned(), json!(persistence));
-                obj.insert(
-                    "timeoutFrameHex".to_owned(),
-                    json!(bytes_to_hex(&frame[..7])),
-                );
-                obj.insert("timeoutAppliedViaHid".to_owned(), json!(true));
+                obj.entry("timeoutFrameHex".to_owned())
+                    .or_insert_with(|| json!(bytes_to_hex(&frame[..7])));
+                // 保留守护进程按真实传输层上报的 timeoutAppliedViaHid（纯 BLE 路径为 false）。
+                obj.entry("timeoutAppliedViaHid".to_owned())
+                    .or_insert_with(|| json!(false));
             }
             Ok(val)
         })

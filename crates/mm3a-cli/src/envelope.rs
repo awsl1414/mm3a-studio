@@ -1,5 +1,7 @@
 //! 严格对齐 `api/cli-json/envelope.schema.json` 的顶层 JSON 输出信封。
 
+use std::io::Write;
+
 use serde::Serialize;
 use serde_json::Value;
 
@@ -7,6 +9,22 @@ use crate::error::CliError;
 
 /// `api/cli-json/envelope.schema.json` 固定的契约语义版本号。
 pub const CLI_JSON_SCHEMA_VERSION: &str = "1.0.0";
+
+/// 向 stdout 输出单行并在下游管道提前关闭（`BrokenPipe`）时静默返回，避免 `println!` 触发 101 Panic。
+pub fn write_stdout_line(line: &str) {
+    let mut stdout = std::io::stdout().lock();
+    if let Err(err) = writeln!(stdout, "{line}")
+        && err.kind() != std::io::ErrorKind::BrokenPipe
+    {
+        write_stderr_line(&format!("写入标准输出失败：{err}"));
+    }
+}
+
+/// 向 stderr 输出单行并忽略 `BrokenPipe`，确保 CLI 在任意管道环境下零 Panic。
+pub fn write_stderr_line(line: &str) {
+    let mut stderr = std::io::stderr().lock();
+    let _ = writeln!(stderr, "{line}");
+}
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -41,7 +59,7 @@ pub fn print_json_ok(command: &str, data: Value) -> Result<(), CliError> {
     };
     let serialized = serde_json::to_string_pretty(&env)
         .map_err(|err| CliError::internal_error(format!("JSON 信封序列化失败：{err}")))?;
-    println!("{serialized}");
+    write_stdout_line(&serialized);
     Ok(())
 }
 
@@ -54,10 +72,10 @@ pub fn print_json_err(command: &str, err: &CliError) {
         error: err,
     };
     if let Ok(serialized) = serde_json::to_string_pretty(&env) {
-        println!("{serialized}");
+        write_stdout_line(&serialized);
     } else {
-        println!(
+        write_stdout_line(&format!(
             "{{\"schemaVersion\":\"1.0.0\",\"ok\":false,\"command\":\"{command}\",\"error\":{{\"code\":\"INTERNAL_ERROR\",\"message\":\"错误信封序列化失败\",\"recoverable\":false}}}}"
-        );
+        ));
     }
 }

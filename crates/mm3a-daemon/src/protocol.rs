@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use mm3a_core::{OtaProgress, OtaReport};
-use mm3a_protocol::FirmwareTrack;
+use mm3a_protocol::{FirmwareTrack, MuteAction, PersistenceMode, VolumeCommand};
 use mm3a_storage::{StorageError, StoragePaths};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -25,6 +25,16 @@ pub const MAX_NDJSON_LINE_BYTES: usize = 256 * 1024;
 
 /// 默认事件广播通道容量。
 pub const DEFAULT_EVENT_CHANNEL_CAPACITY: usize = 256;
+
+/// 当入站请求帧无法解析或未提供合法 `RequestId` 时，错误响应使用的合规哨兵 ID
+/// （严格对齐 `api/daemon-rpc/rpc.schema.json#/$defs/RequestId` 的 1..=128 字符字符串约束）。
+pub const UNATTRIBUTED_ERROR_REQUEST_ID: &str = "_error";
+
+/// `RequestId` 字符串最大字符长度（对齐 `rpc.schema.json`）。
+pub const MAX_REQUEST_ID_CHARS: usize = 128;
+
+/// `clientName` 字符串最大字符长度（对齐 `rpc.schema.json`）。
+pub const MAX_CLIENT_NAME_CHARS: usize = 64;
 
 /// 解析与 Studio / `mm3a-cli` 共享的跨进程存储目录集合。
 pub fn resolve_shared_storage_paths() -> Result<StoragePaths, StorageError> {
@@ -61,23 +71,18 @@ pub fn default_daemon_endpoint() -> PathBuf {
 }
 
 #[cfg(unix)]
-fn fallback_unix_user_tag() -> String {
-    use std::os::unix::fs::MetadataExt;
+#[allow(unsafe_code)]
+pub(crate) fn current_effective_uid() -> u32 {
+    unsafe extern "C" {
+        fn geteuid() -> u32;
+    }
+    // SAFETY: POSIX `geteuid()` 无参数、线程安全且恒返回当前进程的有效用户 ID。
+    unsafe { geteuid() }
+}
 
-    if let Ok(meta) = std::fs::metadata("/proc/self") {
-        return meta.uid().to_string();
-    }
-    if let Some(user) = std::env::var_os("USER") {
-        let sanitized: String = user
-            .to_string_lossy()
-            .chars()
-            .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
-            .collect();
-        if !sanitized.is_empty() {
-            return sanitized;
-        }
-    }
-    std::process::id().to_string()
+#[cfg(unix)]
+fn fallback_unix_user_tag() -> String {
+    current_effective_uid().to_string()
 }
 
 /// 守护进程启动配置。
@@ -133,6 +138,112 @@ pub struct RpcErrorObject {
 pub enum RequestId {
     Integer(u64),
     String(String),
+}
+
+impl RequestId {
+    /// 当入站请求帧畸形或缺少合法 ID 时用于错误响应的合规哨兵 ID。
+    pub fn unattributed_error() -> Self {
+        Self::String(UNATTRIBUTED_ERROR_REQUEST_ID.to_owned())
+    }
+
+    /// 判定是否为服务端生成的未归属错误哨兵 ID。
+    pub fn is_unattributed_error(&self) -> bool {
+        matches!(self, Self::String(s) if s == UNATTRIBUTED_ERROR_REQUEST_ID)
+    }
+
+    /// 按 `rpc.schema.json#/$defs/RequestId` 校验：`integer >= 1` 或 `string (1..=128)`。
+    pub fn is_valid(&self) -> bool {
+        match self {
+            Self::Integer(n) => *n >= 1,
+            Self::String(s) => {
+                let count = s.chars().count();
+                (1..=MAX_REQUEST_ID_CHARS).contains(&count)
+            }
+        }
+    }
+}
+
+/// 严格对齐 `api/daemon-rpc/rpc.schema.json#/$defs/VolumeCommandParams` 的线协议参数 DTO。
+///
+/// 避免 `mm3a_protocol::VolumeCommand::MuteOnly(MuteAction)` 在 `#[serde(tag = "kind")]` 下
+/// 序列化为 `{"kind":"mute_only","toggle":null}`，确保双端严格收发 `{"kind":"mute_only","action":"toggle"}`。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum VolumeCommandRpcParams {
+    Absolute {
+        level: u8,
+        mute: MuteAction,
+        persistence: PersistenceMode,
+    },
+    RelativeStep {
+        delta: i8,
+        unmute_on_up: bool,
+    },
+    MuteOnly {
+        action: MuteAction,
+    },
+}
+
+impl From<VolumeCommand> for VolumeCommandRpcParams {
+    fn from(cmd: VolumeCommand) -> Self {
+        match cmd {
+            VolumeCommand::Absolute {
+                level,
+                mute,
+                persistence,
+            } => Self::Absolute {
+                level,
+                mute,
+                persistence,
+            },
+            VolumeCommand::RelativeStep {
+                delta,
+                unmute_on_up,
+            } => Self::RelativeStep {
+                delta,
+                unmute_on_up,
+            },
+            VolumeCommand::MuteOnly(action) => Self::MuteOnly { action },
+        }
+    }
+}
+
+impl TryFrom<VolumeCommandRpcParams> for VolumeCommand {
+    type Error = RpcErrorObject;
+
+    fn try_from(params: VolumeCommandRpcParams) -> Result<Self, Self::Error> {
+        match params {
+            VolumeCommandRpcParams::Absolute {
+                level,
+                mute,
+                persistence,
+            } => Ok(Self::Absolute {
+                level,
+                mute,
+                persistence,
+            }),
+            VolumeCommandRpcParams::RelativeStep {
+                delta,
+                unmute_on_up,
+            } => Ok(Self::RelativeStep {
+                delta,
+                unmute_on_up,
+            }),
+            VolumeCommandRpcParams::MuteOnly { action } => {
+                if action == MuteAction::Unchanged {
+                    return Err(RpcErrorObject {
+                        code: RpcErrorCode::InvalidArgs,
+                        message:
+                            "mute_only.action 仅允许 `unmute`、`mute` 或 `toggle`，不允许 `unchanged`"
+                                .to_owned(),
+                        recoverable: true,
+                        details: None,
+                    });
+                }
+                Ok(Self::MuteOnly(action))
+            }
+        }
+    }
 }
 
 /// 与 `api/daemon-rpc/rpc.schema.json#/$defs/RpcMethod` 完全一致的方法枚举。

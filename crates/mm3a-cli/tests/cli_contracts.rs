@@ -1125,3 +1125,34 @@ fn cli_peq_import_apo_dry_run_never_applies_and_sample_rate_is_validated() {
     assert_eq!(hex_env["error"]["code"], "INVALID_ARGS");
     assert_eq!(hex_out.status.code(), Some(2));
 }
+
+#[test]
+fn m02_dry_run_import_apo_with_explicit_daemon_fails_closed_instead_of_swallowing() {
+    let apo_path = temp_path("m02-dry-run-daemon.apo");
+    fs::write(
+        &apo_path,
+        "Preamp: -3.0 dB\nFilter 1: ON PK Fc 1000 Hz Gain 2.0 dB Q 1.0\n",
+    )
+    .unwrap();
+    let missing_sock = temp_path("m02-missing-daemon.sock");
+
+    let out = bin()
+        .args([
+            "--backend",
+            "daemon",
+            "--daemon-endpoint",
+            missing_sock.to_str().unwrap(),
+            "peq",
+            "import-apo",
+            "--input",
+            apo_path.to_str().unwrap(),
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    let _ = fs::remove_file(&apo_path);
+    let env = parse_and_validate_envelope(&out);
+    assert_eq!(env["ok"], false);
+    assert_eq!(env["error"]["code"], "DAEMON_UNAVAILABLE");
+    assert_eq!(out.status.code(), Some(11));
+}

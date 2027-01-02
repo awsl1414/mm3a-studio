@@ -515,11 +515,10 @@ async fn handle_boot_config_command(
             flags_val |= V2_FLAG_BOOT_SOURCE_OVERRIDE;
             boot_source = Some(src);
         }
-    } else if prompt_tone_muted.is_some() {
-        // 真机收到 boot_default_source=0xFF 会清除开机默认源覆盖，因此仅改提示音时需先回读保留当前值。
-        let current = dev.snapshot().await?;
-        boot_source = current.boot_default_source;
     }
+    // 当未指定 --default-input（flags_mask 不含 V2_FLAG_BOOT_SOURCE_OVERRIDE）且仅改提示音时，
+    // 禁止通过 best-effort snapshot() 读取开机源（BLE F31 op 0x08 瞬时超时会产出 None 并误写 0xFF）；
+    // 交由后端 set_boot_config_with_persistence 执行 Fail-Closed 强制 read_boot_config() 保留原值。
     if let Some(muted) = prompt_tone_muted {
         flags_mask |= V2_FLAG_PROMPT_TONE_MUTED;
         if muted {

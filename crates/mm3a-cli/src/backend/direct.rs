@@ -13,8 +13,8 @@ use mm3a_core::{
 };
 use mm3a_protocol::{
     BootConfig, DeviceCapabilities, DeviceSnapshot, EqPreset, InputSource, LedConfig, PeqBand,
-    PersistenceMode, StereoVuTelemetry, SwitchFeature, VolumeCommand, gaia, hid,
-    switch_persistence_policy_for_track,
+    PersistenceMode, StereoVuTelemetry, SwitchFeature, V2_FLAG_BOOT_SOURCE_OVERRIDE, VolumeCommand,
+    gaia, hid, switch_persistence_policy_for_track,
 };
 use mm3a_transport::{BleTransport, HidTransport};
 use serde_json::{Value, json};
@@ -55,13 +55,42 @@ where
 /// 直接调用 `mm3a-core::Mm3aController` 的异步本地后端。
 pub struct DirectBackend {
     controller: Mm3aController,
+    /// 最近一次实机读回或乐观切源后的快照缓存，用于在切模黑洞窗内保留最新上下文而不发盲读。
+    last_snapshot: Option<DeviceSnapshot>,
 }
 
 impl DirectBackend {
     /// 使用调用方提供的控制器构建直连后端（供测试注入确定性 `InMemoryMockTransport`）。
     #[cfg(all(test, feature = "mock"))]
     pub const fn with_controller(controller: Mm3aController) -> Self {
-        Self { controller }
+        Self {
+            controller,
+            last_snapshot: None,
+        }
+    }
+
+    /// 零射频被动直连：仅并发枚举 USB HID 与 OS 已缓存 BLE 外设，绝不触发主动 1M PHY BLE 扫描。
+    pub async fn connect_native_passive_only() -> Result<Self, CliError> {
+        if native_discovery_disabled() {
+            return Err(CliError::device_not_found(
+                "已通过 MM3A_DISABLE_NATIVE_DISCOVERY 禁用原生 USB HID / BLE 设备发现",
+                None,
+            ));
+        }
+        let (hid, ble) = tokio::join!(
+            discover_first_native_hid(),
+            discover_first_cached_native_ble()
+        );
+        if hid.is_none() && ble.is_none() {
+            return Err(CliError::device_not_found(
+                "未发现已连接的 MM3A USB HID 或零射频缓存 BLE 设备",
+                None,
+            ));
+        }
+        Ok(Self {
+            controller: Mm3aController::new(hid, ble),
+            last_snapshot: None,
+        })
     }
 
     /// 主动发现并连接真实 MM3A USB HID / BLE 设备；无合法设备时 Fail-Closed 返回 `DEVICE_NOT_FOUND`。
@@ -90,6 +119,7 @@ impl DirectBackend {
         }
         Ok(Self {
             controller: Mm3aController::new(hid, ble),
+            last_snapshot: None,
         })
     }
 
@@ -101,18 +131,21 @@ impl DirectBackend {
     }
 
     async fn read_snapshot_best_effort(
-        &self,
+        &mut self,
         caps: &DeviceCapabilities,
     ) -> Result<DeviceSnapshot, CliError> {
         let fw = firmware_label(caps.track);
-        self.controller
+        let snap = self
+            .controller
             .read_device_snapshot(fw)
             .await
-            .map_err(CliError::from)
+            .map_err(CliError::from)?;
+        self.last_snapshot = Some(snap.clone());
+        Ok(snap)
     }
 
     async fn build_mutation_result(
-        &self,
+        &mut self,
         caps: &DeviceCapabilities,
         action: &str,
         frame_hex: String,
@@ -122,7 +155,7 @@ impl DirectBackend {
     }
 
     pub(super) async fn build_mutation_result_with_expected_preset(
-        &self,
+        &mut self,
         caps: &DeviceCapabilities,
         action: &str,
         frame_hex: String,
@@ -227,20 +260,56 @@ impl DeviceBackend for DirectBackend {
     ) -> BoxFuture<'_, Result<DeviceMutationResult, CliError>> {
         Box::pin(async move {
             let caps = self.require_device_probe().await?;
-            self.controller
-                .set_input_source(source)
-                .await
-                .map_err(CliError::from)?;
-            let (has_hid, _has_ble) = self.controller.transport_status().await;
-            let frame_hex = if has_hid && caps.supports_hid_input_switch {
+            // 必须在 set_input_source 前读取传输态并编码实际发送帧：切离 USB 时控制器会主动卸载 HID。
+            let (has_hid, has_ble) = self.controller.transport_status().await;
+            let uses_hid = has_hid && caps.supports_hid_input_switch;
+            let pure_ble_to_usb =
+                source == InputSource::Usb && !has_hid && has_ble && caps.supports_ble_gaia_f31;
+            let frame_hex = if uses_hid {
                 hid::encode_input_source_write(source)
                     .map_or_default(|f| bytes_to_hex(&f[..4 + usize::from(f[3])]))
             } else {
                 bytes_to_hex(&gaia::f23_set_input_source(source))
             };
-            Ok(self
-                .build_mutation_result(&caps, "set_source", frame_hex)
-                .await)
+            self.controller
+                .set_input_source(source)
+                .await
+                .map_err(CliError::from)?;
+            let (after_hid, after_ble) = self.controller.transport_status().await;
+            let sync_usb_keepalive = pure_ble_to_usb
+                || (source == InputSource::Usb
+                    && !after_hid
+                    && after_ble
+                    && caps.supports_ble_gaia_f31);
+
+            // 切源后 BT8961B 会进入 400–1,600 ms 切模黑洞，禁止盲目发快照读：
+            // 构造对齐目标源的乐观快照，与 DaemonRuntime::build_optimistic_input_switch_response 保持一致。
+            let mut snapshot = self
+                .last_snapshot
+                .clone()
+                .filter(|s| s.track == caps.track)
+                .unwrap_or_else(|| {
+                    let fw = self
+                        .controller
+                        .probed_firmware_version()
+                        .unwrap_or_else(|| firmware_label(caps.track).to_owned());
+                    conservative_stock_snapshot(caps.track, &fw)
+                });
+            snapshot.source = source;
+            snapshot.internal_mode = source.internal_mode();
+            if sync_usb_keepalive {
+                snapshot.usb_keepalive_enabled = true;
+            }
+            self.last_snapshot = Some(snapshot.clone());
+
+            Ok(DeviceMutationResult {
+                backend: self.name().to_owned(),
+                track: caps.track,
+                action: "set_source".to_owned(),
+                applied: true,
+                transport_frame_hex: frame_hex,
+                snapshot,
+            })
         })
     }
 
@@ -373,6 +442,7 @@ impl DeviceBackend for DirectBackend {
         Box::pin(async move {
             let frame = hid::encode_sleep_timeout_write_with_persistence(timeout_sec, persistence)?;
             let caps = self.require_device_probe().await?;
+            let (has_hid, _has_ble) = self.controller.transport_status().await;
             self.controller
                 .set_auto_sleep_with_persistence(enabled, persistence)
                 .await
@@ -389,7 +459,7 @@ impl DeviceBackend for DirectBackend {
                 "timeoutSec": timeout_sec,
                 "persistence": persistence,
                 "timeoutFrameHex": bytes_to_hex(&frame[..7]),
-                "timeoutAppliedViaHid": true,
+                "timeoutAppliedViaHid": has_hid,
                 "snapshot": snapshot,
             }))
         })
@@ -415,9 +485,22 @@ impl DeviceBackend for DirectBackend {
     ) -> BoxFuture<'_, Result<BootConfig, CliError>> {
         Box::pin(async move {
             let _ = self.require_device_probe().await?;
+            // 仅修改非默认源标志位时，必须 Fail-Closed 强读当前 boot_config 以保留开机默认源，
+            // 绝不因瞬时 BLE F31 op 0x08 超时发送 0xFF 抹除用户配置。
+            let resolved_source = if boot_default_source.is_none()
+                && (flags_mask & V2_FLAG_BOOT_SOURCE_OVERRIDE) == 0
+            {
+                self.controller
+                    .read_boot_config()
+                    .await
+                    .map_err(CliError::from)?
+                    .boot_default_source
+            } else {
+                boot_default_source
+            };
             self.controller
                 .set_boot_config_with_persistence(
-                    boot_default_source,
+                    resolved_source,
                     flags_mask,
                     flags_val,
                     persistence,
@@ -515,6 +598,7 @@ impl DeviceBackend for DirectBackend {
         Box::pin(async move {
             let _ = self.require_device_probe().await?;
             self.controller.power_off().await.map_err(CliError::from)?;
+            self.last_snapshot = None;
             Ok(json!({ "backend": self.name(), "poweredOff": true }))
         })
     }
@@ -532,6 +616,7 @@ impl DeviceBackend for DirectBackend {
                 .clear_bt_pair_and_power_off(confirm)
                 .await
                 .map_err(CliError::from)?;
+            self.last_snapshot = None;
             Ok(json!({
                 "backend": self.name(),
                 "cleared": true,

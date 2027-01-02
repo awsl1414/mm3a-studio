@@ -8,7 +8,7 @@ use mm3a_protocol::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::protocol::{EventTopic, RequestId, RpcResponse};
+use crate::protocol::{EventTopic, RequestId, RpcResponse, VolumeCommandRpcParams};
 
 use super::DaemonRuntime;
 use super::errors::{invalid_args_error, map_core_error};
@@ -138,7 +138,11 @@ impl DaemonRuntime {
         id: RequestId,
         params: &Value,
     ) -> RpcResponse {
-        let cmd: VolumeCommand = match parse_params(params) {
+        let wire: VolumeCommandRpcParams = match parse_params(params) {
+            Ok(w) => w,
+            Err(err) => return RpcResponse::err(id, self.current_revision(), err),
+        };
+        let cmd = match VolumeCommand::try_from(wire) {
             Ok(c) => c,
             Err(err) => return RpcResponse::err(id, self.current_revision(), err),
         };
@@ -164,7 +168,12 @@ impl DaemonRuntime {
             .map_or_default(|f| bytes_to_hex(&f[..4 + usize::from(f[3])]));
         match self.controller.apply_volume_command(cmd).await {
             Ok((volume, muted)) => {
-                let mut rsp = self.build_mutation_response(id, action, frame_hex).await;
+                let mut rsp = self
+                    .build_mutation_response_with_patch(id, action, frame_hex, None, |snap| {
+                        snap.master_volume = volume;
+                        snap.muted = muted;
+                    })
+                    .await;
                 if let Some(obj) = rsp.result.as_mut().and_then(Value::as_object_mut) {
                     obj.insert("volume".to_owned(), json!(volume));
                     obj.insert("muted".to_owned(), json!(muted));
@@ -255,8 +264,16 @@ impl DaemonRuntime {
             .await
         {
             Ok(()) => {
-                self.build_mutation_response(id, "set_lr_reverse", frame_hex)
-                    .await
+                self.build_mutation_response_with_patch(
+                    id,
+                    "set_lr_reverse",
+                    frame_hex,
+                    None,
+                    |snap| {
+                        snap.lr_reverse = parsed.reversed;
+                    },
+                )
+                .await
             }
             Err(err) => RpcResponse::err(id, self.current_revision(), map_core_error(err)),
         }

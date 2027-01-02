@@ -24,21 +24,27 @@ impl MockBackend {
         persistence: PersistenceMode,
     ) -> Result<BootConfig, CliError> {
         self.require_v2_full("boot_config")?;
+        let effective_source =
+            if boot_default_source.is_none() && (flags_mask & V2_FLAG_BOOT_SOURCE_OVERRIDE) == 0 {
+                self.snapshot.boot_default_source
+            } else {
+                boot_default_source
+            };
         let _ = hid::encode_boot_config_write_with_persistence(
-            boot_default_source,
+            effective_source,
             flags_mask,
             flags_val,
             persistence,
         )?;
         self.v2_flags = (self.v2_flags & !flags_mask) | (flags_val & flags_mask);
-        // 对齐真机 v2_apply_boot 行为：boot_default_source=None (0xFF) 会清除覆盖标志与默认源。
-        if boot_default_source.is_none() {
+        // 对齐真机 v2_apply_boot 行为：显式写入或清除开机默认源时同步更新覆盖标志。
+        if effective_source.is_none() {
             self.v2_flags &= !V2_FLAG_BOOT_SOURCE_OVERRIDE;
             self.snapshot.boot_default_source = None;
         } else if (flags_mask & V2_FLAG_BOOT_SOURCE_OVERRIDE) != 0 {
             self.snapshot.boot_default_source =
                 if (self.v2_flags & V2_FLAG_BOOT_SOURCE_OVERRIDE) != 0 {
-                    boot_default_source
+                    effective_source
                 } else {
                     None
                 };

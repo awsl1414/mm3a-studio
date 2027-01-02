@@ -26,9 +26,11 @@ use super::io::{
 use super::negative_cache::{
     DEFAULT_NEGATIVE_PROBE_MAX_ENTRIES, DEFAULT_NEGATIVE_PROBE_TTL, NegativeProbeCache,
 };
+use super::probe_guard::KeptOpenGuardRegistry;
 use super::scan::{
-    BleScanMode, execute_ble_discovery_pipeline, is_mm3a_ble_probe_candidate,
-    run_active_scan_window_with_guard, should_keep_probe_connection,
+    BleScanMode, Stage2ProbeOutcome, classify_stage2_discovered_services,
+    execute_ble_discovery_pipeline, is_mm3a_ble_probe_candidate, run_active_scan_window_with_guard,
+    should_enter_stage2_gatt_probe, should_keep_probe_connection,
 };
 use crate::identity::{BleDeviceIdentity, IdentityRejection};
 use crate::traits::TransportError;
@@ -814,4 +816,84 @@ async fn notification_pump_evicts_zombie_handle_when_os_link_drops_with_open_str
     assert_eq!(checks.load(Ordering::Acquire), 2);
     assert!(!connected.load(Ordering::Acquire));
     assert!(!ota_subscribed.load(Ordering::Acquire));
+}
+
+#[test]
+fn h04_empty_discovered_services_is_transient_and_never_poisons_negative_cache() {
+    // BlueZ ServicesResolved 未就绪或 CoreBluetooth 断连竞态时 discover_services() 可能返回空服务表，
+    // 必须归类为 TransientFailure（绝不归类为 ConfirmedNotMm3a 污染 5 分钟负缓存）。
+    assert_eq!(
+        classify_stage2_discovered_services(Vec::new()),
+        Stage2ProbeOutcome::TransientFailure
+    );
+    assert_eq!(
+        classify_stage2_discovered_services(vec![
+            "00001800-0000-1000-8000-00805f9b34fb".to_owned()
+        ]),
+        Stage2ProbeOutcome::ConfirmedNotMm3a
+    );
+    assert_eq!(
+        classify_stage2_discovered_services(vec![GAIA_SERVICE_UUID.to_owned()]),
+        Stage2ProbeOutcome::Verified {
+            service_uuids: vec![GAIA_SERVICE_UUID.to_owned()],
+            has_gaia: true,
+            has_ota: false,
+        }
+    );
+}
+
+#[test]
+fn h05_stage2_gate_blocks_unsolicited_discover_services_on_unrelated_connected_peripherals() {
+    // 1. 本地内存 GATT 缓存已非空（且不含 1100/FF12，如蓝牙鼠标 HID 0x1812）：零射频直接拒绝。
+    assert!(!should_enter_stage2_gatt_probe(
+        false,
+        &[],
+        &["00001812-0000-1000-8000-00805f9b34fb"],
+        &[BLUETRUM_BLE_COMPANY_ID],
+        Some("MOONDROP MM3A"),
+    ));
+    // 2. 非服务检索路径下，无关已连接外设（非 Bluetrum 厂商且无 MM3A 名称）严禁进入 Stage-2 探针。
+    assert!(!should_enter_stage2_gatt_probe(
+        false,
+        &[],
+        &[],
+        &[0x004C], // Apple
+        Some("AirPods Pro"),
+    ));
+    // 3. 广播已明确声明非 MM3A 服务（如 HID 0x1812）同样拒绝。
+    assert!(!should_enter_stage2_gatt_probe(
+        false,
+        &["00001812-0000-1000-8000-00805f9b34fb"],
+        &[],
+        &[],
+        Some("MX Master 3S"),
+    ));
+    // 4. 仅当 OS retrieve_peripherals(FF12/1100) 显式命中，或满足 MM3A 广播候选且内存 GATT 尚空时允许。
+    assert!(should_enter_stage2_gatt_probe(true, &[], &[], &[], None));
+    assert!(should_enter_stage2_gatt_probe(
+        false,
+        &[],
+        &[],
+        &[BLUETRUM_BLE_COMPANY_ID],
+        None,
+    ));
+}
+
+#[test]
+fn h05_kept_open_probe_guard_registry_disarms_on_handoff_and_stays_armed_on_timeout_drop() {
+    let registry = KeptOpenGuardRegistry::default();
+    let cand1_disarmed = Arc::new(AtomicBool::new(false));
+    let cand2_disarmed = Arc::new(AtomicBool::new(false));
+
+    registry.register("ble-cand-1", &cand1_disarmed);
+    registry.register("ble-cand-2", &cand2_disarmed);
+
+    // 模拟 NativeBleTransport::connect 接管 cand-1：其保留守卫被自动解除，不会在后续 Drop 时误断连。
+    registry.disarm("ble-cand-1");
+    assert!(cand1_disarmed.load(Ordering::Acquire));
+
+    // 模拟外层超时丢弃未消费的 cand-2：其保留守卫仍保持 armed，Drop 时自动触发异步断连清理。
+    assert!(!cand2_disarmed.load(Ordering::Acquire));
+    registry.prune_id("ble-cand-2");
+    assert!(!cand2_disarmed.load(Ordering::Acquire));
 }

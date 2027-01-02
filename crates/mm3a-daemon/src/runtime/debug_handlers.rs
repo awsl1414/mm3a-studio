@@ -145,13 +145,9 @@ impl DaemonRuntime {
             #[serde(default)]
             regions: Vec<RamSnapshotRegion>,
         }
-        let parsed: Params = if params.is_null() {
-            Params::default()
-        } else {
-            match parse_params(params) {
-                Ok(p) => p,
-                Err(err) => return RpcResponse::err(id, self.current_revision(), err),
-            }
+        let parsed: Params = match parse_params(params) {
+            Ok(p) => p,
+            Err(err) => return RpcResponse::err(id, self.current_revision(), err),
         };
         match self.controller.debug_ram_snapshot(&parsed.regions).await {
             Ok(res) => serialize_ok(id, self.current_revision(), res),

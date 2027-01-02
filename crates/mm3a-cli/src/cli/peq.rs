@@ -11,7 +11,10 @@ use mm3a_protocol::{
 use serde_json::{Value, json};
 
 use super::args::{PeqCommands, TargetProfileArg};
-use crate::backend::{BackendMode, EqPresetArg, MockTrackArg, PreGainPurposeArg, create_backend};
+use crate::backend::{
+    BackendMode, DaemonRpcBackend, DeviceBackend, DirectBackend, EqPresetArg, MockTrackArg,
+    PreGainPurposeArg, create_backend, resolve_daemon_endpoint,
+};
 use crate::error::CliError;
 
 pub async fn run_peq_command(
@@ -317,12 +320,32 @@ async fn cmd_peq_import_apo(
             Some(json!({ "input": input.display().to_string() })),
         )
     })?;
-    let mut maybe_dev = if apply || (max_bands.is_none() && matches!(backend, BackendMode::Mock)) {
+    let mut maybe_dev: Option<Box<dyn DeviceBackend>> = if apply {
         Some(create_backend(backend, daemon_endpoint, mock_track).await?)
     } else if max_bands.is_none() {
-        create_backend(backend, daemon_endpoint, mock_track)
-            .await
-            .ok()
+        match backend {
+            // 显式指定 daemon / mock 时必须 Fail-Closed，严禁静默吞掉 DAEMON_UNAVAILABLE 回退 8 段。
+            BackendMode::Mock | BackendMode::Daemon => {
+                Some(create_backend(backend, daemon_endpoint, mock_track).await?)
+            }
+            // 离线干跑下 auto/direct 仅探查运行中守护进程或零射频本地缓存，绝不发起 2 s 主动 BLE 射频扫描。
+            BackendMode::Auto => {
+                let endpoint = resolve_daemon_endpoint(daemon_endpoint);
+                let daemon = DaemonRpcBackend::new(endpoint);
+                if daemon.ping().await.is_ok() {
+                    Some(Box::new(daemon))
+                } else {
+                    DirectBackend::connect_native_passive_only()
+                        .await
+                        .ok()
+                        .map(|d| Box::new(d) as Box<dyn DeviceBackend>)
+                }
+            }
+            BackendMode::Direct => DirectBackend::connect_native_passive_only()
+                .await
+                .ok()
+                .map(|d| Box::new(d) as Box<dyn DeviceBackend>),
+        }
     } else {
         None
     };
@@ -332,7 +355,7 @@ async fn cmd_peq_import_apo(
             Some(limit) => usize::from(limit),
             None => {
                 if let Some(dev) = maybe_dev.as_mut() {
-                    if apply || matches!(backend, BackendMode::Mock) {
+                    if apply || matches!(backend, BackendMode::Mock | BackendMode::Daemon) {
                         usize::from(dev.probe().await?.capabilities.max_peq_bands)
                     } else {
                         dev.probe().await.map_or(PEQ_BAND_COUNT, |p| {

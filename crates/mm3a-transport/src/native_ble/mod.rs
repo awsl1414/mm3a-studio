@@ -6,6 +6,7 @@
 mod gatt;
 mod io;
 mod negative_cache;
+mod probe_guard;
 mod scan;
 #[cfg(test)]
 mod tests;
@@ -44,6 +45,7 @@ pub use self::negative_cache::{
     DEFAULT_NEGATIVE_PROBE_MAX_ENTRIES, DEFAULT_NEGATIVE_PROBE_TTL, NegativeProbeCache,
     clear_stage2_probe_negative_cache, is_stage2_probe_negatively_cached,
 };
+use self::probe_guard::disarm_kept_open_probe_guard;
 pub use self::scan::{
     BleScanMode, DiscoveredBlePeripheral, disconnect_discovered_peripheral,
     discover_cached_mm3a_ble_peripherals, is_mm3a_ble_probe_candidate, list_ble_adapters,
@@ -104,6 +106,29 @@ impl Drop for ConnectCleanupGuard {
     }
 }
 
+async fn open_ble_notification_stream(
+    peripheral: &Peripheral,
+) -> Result<
+    std::pin::Pin<Box<dyn futures_core::Stream<Item = btleplug::api::ValueNotification> + Send>>,
+    TransportError,
+> {
+    match timeout(BLE_CONNECT_OP_TIMEOUT, peripheral.notifications()).await {
+        Ok(Ok(stream)) => Ok(stream),
+        Ok(Err(err)) => {
+            disconnect_peripheral_best_effort(peripheral, BLE_GATT_PROBE_DISCONNECT_TIMEOUT).await;
+            Err(TransportError::Io {
+                message: format!("获取 BLE 通知流失败：{err}"),
+            })
+        }
+        Err(_) => {
+            disconnect_peripheral_best_effort(peripheral, BLE_GATT_PROBE_DISCONNECT_TIMEOUT).await;
+            Err(TransportError::Timeout {
+                timeout_ms: duration_to_timeout_ms(BLE_CONNECT_OP_TIMEOUT),
+            })
+        }
+    }
+}
+
 impl NativeBleTransport {
     /// 连接到真实 BLE 外设、发现 GATT 服务、强制校验目标服务 UUID，仅订阅 `1102` 并启动通知转发任务；
     /// `FF14` 保持延迟至 OTA 入口按需懒订阅。
@@ -111,12 +136,19 @@ impl NativeBleTransport {
         peripheral: Peripheral,
         advertised_name: Option<String>,
     ) -> Result<Self, TransportError> {
+        // 接管外设所有权前先解除 Stage-2 探针保留守卫，并立即由 ConnectCleanupGuard 接棒兜底。
+        disarm_kept_open_probe_guard(&peripheral.id().to_string());
         let mut connect_guard = ConnectCleanupGuard::new(peripheral.clone());
         let already_connected = check_peripheral_is_connected(&peripheral).await;
-        if !already_connected {
-            connect_peripheral_with_timeout(&peripheral).await?;
+        if !already_connected && let Err(err) = connect_peripheral_with_timeout(&peripheral).await {
+            connect_guard.disarm();
+            return Err(err);
         }
-        ensure_gatt_services_discovered(&peripheral, already_connected).await?;
+        if let Err(err) = ensure_gatt_services_discovered(&peripheral, already_connected).await {
+            // ensure_gatt_services_discovered 失败路径已显式完成断连，解除守卫避免重复派发断连任务。
+            connect_guard.disarm();
+            return Err(err);
+        }
 
         let service_uuids: Vec<String> = peripheral
             .services()
@@ -153,23 +185,11 @@ impl NativeBleTransport {
             "原生 BLE 外设建链并完成 GATT 特征发现"
         );
 
-        let notif_stream = match timeout(BLE_CONNECT_OP_TIMEOUT, peripheral.notifications()).await {
-            Ok(Ok(stream)) => stream,
-            Ok(Err(err)) => {
+        let notif_stream = match open_ble_notification_stream(&peripheral).await {
+            Ok(stream) => stream,
+            Err(err) => {
                 connect_guard.disarm();
-                disconnect_peripheral_best_effort(&peripheral, BLE_GATT_PROBE_DISCONNECT_TIMEOUT)
-                    .await;
-                return Err(TransportError::Io {
-                    message: format!("获取 BLE 通知流失败：{err}"),
-                });
-            }
-            Err(_) => {
-                connect_guard.disarm();
-                disconnect_peripheral_best_effort(&peripheral, BLE_GATT_PROBE_DISCONNECT_TIMEOUT)
-                    .await;
-                return Err(TransportError::Timeout {
-                    timeout_ms: duration_to_timeout_ms(BLE_CONNECT_OP_TIMEOUT),
-                });
+                return Err(err);
             }
         };
 

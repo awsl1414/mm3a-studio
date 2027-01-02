@@ -1,15 +1,56 @@
 //! CLI 输出信封派发、退出码映射与通用参数解析辅助函数。
 
+use std::ffi::OsStr;
 use std::process::ExitCode;
 
 use serde_json::{Value, json};
 
 use super::args::parse_hex_or_dec_u8;
-use crate::envelope::{print_json_err, print_json_ok};
+use crate::envelope::{print_json_err, print_json_ok, write_stderr_line, write_stdout_line};
 use crate::error::CliError;
 
+/// 判断命令行参数列表中是否包含有效的 `--json` 全局标志：
+/// 遇 `--` 位置参数分隔符即停止扫描，并跳过已知带值选项的紧随参数值，避免误将搜索词或参数值判为 `--json`。
+pub fn args_request_json<I, S>(args: I) -> bool
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    let mut iter = args.into_iter();
+    while let Some(arg) = iter.next() {
+        let s = arg.as_ref();
+        if s == "--" {
+            break;
+        }
+        if s == "--json" {
+            return true;
+        }
+        if matches!(
+            s.to_str(),
+            Some(
+                "--query"
+                    | "--daemon-endpoint"
+                    | "--endpoint"
+                    | "--socket"
+                    | "--input"
+                    | "--output"
+                    | "--account"
+                    | "--password-env"
+                    | "--rgb"
+                    | "--backend"
+                    | "--mock-track"
+                    | "--region"
+                    | "--target"
+            )
+        ) {
+            let _ = iter.next();
+        }
+    }
+    false
+}
+
 pub fn raw_args_request_json() -> bool {
-    std::env::args_os().skip(1).any(|arg| arg == "--json")
+    args_request_json(std::env::args_os().skip(1))
 }
 
 pub fn handle_parse_error(err: &clap::Error) -> ExitCode {
@@ -45,7 +86,7 @@ pub fn emit_command_result(
                     return err.exit_code();
                 }
             } else {
-                println!("{text}");
+                write_stdout_line(&text);
             }
             ExitCode::SUCCESS
         }
@@ -53,7 +94,7 @@ pub fn emit_command_result(
             if json_mode {
                 print_json_err(cmd, &err);
             } else {
-                eprintln!("错误 [{}]：{}", err.code.as_str(), err.message);
+                write_stderr_line(&format!("错误 [{}]：{}", err.code.as_str(), err.message));
             }
             err.exit_code()
         }
@@ -126,5 +167,24 @@ mod tests {
             parse_hex_bytes("0xDE:AD-BE ef").unwrap(),
             vec![0xDE, 0xAD, 0xBE, 0xEF]
         );
+    }
+
+    #[test]
+    fn args_request_json_ignores_flag_values_and_double_dash_tail() {
+        assert!(args_request_json(["--json", "device", "status"]));
+        assert!(args_request_json(["device", "status", "--json"]));
+        assert!(!args_request_json([
+            "community",
+            "list",
+            "--query",
+            "--json"
+        ]));
+        assert!(!args_request_json(["device", "status", "--", "--json"]));
+        assert!(!args_request_json([
+            "peq",
+            "import-apo",
+            "--input",
+            "--json"
+        ]));
     }
 }

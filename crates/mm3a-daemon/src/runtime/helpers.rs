@@ -35,11 +35,7 @@ pub(crate) fn parse_event_topics(params: &Value) -> Result<Vec<EventTopic>, RpcE
         #[serde(default)]
         topics: Vec<EventTopic>,
     }
-    let parsed: TopicParams = if params.is_null() {
-        TopicParams::default()
-    } else {
-        parse_params(params)?
-    };
+    let parsed: TopicParams = parse_params(params)?;
     if parsed.topics.is_empty() {
         Ok(EventTopic::ALL.to_vec())
     } else {

@@ -546,6 +546,7 @@ async fn ota_preflight_and_start_synchronously_reject_hid_attached_even_when_usb
 
     let _ = std::fs::remove_file(&fot_path);
     let _ = std::fs::remove_file(&receipt_path);
+    let _ = std::fs::remove_file(&receipt_path);
     drop(client);
     let _ = shutdown_tx.send(true);
     handle.await.unwrap().unwrap();
@@ -908,7 +909,10 @@ async fn ota_in_progress_immediately_blocks_mutating_rpcs_and_foreground_automat
         std::env::temp_dir().join(format!("mm3a-daemon-ota-mutex-{}.json", std::process::id()));
     std::fs::write(&ota_fot, mm3a_fot::build_default_synthetic_fot()).unwrap();
 
-    runtime.controller().detach_hid().await;
+    let ctrl = runtime.controller();
+    // 严格遵循 ADR-005：先将实机模拟源切至蓝牙模式再卸载 HID，确保 live source == Bluetooth。
+    ctrl.set_input_source(InputSource::Bluetooth).await.unwrap();
+    ctrl.detach_hid().await;
     let start_rsp = client
         .call(
             RpcMethod::OtaStart,
@@ -1231,6 +1235,547 @@ async fn daemon_set_input_source_updates_optimistic_snapshot_without_post_mutati
     assert_eq!(evt_usb.payload["reason"], json!("input_switch_optimistic"));
 
     drop(subscriber);
+    let _ = shutdown_tx.send(true);
+    handle.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn h01_volume_command_mute_only_matches_rpc_schema_wire_format() {
+    use mm3a_daemon::VolumeCommandRpcParams;
+    use mm3a_protocol::{MuteAction, PersistenceMode, VolumeCommand};
+
+    assert_eq!(
+        serde_json::to_value(VolumeCommandRpcParams::from(VolumeCommand::toggle_mute())).unwrap(),
+        json!({ "kind": "mute_only", "action": "toggle" })
+    );
+    assert_eq!(
+        serde_json::to_value(VolumeCommandRpcParams::from(VolumeCommand::MuteOnly(
+            MuteAction::Mute
+        )))
+        .unwrap(),
+        json!({ "kind": "mute_only", "action": "mute" })
+    );
+    assert_eq!(
+        serde_json::to_value(VolumeCommandRpcParams::from(VolumeCommand::absolute(
+            42,
+            MuteAction::Unmute,
+            PersistenceMode::Temporary,
+        )))
+        .unwrap(),
+        json!({
+            "kind": "absolute",
+            "level": 42,
+            "mute": "unmute",
+            "persistence": "temporary"
+        })
+    );
+
+    let sock = unique_socket_path("h01-vol-wire");
+    let (shutdown_tx, handle, _runtime) = spawn_daemon(sock.clone(), FirmwareTrack::V2Full).await;
+    let mut client = DaemonClient::connect(&sock, "h01-tester").await.unwrap();
+
+    // 直接发送符合 rpc.schema.json 的 {"kind":"mute_only","action":"toggle"} 必须成功。
+    let ok_rsp = client
+        .call(
+            RpcMethod::DeviceApplyVolumeCommand,
+            json!({ "kind": "mute_only", "action": "toggle" }),
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(ok_rsp.ok, "schema-valid mute_only 必须被接受: {ok_rsp:?}");
+    assert_eq!(ok_rsp.result.unwrap()["muted"], json!(true));
+
+    // 历史错误格式 {"kind":"mute_only","toggle":null} 与 action="unchanged" 必须被拒。
+    for bad_payload in [
+        json!({ "kind": "mute_only", "toggle": null }),
+        json!({ "kind": "mute_only", "action": "unchanged" }),
+    ] {
+        let bad_rsp = client
+            .call(RpcMethod::DeviceApplyVolumeCommand, bad_payload, None)
+            .await
+            .unwrap();
+        assert!(!bad_rsp.ok);
+        assert_eq!(bad_rsp.error.unwrap().code, RpcErrorCode::InvalidArgs);
+    }
+
+    drop(client);
+    let _ = shutdown_tx.send(true);
+    handle.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn m01_m05_rpc_envelope_and_autoeq_apo_schema_bounds() {
+    use mm3a_daemon::{RequestId, UNATTRIBUTED_ERROR_REQUEST_ID};
+
+    let sock = unique_socket_path("m01-m05-bounds");
+    let (shutdown_tx, handle, _runtime) = spawn_daemon(sock.clone(), FirmwareTrack::V2Full).await;
+    let mut client = DaemonClient::connect(&sock, "schema-tester").await.unwrap();
+
+    // M-05: id=0、超长 clientName、非对象 params 均须被拒且畸形帧返回合规哨兵 id="_error"。
+    let zero_id = client
+        .send_raw_line(
+            r#"{"schemaVersion":"1.0.0","kind":"request","id":0,"method":"daemon.ping","params":{}}"#,
+        )
+        .await
+        .unwrap();
+    assert!(!zero_id.ok);
+    assert_eq!(
+        zero_id.id,
+        RequestId::String(UNATTRIBUTED_ERROR_REQUEST_ID.to_owned())
+    );
+    assert_eq!(zero_id.error.unwrap().code, RpcErrorCode::InvalidArgs);
+
+    let bad_client = client
+        .send_raw_line(&format!(
+            r#"{{"schemaVersion":"1.0.0","kind":"request","id":2,"method":"daemon.ping","clientName":"{}","params":{{}}}}"#,
+            "c".repeat(65)
+        ))
+        .await
+        .unwrap();
+    assert!(!bad_client.ok);
+    assert_eq!(bad_client.error.unwrap().code, RpcErrorCode::InvalidArgs);
+
+    let null_params = client
+        .send_raw_line(
+            r#"{"schemaVersion":"1.0.0","kind":"request","id":3,"method":"daemon.ping","params":null}"#,
+        )
+        .await
+        .unwrap();
+    assert!(!null_params.ok);
+    assert_eq!(null_params.error.unwrap().code, RpcErrorCode::InvalidArgs);
+
+    let malformed = client.send_raw_line("{not-json").await.unwrap();
+    assert!(!malformed.ok);
+    assert_eq!(
+        malformed.id,
+        RequestId::String(UNATTRIBUTED_ERROR_REQUEST_ID.to_owned())
+    );
+
+    // M-01: peq.solve_autoeq 与 peq.import_apo 边界校验。
+    let valid_curve: Vec<_> = (0..8)
+        .map(|i| json!({ "freqHz": 50.0 * f64::from(i + 1), "splDb": 80.0 }))
+        .collect();
+    for bad_autoeq in [
+        json!({ "measuredCurve": valid_curve, "targetProfile": "hifi", "sampleRateHz": 32000 }),
+        json!({ "measuredCurve": valid_curve, "targetProfile": "hifi", "maxBoostDb": 15.0 }),
+        json!({ "measuredCurve": valid_curve, "targetProfile": "hifi", "bandCount": 19 }),
+        json!({
+            "measuredCurve": [
+                { "freqHz": 5.0, "splDb": 80.0 },
+                { "freqHz": 100.0, "splDb": 80.0 },
+                { "freqHz": 200.0, "splDb": 80.0 },
+                { "freqHz": 400.0, "splDb": 80.0 },
+                { "freqHz": 800.0, "splDb": 80.0 },
+                { "freqHz": 1600.0, "splDb": 80.0 },
+                { "freqHz": 3200.0, "splDb": 80.0 },
+                { "freqHz": 6400.0, "splDb": 80.0 }
+            ],
+            "targetProfile": "hifi"
+        }),
+    ] {
+        let rsp = client
+            .call(RpcMethod::PeqSolveAutoEq, bad_autoeq, None)
+            .await
+            .unwrap();
+        assert!(!rsp.ok);
+        assert_eq!(rsp.error.unwrap().code, RpcErrorCode::InvalidArgs);
+    }
+
+    let huge_apo = client
+        .call(
+            RpcMethod::PeqImportApo,
+            json!({ "text": "A".repeat(65_537) }),
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(!huge_apo.ok);
+    assert_eq!(huge_apo.error.unwrap().code, RpcErrorCode::InvalidArgs);
+
+    let ok_autoeq = client
+        .call(
+            RpcMethod::PeqSolveAutoEq,
+            json!({
+                "measuredCurve": valid_curve,
+                "targetProfile": "monitor",
+                "sampleRateHz": 48000,
+                "maxBoostDb": 6.0,
+                "bandCount": 8
+            }),
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(ok_autoeq.ok, "合法 AutoEQ 求解应成功: {ok_autoeq:?}");
+
+    drop(client);
+    let _ = shutdown_tx.send(true);
+    handle.await.unwrap().unwrap();
+}
+
+async fn recv_next_event_with_timeout(sub: &mut DaemonClient) -> mm3a_daemon::RpcEvent {
+    tokio::time::timeout(Duration::from_secs(2), sub.next_event())
+        .await
+        .expect("等待广播事件超时")
+        .unwrap()
+        .expect("连接意外关闭")
+}
+
+#[tokio::test]
+async fn h07_m03_settings_broadcast_and_pure_ble_auto_sleep() {
+    use mm3a_protocol::PersistenceMode;
+
+    // 构造纯 BLE（无 HID，处于蓝牙输入源以通过 Guard v2）守护进程验证 H-07 全部 5 项设置广播 + M-03 纯 BLE timeoutAppliedViaHid=false。
+    let sock = unique_socket_path("h07-m03-ble");
+    let ble_only = Arc::new(InMemoryMockTransport::new(FirmwareTrack::V2Full));
+    ble_only.set_input_source_for_test(InputSource::Bluetooth);
+    let ctrl = Arc::new(Mm3aController::with_timing(
+        None,
+        Some(ble_only.clone()),
+        ControllerTiming::fast_for_tests(),
+    ));
+    let _ = ctrl.probe_capabilities().await.unwrap();
+    let runtime = Arc::new(DaemonRuntime::with_controller(
+        DaemonConfig {
+            endpoint: sock.clone(),
+            max_clients: 8,
+        },
+        ctrl,
+    ));
+    let server = DaemonServer::new(Arc::clone(&runtime));
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let handle = tokio::spawn(async move { server.serve_until(shutdown_rx).await });
+    wait_for_socket(&sock).await;
+
+    let mut sub = DaemonClient::connect(&sock, "h07-sub").await.unwrap();
+    assert!(
+        sub.subscribe(&[
+            EventTopic::DeviceSnapshotUpdated,
+            EventTopic::DeviceConnectionChanged
+        ])
+        .await
+        .unwrap()
+        .ok
+    );
+    let backend = DaemonRpcBackend::new(&sock, "h07-caller");
+
+    let (rev_sleep, sleep_res) = backend
+        .set_auto_sleep_with_persistence(true, Some(900), PersistenceMode::Temporary, None)
+        .await
+        .unwrap();
+    assert_eq!(sleep_res["timeoutAppliedViaHid"], json!(false));
+    let evt = recv_next_event_with_timeout(&mut sub).await;
+    assert_eq!(evt.topic, EventTopic::DeviceSnapshotUpdated);
+    assert_eq!(evt.revision, rev_sleep);
+
+    let (rev_boot, _) = backend
+        .call_value(
+            RpcMethod::DeviceSetBootConfig,
+            json!({
+                "bootDefaultSource": "Optical",
+                "flagsMask": 3,
+                "flagsVal": 3,
+                "persistence": "temporary"
+            }),
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        recv_next_event_with_timeout(&mut sub).await.revision,
+        rev_boot
+    );
+
+    let (rev_pt, _) = backend
+        .set_prompt_tone_with_persistence(false, 50, PersistenceMode::Temporary, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        recv_next_event_with_timeout(&mut sub).await.revision,
+        rev_pt
+    );
+
+    let (rev_ldac, _) = backend
+        .call_value(RpcMethod::DeviceSetLdac, json!({ "enabled": true }), None)
+        .await
+        .unwrap();
+    assert_eq!(
+        recv_next_event_with_timeout(&mut sub).await.revision,
+        rev_ldac
+    );
+
+    let (rev_gm, _) = backend
+        .set_bt_game_mode_with_persistence(true, PersistenceMode::Temporary, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        recv_next_event_with_timeout(&mut sub).await.revision,
+        rev_gm
+    );
+
+    let (rev_mp, _) = backend
+        .set_multipoint_labs_with_persistence(true, true, true, PersistenceMode::Temporary, None)
+        .await
+        .unwrap();
+    let e5 = recv_next_event_with_timeout(&mut sub).await;
+    assert_eq!(e5.revision, rev_mp);
+    assert_eq!(e5.payload["ldac_hires"], json!(false));
+
+    let (rev_off, _) = backend
+        .call_value(RpcMethod::DevicePowerOff, json!({}), None)
+        .await
+        .unwrap();
+    let e_off = recv_next_event_with_timeout(&mut sub).await;
+    assert_eq!(e_off.topic, EventTopic::DeviceConnectionChanged);
+    assert_eq!(e_off.revision, rev_off);
+
+    drop(sub);
+    let _ = shutdown_tx.send(true);
+    handle.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn h07_ota_progress_revisions_strictly_increase_and_emit_post_ota_disconnect() {
+    let sock = unique_socket_path("h07-ota-rev");
+    let ble_only = Arc::new(InMemoryMockTransport::new(FirmwareTrack::V2Full));
+    ble_only.set_input_source_for_test(InputSource::Bluetooth);
+    let ctrl = Arc::new(Mm3aController::with_timing(
+        None,
+        Some(ble_only.clone()),
+        ControllerTiming::fast_for_tests(),
+    ));
+    let _ = ctrl.probe_capabilities().await.unwrap();
+    let runtime = Arc::new(DaemonRuntime::with_controller(
+        DaemonConfig {
+            endpoint: sock.clone(),
+            max_clients: 8,
+        },
+        ctrl,
+    ));
+    let server = DaemonServer::new(Arc::clone(&runtime));
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let handle = tokio::spawn(async move { server.serve_until(shutdown_rx).await });
+    wait_for_socket(&sock).await;
+
+    let fot_path = std::env::temp_dir().join(format!("mm3a-h07-ota-{}.fot", std::process::id()));
+    let receipt_path =
+        std::env::temp_dir().join(format!("mm3a-h07-ota-{}.receipt.json", std::process::id()));
+    std::fs::write(&fot_path, mm3a_fot::build_default_synthetic_fot()).unwrap();
+
+    let mut sub = DaemonClient::connect(&sock, "ota-rev-sub").await.unwrap();
+    assert!(
+        sub.subscribe(&[EventTopic::OtaProgress, EventTopic::DeviceConnectionChanged])
+            .await
+            .unwrap()
+            .ok
+    );
+    let backend = DaemonRpcBackend::new(&sock, "ota-rev-caller");
+    let (start_rev, _) = backend
+        .call_value(
+            RpcMethod::OtaStart,
+            json!({
+                "fotPath": fot_path,
+                "receiptPath": receipt_path,
+                "currentSource": "Bluetooth",
+                "usbCableDisconnected": true,
+                "acPowerStable": true,
+                "postCommitHoldMs": 5000,
+                "packetPacingMs": 0,
+                "ackTimeoutMs": 500,
+                "chunkSize": 244
+            }),
+            None,
+        )
+        .await
+        .unwrap();
+
+    let mut prev_rev = start_rev;
+    let mut progress_count = 0_usize;
+    let mut saw_disconnect = false;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    while tokio::time::Instant::now() < deadline && !saw_disconnect {
+        if let Ok(Ok(Some(evt))) =
+            tokio::time::timeout(Duration::from_secs(7), sub.next_event()).await
+        {
+            assert!(
+                evt.revision > prev_rev,
+                "OTA 事件 revision 必须严格单调递增：prev={prev_rev}, current={} ({:?})",
+                evt.revision,
+                evt.topic
+            );
+            prev_rev = evt.revision;
+            match evt.topic {
+                EventTopic::OtaProgress => progress_count += 1,
+                EventTopic::DeviceConnectionChanged => {
+                    assert_eq!(evt.payload["connected"], json!(false));
+                    assert_eq!(evt.payload["reason"], json!("ota_completed_reboot"));
+                    saw_disconnect = true;
+                }
+                _ => {}
+            }
+        } else {
+            break;
+        }
+    }
+    assert!(
+        progress_count >= 2,
+        "应收到多条严格递增 revision 的 OtaProgress 事件，实际 {progress_count}"
+    );
+    assert!(
+        saw_disconnect,
+        "OTA 结束断连后必须广播 DeviceConnectionChanged"
+    );
+
+    let _ = std::fs::remove_file(&fot_path);
+    let _ = std::fs::remove_file(&receipt_path);
+    drop(sub);
+    let _ = shutdown_tx.send(true);
+    handle.await.unwrap().unwrap();
+}
+
+struct FaultyHidTransport {
+    inner: InMemoryMockTransport,
+    fail_snapshot_reads: std::sync::atomic::AtomicBool,
+    fail_sleep_timeout: std::sync::atomic::AtomicBool,
+}
+
+impl mm3a_transport::HidTransport for FaultyHidTransport {
+    fn write_report<'a>(
+        &'a self,
+        frame: &'a [u8; mm3a_protocol::constants::HID_REPORT_LEN],
+    ) -> mm3a_transport::BoxFuture<'a, Result<(), mm3a_transport::TransportError>> {
+        let cmd = frame[2];
+        if cmd == mm3a_protocol::hid::HidCommand::StatusSnapshot as u8
+            && self.fail_snapshot_reads.load(Ordering::Acquire)
+        {
+            return Box::pin(async {
+                Err(mm3a_transport::TransportError::Io {
+                    message: "injected snapshot read failure".to_owned(),
+                })
+            });
+        }
+        if cmd == mm3a_protocol::hid::HidCommand::SleepTimeout as u8
+            && self.fail_sleep_timeout.load(Ordering::Acquire)
+        {
+            return Box::pin(async {
+                Err(mm3a_transport::TransportError::Io {
+                    message: "injected sleep timeout write failure".to_owned(),
+                })
+            });
+        }
+        self.inner.write_report(frame)
+    }
+
+    fn read_report(
+        &self,
+        timeout_ms: u64,
+    ) -> mm3a_transport::BoxFuture<
+        '_,
+        Result<
+            Option<[u8; mm3a_protocol::constants::HID_REPORT_LEN]>,
+            mm3a_transport::TransportError,
+        >,
+    > {
+        self.inner.read_report(timeout_ms)
+    }
+
+    fn drain_stale_reports(
+        &self,
+        max_reads: usize,
+    ) -> mm3a_transport::BoxFuture<'_, Result<usize, mm3a_transport::TransportError>> {
+        self.inner.drain_stale_reports(max_reads)
+    }
+
+    fn identity(&self) -> Option<&mm3a_transport::PhysicalDeviceIdentity> {
+        mm3a_transport::HidTransport::identity(&self.inner)
+    }
+}
+
+#[tokio::test]
+async fn m03_m04_partial_auto_sleep_and_post_mutation_readback_failure_optimistic_patch() {
+    use std::sync::atomic::AtomicBool;
+
+    use mm3a_protocol::PersistenceMode;
+
+    let transport = Arc::new(FaultyHidTransport {
+        inner: InMemoryMockTransport::new(FirmwareTrack::V2Full),
+        fail_snapshot_reads: AtomicBool::new(false),
+        fail_sleep_timeout: AtomicBool::new(false),
+    });
+    let ctrl = Arc::new(Mm3aController::with_timing(
+        Some(transport.clone()),
+        None,
+        ControllerTiming::fast_for_tests(),
+    ));
+    let _ = ctrl.probe_capabilities().await.unwrap();
+
+    let sock = unique_socket_path("m03-m04-faults");
+    let runtime = Arc::new(DaemonRuntime::with_controller(
+        DaemonConfig {
+            endpoint: sock.clone(),
+            max_clients: 8,
+        },
+        ctrl,
+    ));
+    let server = DaemonServer::new(Arc::clone(&runtime));
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let handle = tokio::spawn(async move { server.serve_until(shutdown_rx).await });
+    wait_for_socket(&sock).await;
+
+    let mut sub = DaemonClient::connect(&sock, "fault-sub").await.unwrap();
+    assert!(
+        sub.subscribe(&[EventTopic::DeviceSnapshotUpdated])
+            .await
+            .unwrap()
+            .ok
+    );
+    let backend = DaemonRpcBackend::new(&sock, "fault-caller");
+
+    let (_, initial) = backend.snapshot().await.unwrap();
+    assert!(!initial.lr_reverse);
+
+    // M-04: 写后快照读回失败时，必须对回退快照应用乐观更新并标记 snapshotStale=true。
+    transport.fail_snapshot_reads.store(true, Ordering::Release);
+    let (rev_lr, lr_res) = backend
+        .set_lr_reverse_with_persistence(true, PersistenceMode::Temporary, None)
+        .await
+        .unwrap();
+    assert_eq!(lr_res["snapshotStale"], json!(true));
+    assert_eq!(lr_res["snapshot"]["lr_reverse"], json!(true));
+    let evt_lr = recv_next_event_with_timeout(&mut sub).await;
+    assert_eq!(evt_lr.revision, rev_lr);
+    assert_eq!(evt_lr.payload["snapshotStale"], json!(true));
+    assert_eq!(evt_lr.payload["lr_reverse"], json!(true));
+
+    // M-03: 第 1 步成功而第 2 步失败时，必须推进 revision、广播快照并标记 partialApplied=true。
+    transport
+        .fail_snapshot_reads
+        .store(false, Ordering::Release);
+    transport.fail_sleep_timeout.store(true, Ordering::Release);
+    let rev_before = runtime.current_revision();
+    let err = backend
+        .set_auto_sleep_with_persistence(true, Some(900), PersistenceMode::Temporary, None)
+        .await
+        .unwrap_err();
+    match err {
+        DaemonError::Rpc { details, .. } => {
+            assert_eq!(
+                details.as_ref().and_then(|d| d.get("partialApplied")),
+                Some(&json!(true))
+            );
+        }
+        other => panic!("预期 DaemonError::Rpc，实际 {other:?}"),
+    }
+    assert!(runtime.current_revision() > rev_before);
+    let evt_partial = recv_next_event_with_timeout(&mut sub).await;
+    assert_eq!(evt_partial.topic, EventTopic::DeviceSnapshotUpdated);
+    assert_eq!(
+        evt_partial.payload["sleep"]["auto_sleep_enabled"],
+        json!(true)
+    );
+
+    drop(sub);
     let _ = shutdown_tx.send(true);
     handle.await.unwrap().unwrap();
 }

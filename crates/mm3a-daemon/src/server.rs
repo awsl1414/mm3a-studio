@@ -6,16 +6,30 @@ use std::collections::HashSet;
 #[cfg(unix)]
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::{Semaphore, watch};
 
+#[cfg(unix)]
+use crate::protocol::current_effective_uid;
 use crate::protocol::{
     DaemonError, EventTopic, MAX_NDJSON_LINE_BYTES, RequestId, RpcErrorCode, RpcErrorObject,
     RpcMethod, RpcRequest, RpcResponse,
 };
 use crate::runtime::{DaemonRuntime, parse_event_topics};
+
+/// 服务端向单个客户端写入一行 NDJSON 帧的默认超时上限（超时即踢除慢读客户端并释放连接许可）。
+pub const DEFAULT_SERVER_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// `accept()` 遭遇瞬时系统资源不足（如 `EMFILE`/`ENFILE`）时的退避间隔，防止忙等刷屏。
+#[cfg(unix)]
+const ACCEPT_ERROR_BACKOFF: Duration = Duration::from_millis(50);
+
+/// 接收单行帧缓冲区超过该容量且处理完毕后收缩，防止大帧后永久驻留高水位内存。
+const LINE_BUF_SHRINK_THRESHOLD: usize = 16 * 1024;
+const LINE_BUF_BASE_CAPACITY: usize = 1024;
 
 /// 跨平台单拥有者守护进程异步监听服务器。
 pub struct DaemonServer {
@@ -48,7 +62,7 @@ impl DaemonServer {
         }
         #[cfg(windows)]
         {
-            self.serve_windows_pipe(shutdown_rx).await
+            crate::server_windows::serve_windows_pipe(Arc::clone(&self.runtime), shutdown_rx).await
         }
     }
 
@@ -56,7 +70,7 @@ impl DaemonServer {
     async fn acquire_unix_endpoint_lock(
         endpoint: PathBuf,
     ) -> Result<(std::fs::File, bool), DaemonError> {
-        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 
         let lock_path = {
             let mut name = endpoint
@@ -66,23 +80,31 @@ impl DaemonServer {
             endpoint.with_file_name(name)
         };
         let endpoint_for_err = endpoint.display().to_string();
+        let expected_uid = current_effective_uid();
         tokio::task::spawn_blocking(move || -> Result<(std::fs::File, bool), DaemonError> {
             if let Some(parent) = endpoint.parent()
                 && !parent.as_os_str().is_empty()
-                && !parent.exists()
             {
-                // 自建父目录强制仅当前用户可访问（0700），防止多用户目录下被预占或窥探。
-                std::fs::DirBuilder::new()
-                    .recursive(true)
-                    .mode(0o700)
-                    .create(parent)?;
-                std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700))?;
+                if parent.exists() || std::fs::symlink_metadata(parent).is_ok() {
+                    validate_unix_parent_dir(parent, expected_uid)?;
+                } else {
+                    // 自建父目录强制仅当前用户可访问（0700），防止多用户目录下被预占或窥探。
+                    std::fs::DirBuilder::new()
+                        .recursive(true)
+                        .mode(0o700)
+                        .create(parent)?;
+                    std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700))?;
+                }
+            }
+            if let Ok(lock_meta) = std::fs::symlink_metadata(&lock_path) {
+                validate_unix_lock_file_meta(&lock_path, &lock_meta, expected_uid)?;
             }
             let lock_file = std::fs::OpenOptions::new()
                 .read(true)
                 .write(true)
                 .create(true)
                 .truncate(false)
+                .mode(0o600)
                 .open(&lock_path)?;
             std::fs::set_permissions(&lock_path, std::fs::Permissions::from_mode(0o600))?;
             // 启动检查、清理陈旧 socket 与整个监听生命周期均持有排他文件锁，杜绝双启删活 socket。
@@ -160,7 +182,20 @@ impl DaemonServer {
                             });
                         }
                         Err(err) => {
-                            return Err(DaemonError::Io(err));
+                            if is_immediate_retry_accept_error(&err) {
+                                continue;
+                            }
+                            eprintln!(
+                                "[mm3a-daemon] Unix Socket accept 瞬时错误（保持服务并短暂退避）：{err}"
+                            );
+                            tokio::select! {
+                                _ = shutdown_rx.changed() => {
+                                    if *shutdown_rx.borrow() {
+                                        break;
+                                    }
+                                }
+                                () = tokio::time::sleep(ACCEPT_ERROR_BACKOFF) => {}
+                            }
                         }
                     }
                 }
@@ -169,52 +204,104 @@ impl DaemonServer {
 
         Ok(())
     }
+}
 
-    #[cfg(windows)]
-    async fn serve_windows_pipe(
-        &self,
-        mut shutdown_rx: watch::Receiver<bool>,
-    ) -> Result<(), DaemonError> {
-        use tokio::net::windows::named_pipe::ServerOptions;
+/// 校验 Unix Domain Socket 已存在的父目录安全性，防范多用户主机上的预占或符号链接攻击：
+/// - 私有用户运行目录必须是真实目录（非符号链接）、归属当前有效 UID 且禁止组/其他用户写权限；
+/// - 仅对系统级粘滞位临时目录（`/tmp`、`/var/tmp`，由 root 拥有且带 `0o1000` 粘滞位）允许直接托管显式测试端点。
+#[cfg(unix)]
+pub(crate) fn validate_unix_parent_dir(
+    parent: &std::path::Path,
+    expected_uid: u32,
+) -> std::io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
 
-        let endpoint = self.runtime.config().endpoint.clone();
-        let pipe_name = endpoint.to_string_lossy().to_string();
-        let permits = Arc::new(Semaphore::new(self.runtime.config().max_clients.max(1)));
-
-        let mut server = ServerOptions::new()
-            .first_pipe_instance(true)
-            .create(&pipe_name)?;
-
-        loop {
-            if *shutdown_rx.borrow() {
-                break;
-            }
-            tokio::select! {
-                _ = shutdown_rx.changed() => {
-                    if *shutdown_rx.borrow() {
-                        break;
-                    }
-                }
-                connect_res = server.connect() => {
-                    connect_res?;
-                    let connected = server;
-                    server = ServerOptions::new().create(&pipe_name)?;
-
-                    let Ok(permit) = Arc::clone(&permits).try_acquire_owned() else {
-                        drop(connected);
-                        continue;
-                    };
-                    let runtime = Arc::clone(&self.runtime);
-                    let conn_shutdown = shutdown_rx.clone();
-                    tokio::spawn(async move {
-                        let _permit = permit;
-                        let _ = serve_ndjson_stream(connected, runtime, conn_shutdown).await;
-                    });
-                }
-            }
+    let is_system_sticky_tmp = parent == std::path::Path::new("/tmp")
+        || parent == std::path::Path::new("/var/tmp")
+        || parent == std::path::Path::new("/private/tmp")
+        || parent == std::path::Path::new("/private/var/tmp");
+    if is_system_sticky_tmp {
+        let meta = std::fs::metadata(parent)?;
+        if meta.is_dir() && meta.uid() == 0 && (meta.mode() & 0o1000) != 0 {
+            return Ok(());
         }
-        Ok(())
     }
+
+    let meta = std::fs::symlink_metadata(parent)?;
+    if !meta.file_type().is_dir() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            format!(
+                "拒绝使用非真实目录（或符号链接）作为守护进程端点目录：{}",
+                parent.display()
+            ),
+        ));
+    }
+    if meta.uid() != expected_uid {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            format!(
+                "守护进程端点目录 `{}` 归属 UID {} 与当前有效 UID {} 不一致",
+                parent.display(),
+                meta.uid(),
+                expected_uid
+            ),
+        ));
+    }
+    if (meta.mode() & 0o022) != 0 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            format!(
+                "守护进程端点目录 `{}` 权限过宽（mode={:04o}），禁止组或其他用户可写",
+                parent.display(),
+                meta.mode() & 0o7777
+            ),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn validate_unix_lock_file_meta(
+    lock_path: &std::path::Path,
+    meta: &std::fs::Metadata,
+    expected_uid: u32,
+) -> std::io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+
+    if !meta.file_type().is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            format!(
+                "拒绝使用非普通文件（或符号链接）作为守护进程锁文件：{}",
+                lock_path.display()
+            ),
+        ));
+    }
+    if meta.uid() != expected_uid {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            format!(
+                "守护进程锁文件 `{}` 归属 UID {} 与当前有效 UID {} 不一致",
+                lock_path.display(),
+                meta.uid(),
+                expected_uid
+            ),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+pub(crate) fn is_immediate_retry_accept_error(err: &std::io::Error) -> bool {
+    matches!(
+        err.kind(),
+        std::io::ErrorKind::ConnectionReset
+            | std::io::ErrorKind::ConnectionAborted
+            | std::io::ErrorKind::BrokenPipe
+            | std::io::ErrorKind::Interrupted
+            | std::io::ErrorKind::WouldBlock
+    )
 }
 
 #[cfg(unix)]
@@ -293,7 +380,26 @@ impl Drop for UnixSocketCleanupGuard {
 pub async fn serve_ndjson_stream<S>(
     stream: S,
     runtime: Arc<DaemonRuntime>,
+    shutdown_rx: watch::Receiver<bool>,
+) -> Result<(), DaemonError>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    serve_ndjson_stream_with_write_timeout(
+        stream,
+        runtime,
+        shutdown_rx,
+        DEFAULT_SERVER_WRITE_TIMEOUT,
+    )
+    .await
+}
+
+/// 可配置单帧写入超时的 NDJSON 服务循环（保证 `tokio::select!` 取消安全并限时驱逐慢读客户端）。
+pub async fn serve_ndjson_stream_with_write_timeout<S>(
+    stream: S,
+    runtime: Arc<DaemonRuntime>,
     mut shutdown_rx: watch::Receiver<bool>,
+    write_timeout: Duration,
 ) -> Result<(), DaemonError>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
@@ -302,13 +408,14 @@ where
     let mut reader = BufReader::new(read_half);
     let mut event_rx = runtime.subscribe_events();
     let mut subscribed_topics: HashSet<EventTopic> = HashSet::new();
-    let mut buf = Vec::with_capacity(1024);
+    let mut buf = Vec::with_capacity(LINE_BUF_BASE_CAPACITY);
 
     loop {
         if *shutdown_rx.borrow() {
             break;
         }
-        buf.clear();
+        // 严禁在此处调用 `buf.clear()`：`read_bounded_line` 在多次 `fill_buf().await` 之间
+        // 会把已消费字节累积到 `buf`，若广播事件抢先唤醒 `select!`，必须保留未完成行前缀以确保取消安全。
         tokio::select! {
             _ = shutdown_rx.changed() => {
                 if *shutdown_rx.borrow() {
@@ -316,82 +423,140 @@ where
                 }
             }
             read_res = read_bounded_line(&mut reader, &mut buf, MAX_NDJSON_LINE_BYTES) => {
-                match read_res {
-                    Ok(ReadLineStatus::Eof) => break,
-                    Ok(ReadLineStatus::TooLarge) => {
-                        let rsp = RpcResponse::err(
-                            RequestId::Integer(0),
-                            runtime.current_revision(),
-                            RpcErrorObject {
-                                code: RpcErrorCode::ProtocolError,
-                                message: format!(
-                                    "单行 NDJSON 请求超过最大限制 {MAX_NDJSON_LINE_BYTES} 字节"
-                                ),
-                                recoverable: false,
-                                details: None,
-                            },
-                        );
-                        write_json_line(&mut write_half, &rsp).await?;
-                        break;
-                    }
-                    Ok(ReadLineStatus::Line) => {
-                        let line = match std::str::from_utf8(&buf) {
-                            Ok(text) => text.trim(),
-                            Err(err) => {
-                                let rsp = RpcResponse::err(
-                                    RequestId::Integer(0),
-                                    runtime.current_revision(),
-                                    RpcErrorObject {
-                                        code: RpcErrorCode::ProtocolError,
-                                        message: format!("请求包含非法 UTF-8 字节：{err}"),
-                                        recoverable: false,
-                                        details: None,
-                                    },
-                                );
-                                write_json_line(&mut write_half, &rsp).await?;
-                                continue;
-                            }
-                        };
-                        if line.is_empty() {
-                            continue;
-                        }
-                        let rsp = handle_connection_line(
-                            line,
-                            &runtime,
-                            &mut subscribed_topics,
-                        ).await;
-                        write_json_line(&mut write_half, &rsp).await?;
-                    }
-                    Err(err) => return Err(DaemonError::Io(err)),
+                let status = read_res.map_err(DaemonError::Io)?;
+                if !handle_read_line_status(
+                    status,
+                    &mut buf,
+                    &runtime,
+                    &mut subscribed_topics,
+                    &mut write_half,
+                    &mut shutdown_rx,
+                    write_timeout,
+                )
+                .await?
+                {
+                    break;
                 }
             }
             event_res = event_rx.recv(), if !subscribed_topics.is_empty() => {
-                match event_res {
-                    Ok(event) => {
-                        if subscribed_topics.contains(&event.topic) {
-                            write_json_line(&mut write_half, &event).await?;
-                        }
-                    }
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
-                        let warning = crate::protocol::RpcEvent::new(
-                            EventTopic::DaemonWarning,
-                            runtime.current_revision(),
-                            json!({
-                                "reason": "event_stream_lagged",
-                                "skippedEvents": skipped,
-                            }),
-                        );
-                        if subscribed_topics.contains(&EventTopic::DaemonWarning) {
-                            write_json_line(&mut write_half, &warning).await?;
-                        }
-                    }
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                if !handle_broadcast_event(
+                    event_res,
+                    &runtime,
+                    &subscribed_topics,
+                    &mut write_half,
+                    &mut shutdown_rx,
+                    write_timeout,
+                )
+                .await?
+                {
+                    break;
                 }
             }
         }
     }
 
     Ok(())
+}
+
+async fn handle_read_line_status<W: AsyncWrite + Unpin>(
+    status: ReadLineStatus,
+    buf: &mut Vec<u8>,
+    runtime: &DaemonRuntime,
+    subscribed_topics: &mut HashSet<EventTopic>,
+    write_half: &mut W,
+    shutdown_rx: &mut watch::Receiver<bool>,
+    write_timeout: Duration,
+) -> Result<bool, DaemonError> {
+    match status {
+        ReadLineStatus::Eof => {
+            buf.clear();
+            Ok(false)
+        }
+        ReadLineStatus::TooLarge => {
+            buf.clear();
+            let rsp = RpcResponse::err(
+                RequestId::unattributed_error(),
+                runtime.current_revision(),
+                RpcErrorObject {
+                    code: RpcErrorCode::ProtocolError,
+                    message: format!("单行 NDJSON 请求超过最大限制 {MAX_NDJSON_LINE_BYTES} 字节"),
+                    recoverable: false,
+                    details: None,
+                },
+            );
+            let _ = write_json_line_bounded(write_half, &rsp, shutdown_rx, write_timeout).await;
+            Ok(false)
+        }
+        ReadLineStatus::Line => {
+            let line_owned = match std::str::from_utf8(buf) {
+                Ok(text) => text.trim().to_owned(),
+                Err(err) => {
+                    buf.clear();
+                    shrink_line_buf(buf);
+                    let rsp = RpcResponse::err(
+                        RequestId::unattributed_error(),
+                        runtime.current_revision(),
+                        RpcErrorObject {
+                            code: RpcErrorCode::ProtocolError,
+                            message: format!("请求包含非法 UTF-8 字节：{err}"),
+                            recoverable: false,
+                            details: None,
+                        },
+                    );
+                    return write_json_line_bounded(write_half, &rsp, shutdown_rx, write_timeout)
+                        .await;
+                }
+            };
+            buf.clear();
+            shrink_line_buf(buf);
+            if line_owned.is_empty() {
+                return Ok(true);
+            }
+            let rsp = handle_connection_line(&line_owned, runtime, subscribed_topics).await;
+            write_json_line_bounded(write_half, &rsp, shutdown_rx, write_timeout).await
+        }
+    }
+}
+
+async fn handle_broadcast_event<W: AsyncWrite + Unpin>(
+    event_res: Result<crate::protocol::RpcEvent, tokio::sync::broadcast::error::RecvError>,
+    runtime: &DaemonRuntime,
+    subscribed_topics: &HashSet<EventTopic>,
+    write_half: &mut W,
+    shutdown_rx: &mut watch::Receiver<bool>,
+    write_timeout: Duration,
+) -> Result<bool, DaemonError> {
+    match event_res {
+        Ok(event) => {
+            if subscribed_topics.contains(&event.topic) {
+                return write_json_line_bounded(write_half, &event, shutdown_rx, write_timeout)
+                    .await;
+            }
+            Ok(true)
+        }
+        Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
+            let warning = crate::protocol::RpcEvent::new(
+                EventTopic::DaemonWarning,
+                runtime.current_revision(),
+                json!({
+                    "reason": "event_stream_lagged",
+                    "skippedEvents": skipped,
+                }),
+            );
+            if subscribed_topics.contains(&EventTopic::DaemonWarning) {
+                return write_json_line_bounded(write_half, &warning, shutdown_rx, write_timeout)
+                    .await;
+            }
+            Ok(true)
+        }
+        Err(tokio::sync::broadcast::error::RecvError::Closed) => Ok(false),
+    }
+}
+
+fn shrink_line_buf(buf: &mut Vec<u8>) {
+    if buf.capacity() > LINE_BUF_SHRINK_THRESHOLD {
+        buf.shrink_to(LINE_BUF_BASE_CAPACITY);
+    }
 }
 
 async fn handle_connection_line(
@@ -479,151 +644,50 @@ pub(crate) async fn read_bounded_line<R: AsyncBufReadExt + Unpin>(
     }
 }
 
-async fn write_json_line<W, T>(writer: &mut W, value: &T) -> Result<(), DaemonError>
+/// 在有界超时与停机信号监听下写出单行 NDJSON；返回 `Ok(false)` 表示收到停机或写入超时应断开慢读客户端。
+async fn write_json_line_bounded<W, T>(
+    writer: &mut W,
+    value: &T,
+    shutdown_rx: &mut watch::Receiver<bool>,
+    write_timeout: Duration,
+) -> Result<bool, DaemonError>
 where
     W: AsyncWrite + Unpin,
     T: serde::Serialize,
 {
     let mut line = serde_json::to_string(value)?;
     line.push('\n');
-    writer.write_all(line.as_bytes()).await?;
-    writer.flush().await?;
-    Ok(())
+    let bytes = line.as_bytes();
+    tokio::select! {
+        _ = shutdown_rx.changed() => {
+            if *shutdown_rx.borrow() {
+                return Ok(false);
+            }
+            // 收到非 true 更新后继续写出。
+            match tokio::time::timeout(write_timeout, async {
+                writer.write_all(bytes).await?;
+                writer.flush().await
+            })
+            .await
+            {
+                Ok(Ok(())) => Ok(true),
+                Ok(Err(err)) => Err(DaemonError::Io(err)),
+                Err(_) => Ok(false),
+            }
+        }
+        write_res = tokio::time::timeout(write_timeout, async {
+            writer.write_all(bytes).await?;
+            writer.flush().await
+        }) => {
+            match write_res {
+                Ok(Ok(())) => Ok(true),
+                Ok(Err(err)) => Err(DaemonError::Io(err)),
+                Err(_) => Ok(false),
+            }
+        }
+    }
 }
 
 #[cfg(all(test, unix))]
-mod tests {
-    use super::*;
-    use crate::protocol::DaemonConfig;
-    use std::os::unix::fs::PermissionsExt;
-    use std::sync::Barrier;
-    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-
-    static TEST_DIR_SEQ: AtomicU64 = AtomicU64::new(0);
-
-    struct TempDirGuard(PathBuf);
-
-    impl TempDirGuard {
-        fn new(prefix: &str) -> Self {
-            let seq = TEST_DIR_SEQ.fetch_add(1, Ordering::Relaxed);
-            let dir = std::env::temp_dir().join(format!("{prefix}-{}-{seq}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&dir);
-            std::fs::create_dir_all(&dir).expect("创建测试临时目录失败");
-            Self(dir)
-        }
-
-        fn path(&self) -> &std::path::Path {
-            &self.0
-        }
-    }
-
-    impl Drop for TempDirGuard {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn uds_socket_is_always_0600_on_first_observation() {
-        const ITERATIONS: usize = 25;
-        let dir = TempDirGuard::new("mm3a-u");
-
-        for iter in 0..ITERATIONS {
-            let endpoint = dir.path().join(format!("s{iter}.sock"));
-            let poller_ep = endpoint.clone();
-            let stop = Arc::new(AtomicBool::new(false));
-            let stop_flag = Arc::clone(&stop);
-            let start_barrier = Arc::new(Barrier::new(2));
-            let poller_barrier = Arc::clone(&start_barrier);
-
-            let poller = std::thread::spawn(move || -> Option<u32> {
-                poller_barrier.wait();
-                loop {
-                    if let Ok(meta) = std::fs::metadata(&poller_ep) {
-                        return Some(meta.permissions().mode() & 0o777);
-                    }
-                    if stop_flag.load(Ordering::Relaxed) {
-                        return None;
-                    }
-                    std::hint::spin_loop();
-                }
-            });
-
-            let runtime = Arc::new(DaemonRuntime::new(DaemonConfig {
-                endpoint: endpoint.clone(),
-                max_clients: 4,
-            }));
-            let server = DaemonServer::new(runtime);
-            let (shutdown_tx, shutdown_rx) = watch::channel(false);
-
-            start_barrier.wait();
-            let server_task = tokio::spawn(async move { server.serve_until(shutdown_rx).await });
-
-            // 验证绑定并发布后的端点可真实接收连接并返回 RPC 响应。
-            let mut client = loop {
-                match crate::client::DaemonClient::connect(&endpoint, "uds-perm-test").await {
-                    Ok(c) => break c,
-                    Err(_) => tokio::task::yield_now().await,
-                }
-            };
-            let rsp = client
-                .call(RpcMethod::DaemonPing, json!({}), None)
-                .await
-                .expect("daemon.ping 调用失败");
-            assert!(rsp.ok, "ping 响应失败: {rsp:?}");
-            drop(client);
-
-            stop.store(true, Ordering::Relaxed);
-            let observed_mode = poller.join().expect("权限探测线程 panic");
-            let _ = shutdown_tx.send(true);
-            server_task
-                .await
-                .expect("服务器任务 join 失败")
-                .expect("服务器运行失败");
-
-            assert_eq!(
-                observed_mode,
-                Some(0o600),
-                "第 {iter} 轮首次观察到 socket 时权限不是 0600"
-            );
-        }
-    }
-
-    #[test]
-    fn bind_unix_listener_0600_fallback_handles_long_path_and_accepts_connect() {
-        let dir = TempDirGuard::new("mm3a-l");
-        let base_len = dir.path().as_os_str().as_encoded_bytes().len();
-        // 构造一个使 endpoint 本身可容纳于 sun_path（<= 100 B），
-        // 但同目录 `.mm3a-bind-<pid>-<seq>.sock` 超过 100 B 的父目录，强制走回退路径。
-        let tmp_name_len = format!(".mm3a-bind-{}-0.sock", std::process::id()).len();
-        let target_parent_len = UNIX_SUN_PATH_SAFE_BYTES
-            .saturating_sub(tmp_name_len)
-            .saturating_add(4);
-        let pad_len = target_parent_len.saturating_sub(base_len + 1).max(1);
-        let nested = dir.path().join("p".repeat(pad_len));
-        std::fs::create_dir_all(&nested).expect("创建超长测试子目录失败");
-        let endpoint = nested.join("a.sock");
-        assert!(
-            endpoint.as_os_str().as_encoded_bytes().len() <= UNIX_SUN_PATH_SAFE_BYTES,
-            "回退测试 endpoint 超过 sun_path 上限: {}",
-            endpoint.display()
-        );
-        assert!(
-            build_atomic_bind_tmp_path(&endpoint).is_none(),
-            "回退测试应触发 tmp_path > {UNIX_SUN_PATH_SAFE_BYTES} B 判定"
-        );
-
-        let listener = bind_unix_listener_0600(&endpoint).expect("回退路径绑定失败");
-        let mode = std::fs::metadata(&endpoint)
-            .expect("读取回退 socket 元数据失败")
-            .permissions()
-            .mode()
-            & 0o777;
-        assert_eq!(mode, 0o600, "回退路径 socket 权限必须为 0600");
-
-        let _client =
-            std::os::unix::net::UnixStream::connect(&endpoint).expect("连接回退路径 socket 失败");
-        let (_accepted, _) = listener.accept().expect("接受回退路径连接失败");
-        let _ = std::fs::remove_file(&endpoint);
-    }
-}
+#[path = "server_tests.rs"]
+mod tests;

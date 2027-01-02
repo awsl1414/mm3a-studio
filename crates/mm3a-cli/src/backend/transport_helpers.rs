@@ -83,6 +83,7 @@ async fn discover_first_native_ble_with_mode(
             mm3a_transport::native_ble::disconnect_discovered_peripheral(&item.peripheral).await;
             continue;
         }
+        item.disarm_probe_keepalive();
         if let Ok(Ok(transport)) = tokio::time::timeout(
             DIRECT_BLE_CONNECT_TIMEOUT,
             mm3a_transport::native_ble::NativeBleTransport::connect(

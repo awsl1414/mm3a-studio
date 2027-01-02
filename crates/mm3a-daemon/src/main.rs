@@ -289,6 +289,9 @@ fn spawn_native_hotplug_watcher(
                         in_quiet_window,
                         &mut deferred_disconnect_pending,
                     ) {
+                        if !connected {
+                            runtime.clear_last_snapshot();
+                        }
                         let track = runtime.controller().track();
                         let rev = runtime.bump_revision();
                         runtime.publish_event(
