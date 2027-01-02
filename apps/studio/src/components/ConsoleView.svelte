@@ -119,6 +119,7 @@ let consoleState = $derived.by(
     return {
       hydrated: deviceStore.hydrated,
       isOnline: deviceStore.isOnline,
+      isOtaLocked: deviceStore.isOtaLocked,
       canSwitchInput: deviceStore.canSwitchInput,
       canControlMasterVolume: deviceStore.canControlMasterVolume,
       canControlBalanceAndMono: deviceStore.canControlBalanceAndMono,
@@ -258,7 +259,7 @@ let formattedVolumeDeltaNotice = $derived.by<string | null>(() => {
 
   <SectionCard headingLevel="h2" title={m.console.inputMatrix.title}>
     {#snippet titleBadge()}
-      {#if consoleState.isOnline && !consoleState.canSwitchInput}
+      {#if consoleState.isOnline && !consoleState.canSwitchInput && !consoleState.isOtaLocked}
         <span class="rounded-full border border-accent-amber/40 bg-accent-amber/10 px-2 py-0.5 text-[10px] font-medium text-accent-amber">
           {m.common.requiresTrack.v2Lite}
         </span>
@@ -645,7 +646,7 @@ let formattedVolumeDeltaNotice = $derived.by<string | null>(() => {
                 switchId="lr_balance"
                 disabled={!consoleState.canControlBalanceAndMono}
               />
-            {:else if consoleState.isOnline}
+            {:else if consoleState.isOnline && !consoleState.isOtaLocked}
               <span class="rounded-full border border-accent-amber/40 bg-accent-amber/10 px-2 py-0.5 text-[10px] text-accent-amber">
                 {m.common.requiresTrack.v2Full}
               </span>
@@ -697,7 +698,7 @@ let formattedVolumeDeltaNotice = $derived.by<string | null>(() => {
           {#snippet badge()}
             {#if consoleState.canControlBalanceAndMono}
               <PersistencePolicyControl switchId="mono_downmix" disabled={!consoleState.canControlBalanceAndMono} />
-            {:else if consoleState.isOnline}
+            {:else if consoleState.isOnline && !consoleState.isOtaLocked}
               <span class="rounded-full border border-accent-amber/40 bg-accent-amber/10 px-2 py-0.5 text-[10px] text-accent-amber">
                 {m.common.requiresTrack.v2Full}
               </span>

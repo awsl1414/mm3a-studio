@@ -67,6 +67,7 @@ let nativeTabBarClearance = $derived(
 <div
   data-testid="mobile-shell"
   data-has-subbar={hasSubbar ? '1' : '0'}
+  data-dock-locked={dockLocked ? '1' : '0'}
   data-native-ios-tabbar={isNativeTabBarActive ? '1' : '0'}
   style:--mobile-subbar-h={hasSubbar ? '4.25rem' : '0px'}
   style:--native-ios-tabbar-clearance={nativeTabBarClearance}
@@ -139,15 +140,33 @@ let nativeTabBarClearance = $derived(
     container-name: studio-mobile-main;
     padding-left: max(0.75rem, env(safe-area-inset-left, 0px));
     padding-right: max(0.75rem, env(safe-area-inset-right, 0px));
+  }
+
+  /* 底部安全清空间隙置于内容包裹层而非滚动容器本体，避免 position:sticky 吸底条与容器 padding-bottom 双重叠加漂移 */
+  .mobile-shell-content {
     padding-bottom: calc(
       7.25rem + var(--mobile-subbar-h, 0px) +
         max(env(safe-area-inset-bottom, 0px), var(--android-safe-bottom, 0px))
     );
   }
 
-  :global(:root[data-os='android']) .mobile-shell-main {
+  :global(:root[data-os='android']) .mobile-shell-content {
     padding-bottom: calc(
       7.75rem + var(--mobile-subbar-h, 0px) +
+        max(env(safe-area-inset-bottom, 0px), var(--android-safe-bottom, 0px))
+    );
+  }
+
+  [data-dock-locked='1'] .mobile-shell-content {
+    padding-bottom: calc(
+      9.75rem + var(--mobile-subbar-h, 0px) +
+        max(env(safe-area-inset-bottom, 0px), var(--android-safe-bottom, 0px))
+    );
+  }
+
+  :global(:root[data-os='android']) [data-dock-locked='1'] .mobile-shell-content {
+    padding-bottom: calc(
+      10.25rem + var(--mobile-subbar-h, 0px) +
         max(env(safe-area-inset-bottom, 0px), var(--android-safe-bottom, 0px))
     );
   }
@@ -213,7 +232,7 @@ let nativeTabBarClearance = $derived(
   }
 
   /* 原生 iOS 液态玻璃底栏激活时，释放底部实色遮罩让内容卡片真实滚入原生药丸后方产生 120Hz 折射 */
-  [data-native-ios-tabbar='1'] .mobile-shell-main {
+  [data-native-ios-tabbar='1'] .mobile-shell-content {
     padding-bottom: calc(
       var(--native-ios-tabbar-clearance, 5.75rem) + var(--mobile-subbar-h, 0px) +
         env(safe-area-inset-bottom)

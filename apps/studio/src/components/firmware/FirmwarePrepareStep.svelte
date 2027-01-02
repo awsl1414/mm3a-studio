@@ -429,7 +429,7 @@ function switchToImportMode(): void {
       {#if showAutoReadyCard && otaStore.inspectedPatch}
         <div
           data-testid="firmware-auto-ready-card"
-          class="flex flex-wrap items-center justify-between gap-2 rounded-[var(--studio-radius-inner)] border border-accent-emerald/45 bg-accent-emerald/10 px-3.5 py-2.5"
+          class="flex flex-wrap items-center justify-between gap-2 rounded-[var(--studio-radius-control)] border border-accent-emerald/45 bg-accent-emerald/10 px-3.5 py-2.5"
         >
           <div class="min-w-0 space-y-0.5">
             <div class="flex flex-wrap items-center gap-2">

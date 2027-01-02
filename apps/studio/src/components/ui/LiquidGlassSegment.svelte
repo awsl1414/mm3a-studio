@@ -387,7 +387,7 @@ onMount(() => ctrl.mount());
     -webkit-touch-callout: none;
   }
 
-  .lg-seg-disabled {
+  .lg-seg-disabled:not(.lg-seg-bare) {
     border-color: var(--color-studio-border-soft);
     background-color: color-mix(in oklab, var(--color-studio-surface) 64%, var(--color-studio-bg));
   }

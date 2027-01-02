@@ -272,12 +272,12 @@ onMount(() => ctrl.mount());
     background-image:
       radial-gradient(
         130% 68% at var(--lg-card-light-x, 50%) var(--lg-card-light-y, 12%),
-        rgba(255, 255, 255, 0.2),
+        rgba(255, 255, 255, 0.08),
         transparent 56%
       ),
-      linear-gradient(180deg, rgba(255, 255, 255, 0.14) 0%, transparent 52%);
+      linear-gradient(180deg, rgba(255, 255, 255, 0.05) 0%, transparent 52%);
     box-shadow:
-      inset 0 1px 0 0 rgba(255, 255, 255, 0.24),
+      inset 0 1px 0 0 rgba(255, 255, 255, 0.18),
       0 0 0 1.5px color-mix(in oklab, var(--lg-card-accent) 68%, transparent),
       0 10px 26px -14px color-mix(in oklab, var(--lg-card-accent) 48%, transparent);
   }
@@ -288,12 +288,12 @@ onMount(() => ctrl.mount());
       background-image:
         radial-gradient(
           130% 68% at var(--lg-card-light-x, 50%) var(--lg-card-light-y, 12%),
-          rgba(255, 255, 255, 0.2),
+          rgba(255, 255, 255, 0.08),
           transparent 56%
         ),
-        linear-gradient(180deg, rgba(255, 255, 255, 0.14) 0%, transparent 52%);
+        linear-gradient(180deg, rgba(255, 255, 255, 0.05) 0%, transparent 52%);
       box-shadow:
-        inset 0 1px 0 0 rgba(255, 255, 255, 0.24),
+        inset 0 1px 0 0 rgba(255, 255, 255, 0.18),
         0 0 0 1.5px color-mix(in oklab, var(--lg-card-accent) 68%, transparent),
         0 10px 26px -14px color-mix(in oklab, var(--lg-card-accent) 48%, transparent);
     }

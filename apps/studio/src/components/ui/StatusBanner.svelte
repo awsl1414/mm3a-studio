@@ -57,8 +57,8 @@ let paddingClass = $derived(
   role={resolvedRole}
   class={`border text-xs ${CONTAINER_CLASSES[variant]} ${paddingClass} ${className}`.trim()}
 >
-  <div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-    <div class="flex min-w-0 items-start gap-3">
+  <div class={`flex flex-col gap-3 sm:flex-row sm:justify-between ${title ? 'sm:items-start' : 'sm:items-center'}`}>
+    <div class={`flex min-w-0 gap-3 ${title ? 'items-start' : 'items-center'}`}>
       {#if icon}
         <div class="shrink-0">
           {@render icon()}

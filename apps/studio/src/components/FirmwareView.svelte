@@ -247,9 +247,9 @@ async function handleStartOta(): Promise<void> {
         </div>
       </div>
 
-      <StatusBanner variant="danger" compact>
+      <StatusBanner variant="danger" compact class="w-full sm:w-auto">
         {#snippet icon()}
-          <ShieldAlert class="mt-0.5 h-3.5 w-3.5 text-accent-rose" />
+          <ShieldAlert class="h-3.5 w-3.5 text-accent-rose" />
         {/snippet}
         <span class="text-accent-rose">{m.firmware.bleOnlyWarningBanner}</span>
       </StatusBanner>
@@ -307,16 +307,30 @@ async function handleStartOta(): Promise<void> {
       type="button"
       disabled={isStepDisabled(1)}
       onclick={() => selectStep(1)}
-      class="studio-focus-ring flex w-full cursor-pointer items-center justify-between gap-2 rounded-[var(--studio-radius-inner)] border border-[var(--studio-card-border-soft)] bg-studio-panel px-4 py-2.5 text-left text-xs transition-colors hover:bg-studio-surface disabled:cursor-not-allowed disabled:text-studio-disabled"
+      class={`studio-focus-ring flex w-full items-center justify-between gap-2 rounded-[var(--studio-radius-inner)] border px-4 py-2.5 text-left text-xs transition-colors ${
+        isStepDisabled(1)
+          ? 'cursor-not-allowed border-studio-border-soft bg-studio-surface/65 text-studio-disabled'
+          : 'cursor-pointer border-[var(--studio-card-border-soft)] bg-studio-panel hover:bg-studio-surface'
+      }`}
     >
       <span class="flex min-w-0 items-center gap-2">
         {#if step1Ready}
-          <CheckCircle2 class="h-3.5 w-3.5 shrink-0 text-accent-emerald" />
+          <CheckCircle2
+            class={`h-3.5 w-3.5 shrink-0 ${isStepDisabled(1) ? 'text-studio-disabled' : 'text-accent-emerald'}`}
+          />
         {:else}
-          <AlertTriangle class="h-3.5 w-3.5 shrink-0 text-accent-amber" />
+          <AlertTriangle
+            class={`h-3.5 w-3.5 shrink-0 ${isStepDisabled(1) ? 'text-studio-disabled' : 'text-accent-amber'}`}
+          />
         {/if}
-        <span class="font-semibold text-studio-ink">1. {m.firmware.flow.step1Short}</span>
-        <span class="truncate font-mono text-[11px] text-studio-muted">{step1SummaryText}</span>
+        <span class={`font-semibold ${isStepDisabled(1) ? 'text-studio-disabled' : 'text-studio-ink'}`}>
+          1. {m.firmware.flow.step1Short}
+        </span>
+        <span
+          class={`truncate font-mono text-[11px] ${isStepDisabled(1) ? 'text-studio-disabled' : 'text-studio-muted'}`}
+        >
+          {step1SummaryText}
+        </span>
       </span>
       <span
         class={`shrink-0 text-[11px] font-medium ${isStepDisabled(1) ? 'text-studio-disabled' : 'text-accent-cyan'}`}
@@ -331,16 +345,30 @@ async function handleStartOta(): Promise<void> {
       type="button"
       disabled={isStepDisabled(2)}
       onclick={() => selectStep(2)}
-      class="studio-focus-ring flex w-full cursor-pointer items-center justify-between gap-2 rounded-[var(--studio-radius-inner)] border border-[var(--studio-card-border-soft)] bg-studio-panel px-4 py-2.5 text-left text-xs transition-colors hover:bg-studio-surface disabled:cursor-not-allowed disabled:text-studio-disabled"
+      class={`studio-focus-ring flex w-full items-center justify-between gap-2 rounded-[var(--studio-radius-inner)] border px-4 py-2.5 text-left text-xs transition-colors ${
+        isStepDisabled(2)
+          ? 'cursor-not-allowed border-studio-border-soft bg-studio-surface/65 text-studio-disabled'
+          : 'cursor-pointer border-[var(--studio-card-border-soft)] bg-studio-panel hover:bg-studio-surface'
+      }`}
     >
       <span class="flex min-w-0 items-center gap-2">
         {#if step2Ready}
-          <CheckCircle2 class="h-3.5 w-3.5 shrink-0 text-accent-emerald" />
+          <CheckCircle2
+            class={`h-3.5 w-3.5 shrink-0 ${isStepDisabled(2) ? 'text-studio-disabled' : 'text-accent-emerald'}`}
+          />
         {:else}
-          <AlertTriangle class="h-3.5 w-3.5 shrink-0 text-accent-amber" />
+          <AlertTriangle
+            class={`h-3.5 w-3.5 shrink-0 ${isStepDisabled(2) ? 'text-studio-disabled' : 'text-accent-amber'}`}
+          />
         {/if}
-        <span class="font-semibold text-studio-ink">2. {m.firmware.flow.step2Short}</span>
-        <span class="truncate text-[11px] text-studio-muted">{step2SummaryText}</span>
+        <span class={`font-semibold ${isStepDisabled(2) ? 'text-studio-disabled' : 'text-studio-ink'}`}>
+          2. {m.firmware.flow.step2Short}
+        </span>
+        <span
+          class={`truncate text-[11px] ${isStepDisabled(2) ? 'text-studio-disabled' : 'text-studio-muted'}`}
+        >
+          {step2SummaryText}
+        </span>
       </span>
       <span
         class={`shrink-0 text-[11px] font-medium ${isStepDisabled(2) ? 'text-studio-disabled' : 'text-accent-cyan'}`}
@@ -433,7 +461,7 @@ async function handleStartOta(): Promise<void> {
             </span>
           </div>
 
-          <div class="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+          <div class="grid grid-cols-1 gap-1.5 sm:grid-cols-2 sm:[&>:last-child:nth-child(odd)]:col-span-2">
             {#each otaStore.preflight.checks as chk (chk.id)}
               <div class="flex items-center gap-2 rounded-[var(--studio-radius-control)] border border-[var(--studio-card-border-soft)] bg-studio-panel px-2.5 py-1.5">
                 {#if chk.passed}
@@ -508,7 +536,7 @@ async function handleStartOta(): Promise<void> {
           <label
             data-testid={`firmware-safety-step-${idx}`}
             class={`flex items-start gap-3 rounded-[var(--studio-radius-inner)] border border-transparent px-3.5 transition-colors ${
-              isMobileFormFactor ? 'min-h-[48px] items-center py-3' : 'py-2.5'
+              isMobileFormFactor ? 'min-h-[48px] py-3' : 'py-2.5'
             } ${
               isOtaLocked
                 ? 'cursor-not-allowed bg-studio-surface/65 text-studio-disabled'
@@ -520,10 +548,14 @@ async function handleStartOta(): Promise<void> {
               disabled={isOtaLocked}
               checked={otaStore.checklist[idx]}
               onchange={() => otaStore.toggleStep(idx)}
-              class="mt-0.5 h-4 w-4 accent-[var(--color-accent-amber)]"
+              class="mt-0.5 h-4 w-4 shrink-0 accent-[var(--color-accent-amber)]"
             />
             <span class="text-xs leading-relaxed">
-              <strong class="mr-1.5 font-mono text-accent-amber">0{idx + 1}.</strong>
+              <strong
+                class={`mr-1.5 font-mono ${isOtaLocked ? 'text-studio-disabled' : 'text-accent-amber'}`}
+              >
+                0{idx + 1}.
+              </strong>
               {step}
             </span>
           </label>
@@ -547,7 +579,10 @@ async function handleStartOta(): Promise<void> {
       </div>
 
       {#if showProgressCard}
-        <div class="mt-4 space-y-2.5 rounded-[var(--studio-radius-inner)] border border-[var(--studio-card-border)] bg-studio-surface p-3.5">
+        <div
+          data-testid="firmware-ota-progress-card"
+          class="mt-4 space-y-2.5 rounded-[var(--studio-radius-inner)] border border-[var(--studio-card-border)] bg-studio-surface p-3.5"
+        >
           <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
             <span class="font-semibold text-studio-ink">{m.firmware.progress.title}</span>
             <span class="font-mono text-accent-cyan tabular-nums">
@@ -575,14 +610,14 @@ async function handleStartOta(): Promise<void> {
           {#if otaStore.otaProgress.phase === 'handshaking'}
             <StatusBanner variant="info" compact>
               {#snippet icon()}
-                <Loader2 class="mt-0.5 h-4 w-4 animate-spin text-accent-cyan" />
+                <Loader2 class="h-4 w-4 animate-spin text-accent-cyan" />
               {/snippet}
               <span class="text-accent-cyan">{m.firmware.progress.handshakingBanner}</span>
             </StatusBanner>
           {:else if otaStore.otaProgress.phase === 'streaming'}
             <StatusBanner variant="warning" compact>
               {#snippet icon()}
-                <Loader2 class="mt-0.5 h-4 w-4 animate-spin text-accent-amber" />
+                <Loader2 class="h-4 w-4 animate-spin text-accent-amber" />
               {/snippet}
               <span class="text-accent-amber tabular-nums">
                 {m.firmware.progress.streamingBanner(
@@ -660,7 +695,7 @@ async function handleStartOta(): Promise<void> {
           {:else if otaStore.otaProgress.phase === 'failed'}
             <StatusBanner variant="danger" compact>
               {#snippet icon()}
-                <XCircle class="mt-0.5 h-4 w-4 text-accent-rose" />
+                <XCircle class="h-4 w-4 text-accent-rose" />
               {/snippet}
               <span class="break-words text-accent-rose">
                 {m.firmware.progress.failedBanner(
@@ -703,9 +738,17 @@ async function handleStartOta(): Promise<void> {
           <span>{m.firmware.step2.singleBankNotice}</span>
         </div>
 
-        <div class="flex flex-wrap items-center gap-2.5">
+        <div
+          class={`flex flex-wrap items-center gap-2.5 ${
+            isMobileFormFactor ? 'w-full flex-col items-stretch' : ''
+          }`}
+        >
           {#if remainingSafetyChecks > 0 && !isOtaLocked}
-            <span class="rounded-full border border-accent-amber/35 bg-accent-amber/10 px-2.5 py-1 text-[11px] font-medium text-accent-amber tabular-nums">
+            <span
+              class={`rounded-full border border-accent-amber/35 bg-accent-amber/10 px-2.5 py-1 text-center text-[11px] font-medium text-accent-amber tabular-nums ${
+                isMobileFormFactor ? 'self-start' : ''
+              }`}
+            >
               {m.firmware.step2.remainingStepsHint(remainingSafetyChecks)}
             </span>
           {/if}
@@ -718,7 +761,11 @@ async function handleStartOta(): Promise<void> {
               isMobileFormFactor ? 'w-full py-2.5' : 'py-2'
             }`}
           >
-            <UploadCloud class="h-4 w-4" />
+            {#if isOtaLocked}
+              <Loader2 class="h-4 w-4 animate-spin" />
+            {:else}
+              <UploadCloud class="h-4 w-4" />
+            {/if}
             <span>
               {m.firmware.step2.startFlashButton(
                 formatOtaTargetDisplayLabel(

@@ -62,8 +62,8 @@ let hasHeader = $derived(
   class={`space-y-3.5 rounded-[var(--studio-radius-card)] border ${TONE_CLASSES[tone]} ${PADDING_CLASSES[padding]} ${className}`.trim()}
 >
   {#if hasHeader}
-    <div class="flex flex-wrap items-start justify-between gap-2.5">
-      <div class="flex min-w-0 items-start gap-2.5">
+    <div class={`flex flex-wrap justify-between gap-2.5 ${subtitle ? 'items-start' : 'items-center'}`}>
+      <div class={`flex min-w-0 gap-2.5 ${subtitle ? 'items-start' : 'items-center'}`}>
         {#if icon}
           <div class="shrink-0">
             {@render icon()}

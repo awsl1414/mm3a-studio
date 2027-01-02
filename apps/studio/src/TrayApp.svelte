@@ -281,7 +281,7 @@ async function applyQuickPeqProfile(profile: QuickPeqProfile): Promise<void> {
                 ></span>
               {/if}
               <span class="truncate">
-                {#if !deviceStore.canSwitchInput}
+                {#if !deviceStore.canSwitchInput && !deviceStore.isOtaLocked}
                   {m.common.requiresTrack.v2Lite}
                 {:else if deviceStore.inputSwitchBusy}
                   {m.console.inputMatrix.switchingBadge(
@@ -406,7 +406,9 @@ async function applyQuickPeqProfile(profile: QuickPeqProfile): Promise<void> {
                   <VolumeX class="h-3.5 w-3.5" />
                   <span>{m.common.tray.mutedLabel}</span>
                 {:else}
-                  <Volume2 class="h-3.5 w-3.5 text-accent-amber" />
+                  <Volume2
+                    class={`h-3.5 w-3.5 ${deviceStore.canControlMasterVolume ? 'text-accent-amber' : 'text-studio-disabled'}`}
+                  />
                   <span>{m.common.tray.masterVolumeLabel}</span>
                 {/if}
               </button>
@@ -433,10 +435,10 @@ async function applyQuickPeqProfile(profile: QuickPeqProfile): Promise<void> {
               data-testid="tray-volume-readout"
               class="min-w-[6.75rem] shrink-0 whitespace-nowrap text-right font-mono text-xs tabular-nums"
             >
-              <span class="font-bold text-studio-ink">
+              <span class={`font-bold ${deviceStore.canControlMasterVolume ? 'text-studio-ink' : 'text-studio-disabled'}`}>
                 {deviceStore.displayedVolume}/{deviceStore.snapshot.masterVolumeMax}
               </span>
-              <span class="ml-1 text-[10px] text-accent-amber">
+              <span class={`ml-1 text-[10px] ${deviceStore.canControlMasterVolume ? 'text-accent-amber' : 'text-studio-disabled'}`}>
                 {displayedVolumeDb.toFixed(1)} dB
               </span>
             </div>

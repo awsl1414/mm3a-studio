@@ -494,7 +494,7 @@ function getCuratedPresetName(presetId: string): string {
     <!-- 吸底 56px 高频操作条：直通 · A/B 对比 · Pre-Gain 防削波胶囊 · 工具抽屉 · 写入音箱 -->
     <div
       data-testid="mobile-peq-action-bar"
-      class="mobile-peq-action-bar studio-surface-glass sticky z-30 flex min-h-[56px] items-center justify-between gap-1 rounded-[var(--studio-radius-card)] border border-[var(--studio-card-border)] bg-studio-panel/95 px-1.5 py-1.5 shadow-lg sm:gap-1.5 sm:px-2"
+      class="mobile-peq-action-bar studio-surface-glass sticky z-30 flex min-h-[56px] min-w-0 items-center justify-between gap-1 rounded-[var(--studio-radius-card)] border border-[var(--studio-card-border)] bg-studio-panel/95 px-1 py-1.5 shadow-lg min-[390px]:px-1.5 sm:gap-1.5 sm:px-2"
     >
       <button
         type="button"
@@ -505,7 +505,7 @@ function getCuratedPresetName(presetId: string): string {
         disabled={eqWorkbenchStore.isApplyingBypass}
         onclick={() => void eqWorkbenchStore.toggleGlobalBypassLive({ canLiveHardwareBypass })}
         class={[
-          'studio-focus-ring inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-full border px-2 text-xs font-semibold transition-colors disabled:opacity-65 sm:px-3',
+          'studio-focus-ring inline-flex min-h-[44px] min-w-[38px] shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-full border px-1.5 text-[11px] font-semibold transition-colors disabled:opacity-65 min-[390px]:min-w-[44px] min-[390px]:px-2 min-[390px]:text-xs sm:px-3',
           eqWorkbenchStore.globalBypass
             ? 'border-accent-amber/65 bg-accent-amber/15 text-accent-amber'
             : 'border-[var(--studio-card-border)] bg-studio-surface text-studio-ink hover:border-accent-amber/40',
@@ -524,7 +524,7 @@ function getCuratedPresetName(presetId: string): string {
         aria-label={copy.abAria}
         onclick={actions.toggleAb}
         class={[
-          'studio-focus-ring inline-flex min-h-[44px] shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-full border px-2.5 text-xs font-semibold transition-colors sm:px-3',
+          'studio-focus-ring inline-flex min-h-[44px] shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-full border px-2 text-[11px] font-semibold transition-colors min-[390px]:px-2.5 min-[390px]:text-xs sm:px-3',
           resolvedAbActive
             ? 'border-accent-amber/65 bg-accent-amber/15 text-accent-amber'
             : 'border-[var(--studio-card-border)] bg-studio-surface text-studio-ink hover:border-accent-amber/40',
@@ -541,7 +541,7 @@ function getCuratedPresetName(presetId: string): string {
         aria-label={copy.headroomAria}
         onclick={() => (headroomSheetOpen = true)}
         class={[
-          'studio-focus-ring inline-flex min-h-[44px] shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-full border px-2.5 font-mono text-xs font-semibold tabular-nums transition-colors sm:min-w-0 sm:flex-1',
+          'studio-focus-ring inline-flex min-h-[44px] min-w-0 shrink items-center justify-center gap-1 whitespace-nowrap rounded-full border px-2 font-mono text-[11px] font-semibold tabular-nums transition-colors min-[390px]:px-2.5 min-[390px]:text-xs sm:flex-1',
           headroom.isClipping
             ? 'border-accent-rose/65 bg-accent-rose/14 text-accent-rose'
             : 'border-accent-emerald/45 bg-accent-emerald/10 text-accent-emerald',
@@ -553,7 +553,7 @@ function getCuratedPresetName(presetId: string): string {
           <ShieldCheck class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
         {/if}
         <span class="hidden sm:inline">{copy.headroomPrefix}</span>
-        <span>{resolvedPreGainDb.toFixed(1)} dB</span>
+        <span class="truncate">{resolvedPreGainDb.toFixed(1)} dB</span>
       </button>
 
       <button
@@ -561,9 +561,9 @@ function getCuratedPresetName(presetId: string): string {
         data-testid="mobile-peq-tools-btn"
         aria-label={copy.toolsAria}
         onclick={() => (toolsSheetOpen = true)}
-        class="studio-focus-ring inline-flex min-h-[44px] shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-full border border-[var(--studio-card-border)] bg-studio-surface px-2.5 text-xs font-semibold text-studio-ink transition-colors hover:border-accent-cyan/45 sm:px-3"
+        class="studio-focus-ring inline-flex min-h-[44px] shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-full border border-[var(--studio-card-border)] bg-studio-surface px-2 text-[11px] font-semibold text-studio-ink transition-colors hover:border-accent-cyan/45 min-[390px]:px-2.5 min-[390px]:text-xs sm:px-3"
       >
-        <MoreHorizontal class="h-4 w-4 shrink-0" aria-hidden="true" />
+        <MoreHorizontal class="h-3.5 w-3.5 shrink-0 min-[390px]:h-4 min-[390px]:w-4" aria-hidden="true" />
         <span>{copy.toolsLabel}</span>
       </button>
 
@@ -573,7 +573,7 @@ function getCuratedPresetName(presetId: string): string {
         disabled={!resolvedCanEdit || writing}
         aria-label={copy.writeAria}
         onclick={() => void actions.writeToDevice()}
-        class="studio-btn-primary studio-focus-ring studio-disabled-accent relative inline-flex min-h-[44px] shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-full border border-transparent bg-accent-amber px-3 text-xs font-semibold text-studio-on-accent sm:gap-1.5 sm:px-3.5"
+        class="studio-btn-primary studio-focus-ring studio-disabled-accent relative inline-flex min-h-[44px] shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-full border border-transparent bg-accent-amber px-2.5 text-[11px] font-semibold text-studio-on-accent min-[390px]:px-3 min-[390px]:text-xs sm:gap-1.5 sm:px-3.5"
       >
         {#if resolvedDirty && !writing}
           <span

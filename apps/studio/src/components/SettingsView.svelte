@@ -720,7 +720,7 @@ function handleImportTheme(): void {
               </div>
             {/snippet}
 
-            <div class="grid grid-cols-1 gap-2 lg:grid-cols-2">
+            <div class="grid grid-cols-1 gap-2 lg:grid-cols-2 lg:[&>:last-child:nth-child(odd)]:col-span-2">
               <SettingRow
                 title={copy.windowAndTray.minimizeTitle}
                 description={copy.windowAndTray.minimizeDesc}
