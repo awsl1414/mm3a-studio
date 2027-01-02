@@ -22,7 +22,7 @@ use super::types::ParsedProviderText;
 use super::{
     http::{
         MAX_TOKENS_DIAGNOSE_ISSUE, MAX_TOKENS_MASCOT_INTERACT, MAX_TOKENS_SUGGEST_PEQ,
-        build_http_client, run_connection_test, send_and_decode_json,
+        run_connection_test, send_and_decode_json, shared_http_client,
     },
     json_extract::{parse_diagnostic_json, parse_mascot_json, parse_peq_json_with_limit},
     prompts::{build_diagnostic_prompts, build_mascot_prompts, build_peq_prompts},
@@ -225,7 +225,7 @@ impl GoogleGeminiProvider {
         if !model.is_empty() {
             crate::url_guard::validate_gemini_model_id(&model)?;
         }
-        let client = build_http_client(profile.timeout_ms)?;
+        let client = shared_http_client()?;
         Ok(Self {
             client,
             base_url: profile.base_url.trim().trim_end_matches('/').to_owned(),
@@ -265,7 +265,7 @@ impl GoogleGeminiProvider {
             // 严禁把 API Key 放入 query string，防止代理/服务端访问日志泄漏密钥。
             req = req.header("x-goog-api-key", self.api_key.expose());
         }
-        let val = send_and_decode_json(req, self.timeout_ms).await?;
+        let val = send_and_decode_json(req, self.timeout_ms, &self.api_key).await?;
         parse_google_gemini_detailed(&val)
     }
 
@@ -357,7 +357,7 @@ impl AiProvider for GoogleGeminiProvider {
             if !self.api_key.is_empty() {
                 req = req.header("x-goog-api-key", self.api_key.expose());
             }
-            let val = send_and_decode_json(req, self.timeout_ms).await?;
+            let val = send_and_decode_json(req, self.timeout_ms, &self.api_key).await?;
             let models = parse_google_gemini_models_list(&val)?;
             Ok(AiModelDiscoveryResult {
                 provider_kind: AiProviderKind::GoogleGemini,

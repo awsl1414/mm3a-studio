@@ -9,7 +9,7 @@ mod response;
 #[cfg(feature = "schemars")]
 use std::collections::BTreeMap;
 
-use mm3a_protocol::constants::{FOT_CONTAINER_SIZE, MM3A_PRODUCT_UUID};
+use mm3a_protocol::constants::FOT_CONTAINER_SIZE;
 use serde::{Deserialize, Serialize};
 
 #[cfg(feature = "schemars")]
@@ -140,7 +140,7 @@ fn auth_endpoints() -> Vec<EndpointDescriptor> {
             "POST",
             CDN_SERVICE_BASE_URL,
             "/api/v2/account/refresh",
-            true,
+            false,
             "使用 refreshToken 刷新会话令牌（应在过期前 5 分钟触发）。",
         ),
         endpoint(
@@ -367,7 +367,7 @@ fn catalog_ota_endpoints() -> Vec<EndpointDescriptor> {
             id: "catalog_product_detail".to_owned(),
             method: "GET".to_owned(),
             base_url: CDN_SERVICE_BASE_URL.to_owned(),
-            path: format!("/api/v1/products/{MM3A_PRODUCT_UUID}"),
+            path: "/api/v1/products/{productUuid}".to_owned(),
             auth_required: false,
             description: "获取 MOONDROP MM3A 产品详情记录。".to_owned(),
         },
@@ -461,6 +461,7 @@ pub fn try_export_schemas() -> Result<BTreeMap<String, serde_json::Value>, Commu
 #[cfg(test)]
 mod tests {
     use mm3a_protocol::FilterType;
+    use mm3a_protocol::constants::MM3A_PRODUCT_UUID;
 
     use super::*;
 
@@ -582,5 +583,87 @@ mod tests {
             by_model.resolved_product_uuid().as_deref(),
             Some(MM3A_PRODUCT_UUID)
         );
+    }
+
+    #[test]
+    fn flex_f32_rejects_nan_infinity_and_overflowing_floats() {
+        for bad_band in [
+            r#"{"freqHz":1000,"q":"NaN","gainDb":0.0,"filterType":"peak"}"#,
+            r#"{"freqHz":1000,"q":"inf","gainDb":0.0,"filterType":"peak"}"#,
+            r#"{"freqHz":1000,"q":"-inf","gainDb":0.0,"filterType":"peak"}"#,
+            r#"{"freqHz":1000,"q":"1e309","gainDb":0.0,"filterType":"peak"}"#,
+            r#"{"freqHz":1000,"q":1.0,"gainDb":1e308,"filterType":"peak"}"#,
+        ] {
+            assert!(
+                serde_json::from_str::<CommunityPeqBand>(bad_band).is_err(),
+                "非有限或溢出 f32 必须被 FlexF32 拒绝：{bad_band}"
+            );
+        }
+        assert!(
+            serde_json::from_str::<CommunityPeqConfig>(
+                r#"{"id":"p1","preGainDb":"NaN","bands":[]}"#
+            )
+            .is_err()
+        );
+        assert!(
+            serde_json::from_str::<CommunityPeqConfig>(
+                r#"{"id":"p1","preGainDb":1e308,"bands":[]}"#
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn endpoint_catalog_matches_openapi_metadata_and_peq_serializes_camelcase() {
+        let catalog = endpoint_catalog();
+        let refresh = catalog
+            .iter()
+            .find(|e| e.id == "account_refresh")
+            .expect("account_refresh 端点存在");
+        assert!(
+            !refresh.auth_required,
+            "account_refresh 经 body 传递 refreshToken，不要求 Authorization/token 头"
+        );
+        let detail = catalog
+            .iter()
+            .find(|e| e.id == "catalog_product_detail")
+            .expect("catalog_product_detail 端点存在");
+        assert_eq!(detail.path, "/api/v1/products/{productUuid}");
+
+        let cfg = CommunityPeqConfig {
+            id: "p-camel".to_owned(),
+            product_uuid: MM3A_PRODUCT_UUID.to_owned(),
+            title: "Nearfield".to_owned(),
+            description: "Calm".to_owned(),
+            author_name: "Demo".to_owned(),
+            pre_gain_db: -2.5,
+            bands: vec![CommunityPeqBand {
+                freq_hz: 1_000,
+                q: 1.4,
+                gain_db: -1.5,
+                filter_type: FilterType::Peaking,
+            }],
+            is_liked: true,
+            ..CommunityPeqConfig::default()
+        };
+        let wire = serde_json::to_value(&cfg).expect("序列化 CommunityPeqConfig");
+        assert_eq!(wire["productUuid"], MM3A_PRODUCT_UUID);
+        assert_eq!(wire["authorName"], "Demo");
+        assert_eq!(wire["preGainDb"], -2.5);
+        assert_eq!(wire["isLiked"], true);
+        assert!(wire.get("product_uuid").is_none());
+        assert!(wire.get("pre_gain_db").is_none());
+        assert_eq!(wire["bands"][0]["freqHz"], 1_000);
+        assert_eq!(wire["bands"][0]["gainDb"], -1.5);
+        assert_eq!(wire["bands"][0]["filterType"], "Peaking");
+        assert!(wire["bands"][0].get("freq_hz").is_none());
+        assert!(wire["bands"][0].get("filter_type").is_none());
+
+        let decoded: CommunityPeqConfig =
+            serde_json::from_value(wire).expect("camelCase 往返反序列化应成功");
+        assert_eq!(decoded.product_uuid, MM3A_PRODUCT_UUID);
+        assert_eq!(decoded.author_name, "Demo");
+        assert!((decoded.pre_gain_db - (-2.5)).abs() < 1e-5);
+        assert_eq!(decoded.bands[0].freq_hz, 1_000);
     }
 }

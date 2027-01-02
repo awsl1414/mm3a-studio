@@ -1,11 +1,13 @@
 //! `/api/v2/account/mine` 社区账号资料 DTO（宽容兼容多别名与嵌套字段）。
 
+use std::fmt;
+
 use serde::{Deserialize, Deserializer, Serialize};
 
 use super::response::{FlexId, first_non_empty};
 
 /// `/api/v2/account/mine` 返回的当前登录用户资料（宽容兼容多别名字段）。
-#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize)]
+#[derive(Default, Clone, PartialEq, Eq, Serialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct CommunityAccountProfile {
@@ -139,6 +141,28 @@ impl RawCommunityAccountProfile {
                 nested_ref.and_then(|n| n.bio.clone()),
             ]),
         }
+    }
+}
+
+impl fmt::Debug for CommunityAccountProfile {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let masked_email = self
+            .email
+            .as_deref()
+            .map(crate::credentials::mask_account_hint);
+        let masked_phone = self
+            .phone
+            .as_deref()
+            .map(crate::credentials::mask_account_hint);
+        f.debug_struct("CommunityAccountProfile")
+            .field("user_uuid", &self.user_uuid)
+            .field("username", &self.username)
+            .field("nickname", &self.nickname)
+            .field("email", &masked_email)
+            .field("phone", &masked_phone)
+            .field("profile_pic", &self.profile_pic)
+            .field("bio", &self.bio)
+            .finish()
     }
 }
 

@@ -334,9 +334,17 @@ impl<'de> Deserialize<'de> for FlexF32 {
                 f.write_str("浮点数或数字字符串")
             }
 
-            fn visit_f64<E>(self, v: f64) -> Result<Self::Value, E> {
+            fn visit_f64<E>(self, v: f64) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
                 #[allow(clippy::cast_possible_truncation)]
-                Ok(FlexF32(v as f32))
+                let val = v as f32;
+                if val.is_finite() {
+                    Ok(FlexF32(val))
+                } else {
+                    Err(E::custom("浮点数值必须为有限数"))
+                }
             }
 
             fn visit_i64<E>(self, v: i64) -> Result<Self::Value, E> {
@@ -353,10 +361,15 @@ impl<'de> Deserialize<'de> for FlexF32 {
             where
                 E: serde::de::Error,
             {
-                v.trim()
+                let parsed = v
+                    .trim()
                     .parse::<f32>()
-                    .map(FlexF32)
-                    .map_err(|_| E::custom(format!("无效的浮点数值：`{v}`")))
+                    .map_err(|_| E::custom(format!("无效的浮点数值：`{v}`")))?;
+                if parsed.is_finite() {
+                    Ok(FlexF32(parsed))
+                } else {
+                    Err(E::custom("浮点数值必须为有限数"))
+                }
             }
         }
 

@@ -104,13 +104,14 @@ impl CommunityClient {
         &self,
         req: &AccountEmailRegisterRequest,
     ) -> Result<Value, CommunityError> {
-        let validated = req.validate()?;
+        use zeroize::Zeroize as _;
+        let mut validated = req.validate()?;
         let path = self.region.register_path();
         let label = format!("POST api/v2/{path}");
         let url = self.community_url("v2", path);
-        let resp = self
-            .send_json_request(self.api_http.post(url).json(&validated), &label)
-            .await?;
+        let builder = self.api_http.post(url).json(&validated);
+        validated.zeroize();
+        let resp = self.send_json_request(builder, &label).await?;
         let env: ApiEnvelopeResponse<Value> = decode_json(resp, &label).await?;
         unwrap_envelope_allow_empty_data(env, &label)
     }
@@ -157,20 +158,17 @@ impl CommunityClient {
         decode_envelope_or_direct(resp, label).await
     }
 
-    /// 显式使用指定 `refresh_token` 刷新会话，并按 CAS 更新本地状态。
+    /// 显式使用指定 `refresh_token` 刷新会话，经 `AuthSessionManager::refresh_with_lock`
+    /// 串行化互斥锁与代次 CAS 更新本地状态，杜绝并发刷新竞态与退出后复活会话。
     pub async fn refresh_tokens(
         &self,
         refresh_token: &str,
     ) -> Result<AccountSessionTokens, CommunityError> {
-        let next = self.post_refresh_token(refresh_token).await?;
-        if self.auth.current().await.is_some() {
-            self.auth
-                .compare_and_swap(refresh_token, next.clone())
-                .await?;
-        } else {
-            self.auth.persist_session(next.clone(), None).await?;
-        }
-        Ok(next)
+        self.auth
+            .refresh_with_lock(refresh_token, |rt| async move {
+                self.post_refresh_token(&rt).await
+            })
+            .await
     }
 
     pub(super) async fn post_refresh_token(

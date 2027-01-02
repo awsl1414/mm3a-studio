@@ -14,8 +14,8 @@ use crate::sanitizer::{SanitizedPeq, sanitize_community_peq_for_mm3a};
 use super::CommunityClient;
 use super::http::{
     MAX_PEQ_FILE_BYTES, append_query_params, decode_envelope_or_direct, decode_json,
-    extract_envelope_payload, is_loopback_host, read_bounded_response_bytes,
-    validate_media_url_host, validate_path_segment, validate_relative_path,
+    extract_envelope_payload, is_loopback_host, read_bounded_response_bytes, validate_path_segment,
+    validate_relative_path,
 };
 
 /// 允许直接下载静态 PEQ / OTA `.fot` 文件的官方 CDN 域名白名单（防 SSRF）。
@@ -36,9 +36,21 @@ impl CommunityClient {
         let label = "GET api/v2/peq-configs/all";
         let mut params = Vec::new();
         if let Some(page) = query.page {
+            if page < 1 {
+                return Err(CommunityError::InvalidPathSegment {
+                    param: "page",
+                    reason: format!("页码 page 必须 >= 1，当前为 {page}"),
+                });
+            }
             params.push(("pageIndex", page.to_string()));
         }
         if let Some(page_size) = query.page_size {
+            if !(1..=100).contains(&page_size) {
+                return Err(CommunityError::InvalidPathSegment {
+                    param: "page_size",
+                    reason: format!("每页数量 page_size 必须在 1..=100 范围内，当前为 {page_size}"),
+                });
+            }
             params.push(("pageSize", page_size.to_string()));
         }
         if let Some(product_uuid) = query.resolved_product_uuid() {
@@ -91,15 +103,10 @@ impl CommunityClient {
         let label = "GET cdn/peq-config-file";
         let url = validate_and_resolve_cdn_file_url(&self.cdn_base, file_path)?;
         let resp = self
-            .send_json_request(self.media_http.get(url), label)
+            .send_json_request(self.cdn_http.get(url), label)
             .await?;
-        let allowed_bases = [
-            self.cdn_base.as_str(),
-            self.mitsukiai_base.as_str(),
-            self.catalog_service_base.as_str(),
-        ];
-        // 防御重定向绕过：二次校验最终落地 URL 主机、协议与端口仍在白名单内。
-        validate_media_url_host(resp.url(), &allowed_bases, "file")?;
+        // 防御重定向绕过：二次校验最终落地 URL 仍严格指向官方静态 CDN 或同源 cdn_base。
+        validate_official_cdn_parsed_url(resp.url(), &self.cdn_base, "file")?;
         let bytes = read_bounded_response_bytes(resp, MAX_PEQ_FILE_BYTES, "peq_file").await?;
         let text = std::str::from_utf8(&bytes).map_err(|err| CommunityError::Decode {
             endpoint: label.to_owned(),

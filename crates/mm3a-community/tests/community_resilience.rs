@@ -455,7 +455,7 @@ fn w115b_corrupt_fallback_credential_file_is_removed_on_save_and_delete() {
         layered
             .load(CommunityRegion::Global)
             .expect("load saved")
-            .map(|c| c.tokens.access_token),
+            .map(|c| c.tokens.access_token.clone()),
         Some("tok-layered".to_owned())
     );
 
@@ -466,4 +466,164 @@ fn w115b_corrupt_fallback_credential_file_is_removed_on_save_and_delete() {
         .expect("delete must remove corrupt file cleanly");
     assert!(!fallback_check.file_path().exists());
     let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[tokio::test]
+async fn send_for_value_rejects_http_200_business_error_codes_and_preserves_credentials_on_delete_account()
+ {
+    use mm3a_community::{
+        AccountSessionTokens, CommunityClientConfig, CommunityPeqConfig, CommunityRegion,
+        CredentialStore, InMemoryCredentialStore,
+    };
+
+    let base = spawn_raw_server(|| RawHttpReply {
+        status_line: "200 OK",
+        headers: vec![("Content-Type", "application/json".to_owned())],
+        body: br#"{"code":6004,"desc":"token expired","data":null}"#.to_vec(),
+    })
+    .await;
+
+    let store = Arc::new(InMemoryCredentialStore::new());
+    let mut cfg = CommunityClientConfig::for_region(CommunityRegion::Cn);
+    cfg.catalog_api_base = Some(base.clone());
+    cfg.community_api_base = Some(base);
+    cfg.credential_store = Some(Arc::clone(&store) as Arc<dyn CredentialStore>);
+    let client = CommunityClient::with_config(cfg).expect("build client");
+    client
+        .auth_manager()
+        .persist_session(
+            AccountSessionTokens {
+                access_token: "tok-active".to_owned(),
+                refresh_token: "ref-active".to_owned(),
+                expires_at_unix_sec: u64::MAX / 2,
+            },
+            Some("al***@example.com".to_owned()),
+        )
+        .await
+        .expect("persist initial session");
+
+    let cfg_payload = CommunityPeqConfig {
+        title: "Test".to_owned(),
+        ..CommunityPeqConfig::default()
+    };
+    for (op_name, err) in [
+        (
+            "add_peq_like",
+            client
+                .add_peq_like("p1")
+                .await
+                .expect_err("add_peq_like must reject code 6004"),
+        ),
+        (
+            "cancel_peq_like",
+            client
+                .cancel_peq_like("p1")
+                .await
+                .expect_err("cancel_peq_like must reject code 6004"),
+        ),
+        (
+            "add_peq_favorite",
+            client
+                .add_peq_favorite("p1")
+                .await
+                .expect_err("add_peq_favorite must reject code 6004"),
+        ),
+        (
+            "delete_peq_config",
+            client
+                .delete_peq_config("p1")
+                .await
+                .expect_err("delete_peq_config must reject code 6004"),
+        ),
+        (
+            "create_peq_config",
+            client
+                .create_peq_config(&cfg_payload)
+                .await
+                .expect_err("create_peq_config must reject code 6004"),
+        ),
+        (
+            "get_mine",
+            client
+                .get_mine()
+                .await
+                .expect_err("get_mine must reject code 6004"),
+        ),
+        (
+            "delete_account",
+            client
+                .delete_account()
+                .await
+                .expect_err("delete_account must reject code 6004"),
+        ),
+    ] {
+        assert!(
+            matches!(err, CommunityError::ApiError { code: 6004, ref message, .. } if message == "token expired"),
+            "{op_name} 应返回 ApiError(6004)，实际：{err:?}"
+        );
+    }
+
+    assert!(
+        client.auth_manager().current().await.is_some(),
+        "delete_account 返回业务错误码 6004 时不得清空本地内存会话"
+    );
+    assert!(
+        store
+            .load(CommunityRegion::Cn)
+            .expect("read store")
+            .is_some(),
+        "delete_account 返回业务错误码 6004 时不得清空持久化凭据"
+    );
+}
+
+#[tokio::test]
+async fn retry_idempotent_get_retries_transient_502_and_stops_on_non_retryable_404() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let hits_502 = Arc::new(AtomicUsize::new(0));
+    let hits_502_srv = Arc::clone(&hits_502);
+    let base_502 = spawn_raw_server(move || {
+        let n = hits_502_srv.fetch_add(1, Ordering::SeqCst);
+        if n == 0 {
+            RawHttpReply {
+                status_line: "502 Bad Gateway",
+                headers: vec![("Content-Type", "text/plain".to_owned())],
+                body: b"transient".to_vec(),
+            }
+        } else {
+            RawHttpReply {
+                status_line: "200 OK",
+                headers: vec![("Content-Type", "application/json".to_owned())],
+                body: br#"{"code":0,"data":{"list":[],"total":0}}"#.to_vec(),
+            }
+        }
+    })
+    .await;
+    let query = PeqListQuery::for_mm3a();
+    let client_502 = CommunityClient::with_base_urls(&base_502, &base_502).expect("build client");
+    let page = client_502
+        .retry_idempotent_get(2, || client_502.list_peq_configs(&query))
+        .await
+        .expect("首次 502 重试后应成功");
+    assert_eq!(page.total, 0);
+    assert_eq!(hits_502.load(Ordering::SeqCst), 2);
+
+    let hits_404 = Arc::new(AtomicUsize::new(0));
+    let hits_404_srv = Arc::clone(&hits_404);
+    let base_404 = spawn_raw_server(move || {
+        hits_404_srv.fetch_add(1, Ordering::SeqCst);
+        RawHttpReply {
+            status_line: "404 Not Found",
+            headers: vec![("Content-Type", "application/json".to_owned())],
+            body: br#"{"message":"missing"}"#.to_vec(),
+        }
+    })
+    .await;
+    let client_404 = CommunityClient::with_base_urls(&base_404, &base_404).expect("build client");
+    let err_404 = client_404
+        .retry_idempotent_get(2, || client_404.list_peq_configs(&query))
+        .await
+        .expect_err("404 不可重试，应立即失败");
+    assert!(matches!(err_404, CommunityError::NotFound { .. }));
+    assert_eq!(hits_404.load(Ordering::SeqCst), 1);
 }

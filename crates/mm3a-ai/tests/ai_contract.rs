@@ -1667,3 +1667,509 @@ async fn w115b_ai_bounded_http_body_and_no_url_leak() {
         "error message must not leak URL: {big_err}"
     );
 }
+
+fn assert_redacted_without_leaks(text: &str, secrets: &[&str], label: &str) {
+    assert!(text.contains(mm3a_ai::REDACTED_API_KEY), "{label}: {text}");
+    for secret in secrets {
+        assert!(
+            !text.contains(secret),
+            "{label} 不得泄漏密钥 `{secret}`：{text}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn upstream_error_body_and_fallback_reason_redact_api_keys_and_bearer_tokens() {
+    use mm3a_ai::{AiDiagnosticRequest, AiMascotInteractionKind, AiMascotRequest};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let secrets = [
+        "custom-relay-secret-99887766",
+        "sk-proj-LiveSecretKeyValue1234567890",
+        "eyJhbGciOiJIUzI1NiJ9.secretpayload.sig",
+        "AIzaSyDemoGeminiSecretKey123456789012345",
+    ];
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let err_body = format!(
+        r#"{{"error":{{"message":"Incorrect API key provided: {}; custom={}; Authorization: Bearer {}; x-goog-api-key: {}"}}}}"#,
+        secrets[1], secrets[0], secrets[2], secrets[3]
+    );
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            let body = err_body.clone();
+            tokio::spawn(async move {
+                let mut buf = [0_u8; 4096];
+                let _ = stream.read(&mut buf).await;
+                let resp = format!(
+                    "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+                let _ = stream.shutdown().await;
+            });
+        }
+    });
+
+    let orch = AiOrchestrator::default();
+    orch.upsert_profile(UpsertAiProfileRequest {
+        id: Some("ai-redact-test".to_owned()),
+        name: "Redact Test".to_owned(),
+        provider_kind: AiProviderKind::OpenAiChatCompletions,
+        base_url: format!("http://{addr}/v1"),
+        model: "gpt-4.1-mini".to_owned(),
+        available_models: vec!["gpt-4.1-mini".to_owned()],
+        api_key: Some(secrets[0].to_owned()),
+        clear_api_key: false,
+        timeout_ms: 5_000,
+        set_active: true,
+    })
+    .expect("upsert profile");
+
+    let err = orch
+        .suggest_peq(&AiPeqRequest {
+            prompt: "柔和一点".to_owned(),
+            context: AiAcousticContext::default(),
+            allow_fallback: false,
+        })
+        .await
+        .expect_err("HTTP 401 必须返回错误");
+    assert_redacted_without_leaks(&err.to_string(), &secrets, "AiError");
+
+    let peq_fb = orch
+        .suggest_peq(&AiPeqRequest {
+            prompt: "柔和一点".to_owned(),
+            context: AiAcousticContext::default(),
+            allow_fallback: true,
+        })
+        .await
+        .expect("fallback peq");
+    let mascot_fb = orch
+        .mascot_interact(&AiMascotRequest {
+            interaction: AiMascotInteractionKind::Chat,
+            user_message: Some("你好".to_owned()),
+            recent_lines: Vec::new(),
+            context: AiAcousticContext::default(),
+            allow_fallback: true,
+        })
+        .await
+        .expect("fallback mascot");
+    let diag_fb = orch
+        .diagnose_issue(&AiDiagnosticRequest {
+            symptom: "没有声音".to_owned(),
+            context: AiAcousticContext::default(),
+            allow_fallback: true,
+        })
+        .await
+        .expect("fallback diag");
+
+    for (label, reason) in [
+        ("peq fallback_reason", peq_fb.fallback_reason.as_deref()),
+        (
+            "mascot fallback_reason",
+            mascot_fb.fallback_reason.as_deref(),
+        ),
+        ("diag fallback_reason", diag_fb.fallback_reason.as_deref()),
+    ] {
+        assert_redacted_without_leaks(reason.unwrap_or_default(), &secrets, label);
+    }
+}
+
+#[test]
+fn concurrent_config_mutations_preserve_all_updates_and_failed_import_is_atomic() {
+    use mm3a_ai::{AI_CONFIG_SCHEMA_VERSION, AiExportedProfile, AiProfileExportBundle};
+
+    // 1. 并发 upsert 不同 profile_id 不得出现 RwLock check-then-act 丢失更新。
+    let orch = Arc::new(AiOrchestrator::default());
+    let mut threads = Vec::new();
+    for idx in 0..12_usize {
+        let orch = Arc::clone(&orch);
+        threads.push(std::thread::spawn(move || {
+            orch.upsert_profile(UpsertAiProfileRequest {
+                id: Some(format!("ai-concurrent-{idx}")),
+                name: format!("Concurrent {idx}"),
+                provider_kind: AiProviderKind::OpenAiChatCompletions,
+                base_url: "http://127.0.0.1:11434/v1".to_owned(),
+                model: format!("model-{idx}"),
+                available_models: vec![format!("model-{idx}")],
+                api_key: None,
+                clear_api_key: false,
+                timeout_ms: 10_000,
+                set_active: false,
+            })
+            .expect("并发 upsert 应全部成功");
+        }));
+    }
+    for t in threads {
+        t.join().expect("thread join");
+    }
+    assert_eq!(
+        orch.config().profiles.len(),
+        12,
+        "全部 12 条并发写入的配置必须完整保留，零丢失更新"
+    );
+
+    // 2. AiConfig::import_profiles_bundle 中第 2 条校验失败时，第 1 条不得残留在 self.profiles 中。
+    let mut cfg = AiConfig::default();
+    let bad_bundle = AiProfileExportBundle {
+        schema_version: AI_CONFIG_SCHEMA_VERSION,
+        profiles: vec![
+            AiExportedProfile {
+                id: "good-1".to_owned(),
+                name: "Good One".to_owned(),
+                provider_kind: AiProviderKind::OpenAiChatCompletions,
+                base_url: "http://127.0.0.1:11434/v1".to_owned(),
+                model: "qwen2.5:7b".to_owned(),
+                available_models: vec!["qwen2.5:7b".to_owned()],
+                timeout_ms: 10_000,
+            },
+            AiExportedProfile {
+                id: "bad-2".to_owned(),
+                name: "Bad Two".to_owned(),
+                provider_kind: AiProviderKind::OpenAiChatCompletions,
+                base_url: "ftp://invalid.example.com/v1".to_owned(),
+                model: "broken".to_owned(),
+                available_models: Vec::new(),
+                timeout_ms: 10_000,
+            },
+        ],
+    };
+    assert!(cfg.import_profiles_bundle(bad_bundle).is_err());
+    assert!(
+        cfg.profiles.is_empty(),
+        "批量导入中途失败不得残留已通过校验的前序配置"
+    );
+}
+
+#[derive(Default)]
+struct RecordingBoundsProvider {
+    peq_prompt_len: std::sync::Mutex<usize>,
+    peq_ctx_summary_len: std::sync::Mutex<usize>,
+    diag_symptom_len: std::sync::Mutex<usize>,
+    mascot_msg_len: std::sync::Mutex<usize>,
+    mascot_recent_count: std::sync::Mutex<usize>,
+    mascot_recent_max_len: std::sync::Mutex<usize>,
+}
+
+impl mm3a_ai::AiProvider for RecordingBoundsProvider {
+    fn kind(&self) -> AiProviderKind {
+        AiProviderKind::OpenAiChatCompletions
+    }
+
+    fn mascot_interact<'a>(
+        &'a self,
+        req: &'a mm3a_ai::AiMascotRequest,
+    ) -> mm3a_ai::BoxFuture<'a, Result<mm3a_ai::AiMascotReply, AiError>> {
+        Box::pin(async move {
+            *self.mascot_msg_len.lock().expect("lock") =
+                req.user_message.as_deref().map_or(0, |s| s.chars().count());
+            *self.mascot_recent_count.lock().expect("lock") = req.recent_lines.len();
+            *self.mascot_recent_max_len.lock().expect("lock") = req
+                .recent_lines
+                .iter()
+                .map(|l| l.chars().count())
+                .max()
+                .unwrap_or(0);
+            Ok(mm3a_ai::AiMascotReply {
+                text: "收到".to_owned(),
+                mood: mm3a_ai::AiMascotMood::Calm,
+                suggested_pose: mm3a_ai::AiMascotPose::Idle,
+                source: mm3a_ai::AiReplySource::RemoteLlm,
+                fallback_reason: None,
+            })
+        })
+    }
+
+    fn suggest_peq<'a>(
+        &'a self,
+        req: &'a AiPeqRequest,
+    ) -> mm3a_ai::BoxFuture<'a, Result<mm3a_ai::AiPeqSuggestion, AiError>> {
+        Box::pin(async move {
+            *self.peq_prompt_len.lock().expect("lock") = req.prompt.chars().count();
+            *self.peq_ctx_summary_len.lock().expect("lock") = req
+                .context
+                .current_peq_summary
+                .as_deref()
+                .map_or(0, |s| s.chars().count());
+            Ok(mm3a_ai::AiPeqSuggestion {
+                summary: "ok".to_owned(),
+                rationale: "ok".to_owned(),
+                recommended_pre_gain_db: -1.0,
+                bands: vec![mm3a_ai::AiPeqBandProposal {
+                    index: 0,
+                    freq_hz: 1_000,
+                    q: 1.0,
+                    gain_db: 0.0,
+                    filter_type: mm3a_protocol::FilterType::Peaking,
+                    purpose: Some("flat".to_owned()),
+                }],
+                source: mm3a_ai::AiReplySource::RemoteLlm,
+                fallback_reason: None,
+            })
+        })
+    }
+
+    fn diagnose_issue<'a>(
+        &'a self,
+        req: &'a mm3a_ai::AiDiagnosticRequest,
+    ) -> mm3a_ai::BoxFuture<'a, Result<mm3a_ai::AiDiagnosticAdvice, AiError>> {
+        Box::pin(async move {
+            *self.diag_symptom_len.lock().expect("lock") = req.symptom.chars().count();
+            Ok(mm3a_ai::AiDiagnosticAdvice {
+                summary: "ok".to_owned(),
+                steps: vec!["step 1".to_owned()],
+                source: mm3a_ai::AiReplySource::RemoteLlm,
+                fallback_reason: None,
+            })
+        })
+    }
+
+    fn test_connection(
+        &self,
+    ) -> mm3a_ai::BoxFuture<'_, Result<mm3a_ai::AiConnectionTestResult, AiError>> {
+        Box::pin(async move {
+            Ok(mm3a_ai::AiConnectionTestResult {
+                ok: true,
+                latency_ms: 1,
+                model_echo: Some("rec".to_owned()),
+                message: "ok".to_owned(),
+            })
+        })
+    }
+
+    fn list_models(
+        &self,
+    ) -> mm3a_ai::BoxFuture<'_, Result<mm3a_ai::AiModelDiscoveryResult, AiError>> {
+        Box::pin(async move {
+            Ok(mm3a_ai::AiModelDiscoveryResult {
+                provider_kind: AiProviderKind::OpenAiChatCompletions,
+                base_url: "http://127.0.0.1:11434/v1".to_owned(),
+                models: Vec::new(),
+            })
+        })
+    }
+}
+
+#[tokio::test]
+async fn orchestrator_bounds_oversized_inputs_and_rejects_empty_diagnostic_symptom() {
+    use mm3a_ai::{AiDiagnosticRequest, AiMascotInteractionKind, AiMascotRequest, AiProvider};
+
+    let recorder = Arc::new(RecordingBoundsProvider::default());
+    let cfg = AiConfig {
+        enabled: true,
+        active_profile_id: Some("rec".to_owned()),
+        profiles: vec![mm3a_ai::AiModelProfile {
+            id: "rec".to_owned(),
+            name: "Rec".to_owned(),
+            provider_kind: AiProviderKind::OpenAiChatCompletions,
+            base_url: "http://127.0.0.1:11434/v1".to_owned(),
+            model: "rec-model".to_owned(),
+            available_models: vec!["rec-model".to_owned()],
+            api_key: mm3a_ai::AiSecretKey::default(),
+            timeout_ms: 10_000,
+            last_test_ok: None,
+            last_latency_ms: None,
+        }],
+        ..AiConfig::default()
+    };
+    let orch =
+        AiOrchestrator::with_custom_provider(cfg, Arc::clone(&recorder) as Arc<dyn AiProvider>);
+
+    // 1. 空症状必须被 diagnose_issue 拒绝。
+    let empty_diag = orch
+        .diagnose_issue(&AiDiagnosticRequest {
+            symptom: "   ".to_owned(),
+            context: AiAcousticContext::default(),
+            allow_fallback: true,
+        })
+        .await
+        .expect_err("空白 symptom 必须返回 InvalidConfig");
+    assert!(matches!(
+        empty_diag,
+        AiError::InvalidConfig {
+            field: "symptom",
+            ..
+        }
+    ));
+
+    // 2. 超长 prompt / symptom / current_peq_summary / user_message / recent_lines 必须在派发前裁剪。
+    let huge_ctx = AiAcousticContext {
+        current_peq_summary: Some("a".repeat(8_000)),
+        ..AiAcousticContext::default()
+    };
+    orch.suggest_peq(&AiPeqRequest {
+        prompt: "p".repeat(8_000),
+        context: huge_ctx.clone(),
+        allow_fallback: false,
+    })
+    .await
+    .expect("bounded suggest_peq");
+    assert_eq!(*recorder.peq_prompt_len.lock().expect("lock"), 2_000);
+    assert_eq!(*recorder.peq_ctx_summary_len.lock().expect("lock"), 2_000);
+
+    orch.diagnose_issue(&AiDiagnosticRequest {
+        symptom: "s".repeat(8_000),
+        context: huge_ctx.clone(),
+        allow_fallback: false,
+    })
+    .await
+    .expect("bounded diagnose_issue");
+    assert_eq!(*recorder.diag_symptom_len.lock().expect("lock"), 2_000);
+
+    orch.mascot_interact(&AiMascotRequest {
+        interaction: AiMascotInteractionKind::Chat,
+        user_message: Some("m".repeat(5_000)),
+        recent_lines: (0..40).map(|_| "r".repeat(500)).collect(),
+        context: huge_ctx,
+        allow_fallback: false,
+    })
+    .await
+    .expect("bounded mascot_interact");
+    assert_eq!(*recorder.mascot_msg_len.lock().expect("lock"), 1_000);
+    assert_eq!(*recorder.mascot_recent_count.lock().expect("lock"), 16);
+    assert_eq!(*recorder.mascot_recent_max_len.lock().expect("lock"), 200);
+}
+
+#[tokio::test]
+async fn openai_chat_retries_http_400_for_temperature_and_max_completion_tokens() {
+    use std::sync::Mutex;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let bodies: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let bodies_srv = Arc::clone(&bodies);
+
+    tokio::spawn(async move {
+        for idx in 0..2_usize {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            let bodies_conn = Arc::clone(&bodies_srv);
+            tokio::spawn(async move {
+                let mut raw = Vec::new();
+                let mut buf = [0_u8; 4096];
+                while let Ok(n) = stream.read(&mut buf).await {
+                    if n == 0 {
+                        break;
+                    }
+                    raw.extend_from_slice(&buf[..n]);
+                    if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let header_str = String::from_utf8_lossy(&raw[..pos]);
+                        let cl = header_str
+                            .lines()
+                            .find_map(|l| {
+                                let (k, v) = l.split_once(':')?;
+                                k.eq_ignore_ascii_case("content-length")
+                                    .then(|| v.trim().parse::<usize>().ok())
+                                    .flatten()
+                            })
+                            .unwrap_or(0);
+                        if raw.len() >= pos + 4 + cl {
+                            break;
+                        }
+                    }
+                }
+                let text = String::from_utf8_lossy(&raw);
+                let body = text
+                    .split_once("\r\n\r\n")
+                    .map_or("", |(_, b)| b)
+                    .to_owned();
+                bodies_conn.lock().expect("lock").push(body);
+
+                let resp = if idx == 0 {
+                    let msg = r#"{"error":{"message":"Unsupported parameter: 'max_tokens' is not supported with this model. Use 'max_completion_tokens' instead; 'temperature' is not supported."}}"#;
+                    format!(
+                        "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        msg.len(),
+                        msg
+                    )
+                } else {
+                    let ok = r#"{"model":"o3-mini","choices":[{"message":{"content":"{\"ok\":true}"}}]}"#;
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        ok.len(),
+                        ok
+                    )
+                };
+                let _ = stream.write_all(resp.as_bytes()).await;
+                let _ = stream.shutdown().await;
+            });
+        }
+    });
+
+    let orch = AiOrchestrator::default();
+    let (res, _) = orch
+        .test_connection_with(Some(&TestAiConnectionRequest {
+            profile_id: None,
+            draft: Some(mm3a_ai::AiProfileDraft {
+                provider_kind: AiProviderKind::OpenAiChatCompletions,
+                base_url: format!("http://{addr}/v1"),
+                model: "o3-mini".to_owned(),
+                timeout_ms: 5_000,
+                api_key: None,
+                inherit_key_from_profile_id: None,
+            }),
+        }))
+        .await
+        .expect("400 重试移除 temperature 并切换 max_completion_tokens 后应成功");
+    assert!(res.ok);
+
+    let recorded = bodies.lock().expect("lock");
+    assert_eq!(recorded.len(), 2);
+    let second: serde_json::Value =
+        serde_json::from_str(&recorded[1]).expect("第二次请求应为合法 JSON");
+    assert!(second.get("response_format").is_none());
+    assert!(second.get("temperature").is_none());
+    assert!(second.get("max_tokens").is_none());
+    assert!(second.get("max_completion_tokens").is_some());
+}
+
+#[test]
+fn requires_api_key_checks_parsed_host_and_url_guard_validates_ipv6_canonicalization() {
+    use mm3a_ai::{is_loopback_base_url, validate_remote_transport_security};
+
+    let local_proxy = mm3a_ai::AiModelProfile {
+        id: "proxy".to_owned(),
+        name: "Local Proxy".to_owned(),
+        provider_kind: AiProviderKind::OpenAiChatCompletions,
+        base_url: "http://127.0.0.1:8080/proxy/api.openai.com/v1".to_owned(),
+        model: "gpt-4.1-mini".to_owned(),
+        available_models: Vec::new(),
+        api_key: mm3a_ai::AiSecretKey::default(),
+        timeout_ms: 10_000,
+        last_test_ok: None,
+        last_latency_ms: None,
+    };
+    assert!(
+        !local_proxy.requires_api_key_for_endpoint(),
+        "路径中包含 api.openai.com 的本地代理不得被误判为官方云端端点"
+    );
+
+    let official = mm3a_ai::AiModelProfile {
+        base_url: "https://api.openai.com/v1".to_owned(),
+        ..local_proxy.clone()
+    };
+    assert!(official.requires_api_key_for_endpoint());
+
+    let subdomain = mm3a_ai::AiModelProfile {
+        provider_kind: AiProviderKind::GoogleGemini,
+        base_url: "https://generativelanguage.googleapis.com/v1beta".to_owned(),
+        ..local_proxy
+    };
+    assert!(subdomain.requires_api_key_for_endpoint());
+
+    // 规范化 IPv6 回环与非法 IPv6 语法校验。
+    assert!(is_loopback_base_url("http://[::0:1]:11434/v1"));
+    assert!(is_loopback_base_url("http://[0:0:0:0:0:0:0:1]:11434/v1"));
+    assert!(!is_loopback_base_url("http://[::1::2]:11434/v1"));
+    assert!(validate_remote_transport_security("http://[::1::2]:11434/v1", false).is_err());
+    assert!(validate_remote_transport_security("https://evil%2e.com/v1", false).is_err());
+}

@@ -3,6 +3,14 @@
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
+use zeroize::Zeroize;
+
+#[cfg(feature = "client")]
+#[path = "auth_session.rs"]
+mod session;
+
+#[cfg(feature = "client")]
+pub use session::AuthSessionManager;
 
 /// 官方客户端默认的令牌提前刷新窗口（过期前 300 秒 / 5 分钟）。
 pub const TOKEN_REFRESH_LEAD_SECS: u64 = 300;
@@ -103,6 +111,12 @@ impl AccountLoginRequest {
     }
 }
 
+impl Drop for AccountLoginRequest {
+    fn drop(&mut self) {
+        self.password.zeroize();
+    }
+}
+
 /// 实际发往 `cdn-service` `/api/v2/account[/global]/login` 的白名单线协议载荷（严禁发送 `account`）。
 #[derive(Clone, PartialEq, Eq, Serialize)]
 #[serde(untagged)]
@@ -122,22 +136,31 @@ pub enum WireLoginPayload {
     },
 }
 
+impl Drop for WireLoginPayload {
+    fn drop(&mut self) {
+        match self {
+            Self::Email { password, .. } | Self::Username { password, .. } => password.zeroize(),
+            Self::PhoneCode { code, .. } => code.zeroize(),
+        }
+    }
+}
+
 impl fmt::Debug for WireLoginPayload {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Email { email, .. } => f
                 .debug_struct("WireLoginPayload::Email")
-                .field("email", email)
+                .field("email", &crate::credentials::mask_account_hint(email))
                 .field("password", &REDACTED_MARKER)
                 .finish(),
             Self::Username { username, .. } => f
                 .debug_struct("WireLoginPayload::Username")
-                .field("username", username)
+                .field("username", &crate::credentials::mask_account_hint(username))
                 .field("password", &REDACTED_MARKER)
                 .finish(),
             Self::PhoneCode { phone, .. } => f
                 .debug_struct("WireLoginPayload::PhoneCode")
-                .field("phone", phone)
+                .field("phone", &crate::credentials::mask_account_hint(phone))
                 .field("code", &REDACTED_MARKER)
                 .finish(),
         }
@@ -244,11 +267,18 @@ impl AccountEmailRegisterRequest {
     }
 }
 
+impl Zeroize for AccountEmailRegisterRequest {
+    fn zeroize(&mut self) {
+        self.password.zeroize();
+        self.code.zeroize();
+    }
+}
+
 impl fmt::Debug for AccountEmailRegisterRequest {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("AccountEmailRegisterRequest")
             .field("username", &self.username)
-            .field("email", &self.email)
+            .field("email", &crate::credentials::mask_account_hint(&self.email))
             .field("password", &REDACTED_MARKER)
             .field("code", &REDACTED_MARKER)
             .finish()
@@ -258,7 +288,10 @@ impl fmt::Debug for AccountEmailRegisterRequest {
 impl fmt::Debug for AccountLoginRequest {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("AccountLoginRequest")
-            .field("account", &self.account)
+            .field(
+                "account",
+                &crate::credentials::mask_account_hint(&self.account),
+            )
             .field("password", &REDACTED_MARKER)
             .finish()
     }
@@ -271,6 +304,12 @@ impl fmt::Debug for AccountLoginRequest {
 pub struct AccountRefreshRequest {
     #[serde(alias = "refresh_token")]
     pub refresh_token: String,
+}
+
+impl Drop for AccountRefreshRequest {
+    fn drop(&mut self) {
+        self.refresh_token.zeroize();
+    }
 }
 
 impl fmt::Debug for AccountRefreshRequest {
@@ -291,10 +330,21 @@ pub struct VerificationCodeRequest {
     pub code: Option<String>,
 }
 
+impl Drop for VerificationCodeRequest {
+    fn drop(&mut self) {
+        if let Some(code) = &mut self.code {
+            code.zeroize();
+        }
+    }
+}
+
 impl fmt::Debug for VerificationCodeRequest {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("VerificationCodeRequest")
-            .field("target", &self.target)
+            .field(
+                "target",
+                &crate::credentials::mask_account_hint(&self.target),
+            )
             .field("code", &self.code.as_ref().map(|_| REDACTED_MARKER))
             .finish()
     }
@@ -310,10 +360,20 @@ pub struct ForgotPasswordRequest {
     pub password: String,
 }
 
+impl Drop for ForgotPasswordRequest {
+    fn drop(&mut self) {
+        self.code.zeroize();
+        self.password.zeroize();
+    }
+}
+
 impl fmt::Debug for ForgotPasswordRequest {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ForgotPasswordRequest")
-            .field("account", &self.account)
+            .field(
+                "account",
+                &crate::credentials::mask_account_hint(&self.account),
+            )
             .field("code", &REDACTED_MARKER)
             .field("password", &REDACTED_MARKER)
             .finish()
@@ -329,10 +389,16 @@ pub struct BindPhoneRequest {
     pub code: String,
 }
 
+impl Drop for BindPhoneRequest {
+    fn drop(&mut self) {
+        self.code.zeroize();
+    }
+}
+
 impl fmt::Debug for BindPhoneRequest {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("BindPhoneRequest")
-            .field("phone", &self.phone)
+            .field("phone", &crate::credentials::mask_account_hint(&self.phone))
             .field("code", &REDACTED_MARKER)
             .finish()
     }
@@ -354,6 +420,13 @@ pub struct AccountSessionTokens {
     pub expires_at_unix_sec: u64,
 }
 
+impl Drop for AccountSessionTokens {
+    fn drop(&mut self) {
+        self.access_token.zeroize();
+        self.refresh_token.zeroize();
+    }
+}
+
 impl AccountSessionTokens {
     /// 判断在给定 Unix 时间戳下是否已进入提前刷新窗口（默认 300 秒）。
     pub const fn should_refresh_at(&self, now_unix_sec: u64, lead_secs: u64) -> bool {
@@ -368,400 +441,6 @@ impl fmt::Debug for AccountSessionTokens {
             .field("refresh_token", &REDACTED_MARKER)
             .field("expires_at_unix_sec", &self.expires_at_unix_sec)
             .finish()
-    }
-}
-
-/// 带并发互斥、`refresh_token` CAS 校验与可选 [`crate::credentials::CredentialStore`] 持久化的异步会话管理器。
-#[cfg(feature = "client")]
-struct SessionState {
-    tokens: Option<AccountSessionTokens>,
-    account_hint: Option<String>,
-    nickname: Option<String>,
-    user_uuid: Option<String>,
-    email: Option<String>,
-    avatar_path: Option<String>,
-}
-
-#[cfg(feature = "client")]
-pub struct AuthSessionManager {
-    region: crate::region::CommunityRegion,
-    state: tokio::sync::RwLock<SessionState>,
-    refresh_lock: tokio::sync::Mutex<()>,
-    store: Option<std::sync::Arc<dyn crate::credentials::CredentialStore>>,
-}
-
-#[cfg(feature = "client")]
-impl fmt::Debug for AuthSessionManager {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("AuthSessionManager")
-            .field("region", &self.region)
-            .field("has_credential_store", &self.store.is_some())
-            .finish_non_exhaustive()
-    }
-}
-
-#[cfg(feature = "client")]
-impl AuthSessionManager {
-    pub fn new(initial: Option<AccountSessionTokens>) -> Self {
-        Self::new_for_region(crate::region::CommunityRegion::default(), initial)
-    }
-
-    /// 创建绑定指定区域但无持久化存储的内存会话管理器。
-    pub fn new_for_region(
-        region: crate::region::CommunityRegion,
-        initial: Option<AccountSessionTokens>,
-    ) -> Self {
-        Self {
-            region,
-            state: tokio::sync::RwLock::new(SessionState {
-                tokens: initial,
-                account_hint: None,
-                nickname: None,
-                user_uuid: None,
-                email: None,
-                avatar_path: None,
-            }),
-            refresh_lock: tokio::sync::Mutex::new(()),
-            store: None,
-        }
-    }
-
-    /// 创建绑定安全凭据存储的会话管理器（默认区域为传入 `region`）。
-    pub fn with_credential_store(
-        region: crate::region::CommunityRegion,
-        store: std::sync::Arc<dyn crate::credentials::CredentialStore>,
-    ) -> Self {
-        Self::with_credential_store_and_session(region, None, store)
-    }
-
-    /// 创建绑定安全凭据存储且带初始内存会话的管理器。
-    pub fn with_credential_store_and_session(
-        region: crate::region::CommunityRegion,
-        initial: Option<AccountSessionTokens>,
-        store: std::sync::Arc<dyn crate::credentials::CredentialStore>,
-    ) -> Self {
-        Self {
-            region,
-            state: tokio::sync::RwLock::new(SessionState {
-                tokens: initial,
-                account_hint: None,
-                nickname: None,
-                user_uuid: None,
-                email: None,
-                avatar_path: None,
-            }),
-            refresh_lock: tokio::sync::Mutex::new(()),
-            store: Some(store),
-        }
-    }
-
-    /// 返回会话管理器绑定的区域。
-    pub const fn region(&self) -> crate::region::CommunityRegion {
-        self.region
-    }
-
-    /// 是否已绑定持久化安全凭据存储。
-    pub fn has_credential_store(&self) -> bool {
-        self.store.is_some()
-    }
-
-    /// 启动时从绑定的 `CredentialStore` 恢复当前区域的会话令牌。
-    pub async fn restore_from_store(
-        &self,
-    ) -> Result<Option<AccountSessionTokens>, crate::error::CommunityError> {
-        let Some(store) = &self.store else {
-            return Ok(None);
-        };
-        let mut guard = self.state.write().await;
-        let Some(creds) = store.load(self.region)? else {
-            return Ok(None);
-        };
-        let tokens = creds.tokens;
-        guard.tokens = Some(tokens.clone());
-        guard.account_hint = creds.account_hint;
-        guard.nickname = creds.nickname;
-        guard.user_uuid = creds.user_uuid;
-        guard.email = creds.email;
-        guard.avatar_path = creds.avatar_path;
-        Ok(Some(tokens))
-    }
-
-    /// 写入会话令牌并同步持久化至绑定的 `CredentialStore`（先落盘成功，再提交内存态）。
-    pub async fn persist_session(
-        &self,
-        tokens: AccountSessionTokens,
-        account_hint: Option<String>,
-    ) -> Result<(), crate::error::CommunityError> {
-        self.persist_session_with_nickname(tokens, account_hint, None)
-            .await
-    }
-
-    /// 写入会话令牌、脱敏账号提示与可选昵称，并同步持久化至 `CredentialStore`。
-    pub async fn persist_session_with_nickname(
-        &self,
-        tokens: AccountSessionTokens,
-        account_hint: Option<String>,
-        nickname: Option<String>,
-    ) -> Result<(), crate::error::CommunityError> {
-        self.persist_session_with_profile(tokens, account_hint, nickname, None, None, None)
-            .await
-    }
-
-    /// 写入会话令牌与完整资料（仅在同账号刷新时沿用缺失字段；跨账号切换时无条件清空前任资料）。
-    #[allow(clippy::too_many_arguments)]
-    pub async fn persist_session_with_profile(
-        &self,
-        tokens: AccountSessionTokens,
-        account_hint: Option<String>,
-        nickname: Option<String>,
-        user_uuid: Option<String>,
-        email: Option<String>,
-        avatar_path: Option<String>,
-    ) -> Result<(), crate::error::CommunityError> {
-        self.write_session_with_profile(
-            tokens,
-            account_hint,
-            nickname,
-            user_uuid,
-            email,
-            avatar_path,
-            false,
-        )
-        .await
-    }
-
-    /// 新登录路径专用：无条件用新账号字段全量覆盖内存与持久化会话，绝不继承前任账号隐私资料。
-    #[allow(clippy::too_many_arguments)]
-    pub async fn replace_session_with_profile(
-        &self,
-        tokens: AccountSessionTokens,
-        account_hint: Option<String>,
-        nickname: Option<String>,
-        user_uuid: Option<String>,
-        email: Option<String>,
-        avatar_path: Option<String>,
-    ) -> Result<(), crate::error::CommunityError> {
-        self.write_session_with_profile(
-            tokens,
-            account_hint,
-            nickname,
-            user_uuid,
-            email,
-            avatar_path,
-            true,
-        )
-        .await
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    async fn write_session_with_profile(
-        &self,
-        tokens: AccountSessionTokens,
-        account_hint: Option<String>,
-        nickname: Option<String>,
-        user_uuid: Option<String>,
-        email: Option<String>,
-        avatar_path: Option<String>,
-        force_replace: bool,
-    ) -> Result<(), crate::error::CommunityError> {
-        let mut guard = self.state.write().await;
-        let uuid_switched = user_uuid
-            .as_deref()
-            .is_some_and(|n| guard.user_uuid.as_deref().is_some_and(|o| o != n));
-        let replace = force_replace || uuid_switched;
-        let next_hint = if replace {
-            account_hint
-        } else {
-            account_hint.or_else(|| guard.account_hint.clone())
-        };
-        let next_nickname = if replace {
-            nickname
-        } else {
-            nickname.or_else(|| guard.nickname.clone())
-        };
-        let next_user_uuid = if replace {
-            user_uuid
-        } else {
-            user_uuid.or_else(|| guard.user_uuid.clone())
-        };
-        let next_email = if replace {
-            email
-        } else {
-            email.or_else(|| guard.email.clone())
-        };
-        let next_avatar_path = if replace {
-            avatar_path
-        } else {
-            avatar_path.or_else(|| guard.avatar_path.clone())
-        };
-        if let Some(store) = &self.store {
-            let record = crate::credentials::StoredRegionCredentials::with_profile(
-                self.region,
-                next_hint.clone(),
-                next_nickname.clone(),
-                next_user_uuid.clone(),
-                next_email.clone(),
-                next_avatar_path.clone(),
-                tokens.clone(),
-            );
-            store.save(&record)?;
-        }
-        (
-            guard.tokens,
-            guard.account_hint,
-            guard.nickname,
-            guard.user_uuid,
-            guard.email,
-            guard.avatar_path,
-        ) = (
-            Some(tokens),
-            next_hint,
-            next_nickname,
-            next_user_uuid,
-            next_email,
-            next_avatar_path,
-        );
-        Ok(())
-    }
-
-    /// 写入或替换当前内存会话令牌（不触发磁盘持久化）。
-    pub async fn set_session(&self, tokens: AccountSessionTokens) {
-        let mut guard = self.state.write().await;
-        guard.tokens = Some(tokens);
-    }
-
-    /// 清空当前内存会话令牌（不删除凭据存储）。
-    pub async fn clear(&self) {
-        let mut guard = self.state.write().await;
-        guard.tokens = None;
-        guard.account_hint = None;
-        guard.nickname = None;
-        guard.user_uuid = None;
-        guard.email = None;
-        guard.avatar_path = None;
-    }
-
-    /// 清空内存会话并同步从 `CredentialStore` 删除当前区域凭据（退出登录/注销时使用）。
-    pub async fn clear_and_delete(&self) -> Result<(), crate::error::CommunityError> {
-        let mut guard = self.state.write().await;
-        guard.tokens = None;
-        guard.account_hint = None;
-        guard.nickname = None;
-        guard.user_uuid = None;
-        guard.email = None;
-        guard.avatar_path = None;
-        if let Some(store) = &self.store {
-            store.delete(self.region)?;
-        }
-        Ok(())
-    }
-
-    /// 返回当前会话令牌快照（克隆）。
-    pub async fn current(&self) -> Option<AccountSessionTokens> {
-        self.state.read().await.tokens.clone()
-    }
-
-    /// 返回当前会话记录的脱敏账号提示。
-    pub async fn account_hint(&self) -> Option<String> {
-        self.state.read().await.account_hint.clone()
-    }
-
-    /// 返回当前会话记录的展示昵称或用户名。
-    pub async fn nickname(&self) -> Option<String> {
-        self.state.read().await.nickname.clone()
-    }
-
-    /// 返回当前会话记录的用户 UUID。
-    pub async fn user_uuid(&self) -> Option<String> {
-        self.state.read().await.user_uuid.clone()
-    }
-
-    /// 返回当前会话记录的邮箱。
-    pub async fn email(&self) -> Option<String> {
-        self.state.read().await.email.clone()
-    }
-
-    /// 返回当前会话记录的头像路径或 URL。
-    pub async fn avatar_path(&self) -> Option<String> {
-        self.state.read().await.avatar_path.clone()
-    }
-
-    /// 严格按 CAS 语义更新令牌：仅当当前存储的 `refresh_token` 与期望值一致时写入；
-    /// 若已绑定 `CredentialStore`，会在同一写锁内先持久化新令牌再更新内存态。
-    pub async fn compare_and_swap(
-        &self,
-        expected_refresh_token: &str,
-        next_tokens: AccountSessionTokens,
-    ) -> Result<(), crate::error::CommunityError> {
-        let mut guard = self.state.write().await;
-        let matches = guard
-            .tokens
-            .as_ref()
-            .is_some_and(|t| t.refresh_token == expected_refresh_token);
-        if !matches {
-            return Err(crate::error::CommunityError::RefreshTokenChanged);
-        }
-        if let Some(store) = &self.store {
-            let record = crate::credentials::StoredRegionCredentials::with_profile(
-                self.region,
-                guard.account_hint.clone(),
-                guard.nickname.clone(),
-                guard.user_uuid.clone(),
-                guard.email.clone(),
-                guard.avatar_path.clone(),
-                next_tokens.clone(),
-            );
-            store.save(&record)?;
-        }
-        guard.tokens = Some(next_tokens);
-        Ok(())
-    }
-
-    /// 获取可用的 `access_token`；若距过期不足 `TOKEN_REFRESH_LEAD_SECS`（300 s），
-    /// 在互斥锁内执行刷新并校验 `refresh_token` 未被并发修改，避免重复刷新导致旧令牌失效。
-    pub async fn ensure_valid_access_token<F, Fut>(
-        &self,
-        now_unix_sec: u64,
-        refresher: F,
-    ) -> Result<String, crate::error::CommunityError>
-    where
-        F: FnOnce(String) -> Fut,
-        Fut: std::future::Future<Output = Result<AccountSessionTokens, crate::error::CommunityError>>,
-    {
-        let observed_refresh = {
-            let guard = self.state.read().await;
-            let Some(tokens) = guard.tokens.as_ref() else {
-                return Err(crate::error::CommunityError::AuthRequired {
-                    endpoint: "account/mine",
-                });
-            };
-            if !tokens.should_refresh_at(now_unix_sec, TOKEN_REFRESH_LEAD_SECS) {
-                return Ok(tokens.access_token.clone());
-            }
-            tokens.refresh_token.clone()
-        };
-
-        let _refresh_guard = self.refresh_lock.lock().await;
-
-        let refresh_to_use = {
-            let guard = self.state.read().await;
-            let Some(tokens) = guard.tokens.as_ref() else {
-                return Err(crate::error::CommunityError::RefreshTokenChanged);
-            };
-            if !tokens.should_refresh_at(now_unix_sec, TOKEN_REFRESH_LEAD_SECS) {
-                // 其他并发协程已先行完成刷新，直接复用新 access_token。
-                return Ok(tokens.access_token.clone());
-            }
-            if tokens.refresh_token != observed_refresh {
-                return Err(crate::error::CommunityError::RefreshTokenChanged);
-            }
-            tokens.refresh_token.clone()
-        };
-
-        let next_tokens = refresher(refresh_to_use.clone()).await?;
-        let next_access = next_tokens.access_token.clone();
-        self.compare_and_swap(&refresh_to_use, next_tokens).await?;
-        Ok(next_access)
     }
 }
 

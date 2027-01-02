@@ -29,8 +29,8 @@ use crate::models::{
 use crate::region::{CommunityRegion, build_api_url};
 
 use http::{
-    append_query_params, build_ssrf_safe_redirect_policy, decode_envelope_or_direct,
-    validate_client_base_url,
+    append_query_params, build_cdn_only_redirect_policy, build_ssrf_safe_redirect_policy,
+    decode_envelope_or_direct, validate_client_base_url,
 };
 
 /// 默认建连超时（10 秒）。
@@ -98,6 +98,8 @@ pub struct CommunityClient {
     api_http: reqwest::Client,
     /// 静态 CDN / 头像 / 频响 TSV 下载客户端（无鉴权，保留逐跳 SSRF 白名单重定向校验）。
     media_http: reqwest::Client,
+    /// 纯官方静态 CDN 下载客户端（仅允许官方静态 CDN 或同源 `cdn_base` 重定向，防 CDN→API Blind SSRF）。
+    cdn_http: reqwest::Client,
     region: CommunityRegion,
     catalog_service_base: String,
     mitsukiai_base: String,
@@ -178,6 +180,18 @@ impl CommunityClient {
             message: err.to_string(),
         })?;
 
+        let cdn_http = configure_platform_tls(
+            reqwest::Client::builder()
+                .connect_timeout(config.connect_timeout)
+                .timeout(config.timeout)
+                .user_agent(&config.user_agent)
+                .redirect(build_cdn_only_redirect_policy(&cdn_base)),
+        )?
+        .build()
+        .map_err(|err| CommunityError::ClientBuild {
+            message: err.to_string(),
+        })?;
+
         let auth = if let Some(store) = config.credential_store {
             Arc::new(AuthSessionManager::with_credential_store(region, store))
         } else {
@@ -187,6 +201,7 @@ impl CommunityClient {
         Ok(Self {
             api_http,
             media_http,
+            cdn_http,
             region,
             catalog_service_base,
             mitsukiai_base,
@@ -251,6 +266,48 @@ impl CommunityClient {
                 self.post_refresh_token(&refresh_token).await
             })
             .await
+    }
+
+    /// 对幂等只读 GET 请求执行可选的有界指数退避重试（仅重试 [`CommunityError::is_retryable`]，
+    /// 尊重有上限的 `Retry-After`，严禁用于非幂等写操作）。
+    pub async fn retry_idempotent_get<T, F, Fut>(
+        &self,
+        max_retries: usize,
+        mut op: F,
+    ) -> Result<T, CommunityError>
+    where
+        F: FnMut() -> Fut,
+        Fut: std::future::Future<Output = Result<T, CommunityError>>,
+    {
+        const MAX_ALLOWED_RETRIES: usize = 3;
+        const BASE_BACKOFF_MS: u64 = 150;
+        const MAX_BACKOFF_SECS: u64 = 5;
+
+        let capped_retries = max_retries.min(MAX_ALLOWED_RETRIES);
+        let mut attempt = 0_usize;
+        loop {
+            match op().await {
+                Ok(val) => return Ok(val),
+                Err(err) if attempt < capped_retries && err.is_retryable() => {
+                    let delay = if let CommunityError::RateLimited {
+                        retry_after_secs: Some(secs),
+                        ..
+                    } = &err
+                    {
+                        Duration::from_secs((*secs).min(MAX_BACKOFF_SECS))
+                    } else {
+                        let shift = u32::try_from(attempt).unwrap_or(0);
+                        let exp_ms = BASE_BACKOFF_MS.saturating_mul(1_u64 << shift);
+                        // 确定性微抖动，避免多请求同刻共振同时保持单测可预测。
+                        let jitter_ms = u64::try_from((attempt + 1) * 23).unwrap_or(23);
+                        Duration::from_millis((exp_ms + jitter_ms).min(MAX_BACKOFF_SECS * 1000))
+                    };
+                    attempt += 1;
+                    tokio::time::sleep(delay).await;
+                }
+                Err(err) => return Err(err),
+            }
+        }
     }
 
     // ---- URL 构造辅助（严格遵循 {host}api/{version}/{path}）----

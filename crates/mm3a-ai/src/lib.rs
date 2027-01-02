@@ -3,13 +3,14 @@
 //! 设计红线：
 //! - 严禁依赖任何硬件传输/写入 Crate（无 `mm3a-transport`/`mm3a-core`/`mm3a-daemon` 依赖）；
 //! - 所有输出均为只读建议载荷，且必经 `AiPeqGuard` 安全钳位与消费级文案清洗；
-//! - 默认启用 `client` + `schemars` feature，同时支持 `--no-default-features` 纯离线编译。
+//! - 默认仅启用 `client` feature（`schemars` 为可选 feature），同时支持 `--no-default-features` 纯离线编译。
 
 pub mod config;
 pub mod error;
 pub mod guard;
 pub mod models;
 pub mod provider;
+mod redact;
 pub mod service;
 mod url_guard;
 

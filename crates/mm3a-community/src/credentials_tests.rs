@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
+use std::sync::Arc;
 
 use super::*;
 
@@ -257,6 +258,53 @@ fn layered_store_falls_back_when_keyring_unavailable_and_purges_both_on_delete()
             ..
         })
     ));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn isolated_file_store_save_recovers_from_corrupt_file_while_load_stays_fail_closed() {
+    let dir = temp_test_dir("save-recover");
+    fs::create_dir_all(&dir).expect("创建目录");
+    let store = IsolatedFileCredentialStore::new(&dir);
+
+    // 1. 损坏 JSON：load 必须 fail-closed，但 save 应自动重置并原子覆盖成功，允许用户重新登录。
+    fs::write(store.file_path(), b"{broken-json").expect("写入损坏文件");
+    assert!(matches!(
+        store.load(CommunityRegion::Cn),
+        Err(CommunityError::CredentialStore {
+            operation: "decode_file",
+            ..
+        })
+    ));
+
+    let cn = sample_creds(CommunityRegion::Cn, "relogin");
+    store
+        .save(&cn)
+        .expect("遇到损坏文件时 save 应覆盖恢复而非永久阻断登录");
+    assert_eq!(
+        store.load(CommunityRegion::Cn).expect("恢复后可读"),
+        Some(cn)
+    );
+
+    // 2. 非法 schemaVersion：load 必须 fail-closed，save 同样可恢复覆盖。
+    fs::write(store.file_path(), br#"{"schemaVersion":99,"regions":{}}"#)
+        .expect("写入非法版本文件");
+    assert!(matches!(
+        store.load(CommunityRegion::Jp),
+        Err(CommunityError::CredentialStore {
+            operation: "validate_file",
+            ..
+        })
+    ));
+    let jp = sample_creds(CommunityRegion::Jp, "relogin-jp");
+    store
+        .save(&jp)
+        .expect("遇到非法版本号时 save 应原子覆盖恢复");
+    assert_eq!(
+        store.load(CommunityRegion::Jp).expect("恢复后可读 JP"),
+        Some(jp)
+    );
 
     let _ = fs::remove_dir_all(&dir);
 }

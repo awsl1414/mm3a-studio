@@ -331,9 +331,13 @@ async fn download_official_ota_fot_enforces_size_bounds_redirects_and_http_error
     let redir_api = make_ota_entry("re2", "1.2.5", "ota-config-file/redir-api.fot", None);
     assert!(matches!(
         client.download_official_ota_fot(&redir_api).await,
-        Err(CommunityError::InvalidPathSegment { param: "file", .. })
+        Err(CommunityError::Transport { .. })
     ));
-    assert_eq!(api_hits_srv.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        api_hits_srv.load(Ordering::SeqCst),
+        0,
+        "静态 CDN 重定向到 API 域名必须在发包前被 cdn_http 策略拦截，杜绝 Blind SSRF"
+    );
 
     let boom = make_ota_entry("b502", "1.2.5", "ota-config-file/boom.fot", None);
     assert!(matches!(
@@ -389,4 +393,42 @@ async fn download_official_ota_fot_classifies_waf_html_as_retryable_transport_an
         client.download_official_ota_fot(&e10).await,
         Err(CommunityError::Decode { .. })
     ));
+}
+
+#[tokio::test]
+async fn download_official_ota_fot_rejects_non_mm3a_product_entry_before_network() {
+    let (base, hits) = spawn_server(|_| StubResp::bin(200, vec![0xAA_u8; EXPECTED_FOT_LEN])).await;
+    let client = client_for_local_base(&base, &base);
+
+    let non_mm3a = OtaReleaseEntry {
+        uuid: "edge2-125".to_owned(),
+        name: "EDGE2 1.2.5".to_owned(),
+        version: "1.2.5".to_owned(),
+        file: "ota-config-file/edge2.fot".to_owned(),
+        desc: "other product".to_owned(),
+        status: Some(1),
+        size_bytes: Some(EXPECTED_MM3A_FOT_SIZE_BYTES),
+        product_uuid: Some("00000000-0000-0000-0000-000000000000".to_owned()),
+        parent_uuid: None,
+    };
+    assert!(
+        non_mm3a.rejection_reason().is_none(),
+        "前置条件：该非 MM3A 条目本身满足 .fot 扩展名与体积校验"
+    );
+    let err = client
+        .download_official_ota_fot(&non_mm3a)
+        .await
+        .expect_err("非 MM3A 产品线固件必须被 download_official_ota_fot Fail-Closed 拒绝");
+    assert!(matches!(
+        err,
+        CommunityError::InvalidPathSegment {
+            param: "ota_release",
+            ..
+        }
+    ));
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        0,
+        "非 MM3A 产品线固件拦截必须在发起网络请求前触发"
+    );
 }

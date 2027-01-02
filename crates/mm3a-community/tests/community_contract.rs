@@ -1995,3 +1995,164 @@ async fn fetch_peq_file_streams_bounded_chunks_and_rejects_oversized_chunked_res
     assert_eq!(ok.len(), 1);
     assert_eq!(ok[0].freq_hz, 250);
 }
+
+#[tokio::test]
+async fn list_peq_configs_validates_pagination_bounds_before_network() {
+    let (base, recorded) = spawn_stub_server(|_req| {
+        StubResponse::json(
+            200,
+            r#"{"code":0,"desc":"success","data":{"list":[],"total":0}}"#,
+        )
+    })
+    .await;
+    let client = CommunityClient::with_base_urls(&base, &base).expect("客户端应构建成功");
+
+    for (bad_query, expected_param) in [
+        (
+            PeqListQuery {
+                page: Some(0),
+                ..PeqListQuery::default()
+            },
+            "page",
+        ),
+        (
+            PeqListQuery {
+                page_size: Some(0),
+                ..PeqListQuery::default()
+            },
+            "page_size",
+        ),
+        (
+            PeqListQuery {
+                page_size: Some(101),
+                ..PeqListQuery::default()
+            },
+            "page_size",
+        ),
+    ] {
+        let err = client
+            .list_peq_configs(&bad_query)
+            .await
+            .expect_err("越界分页参数必须本地拒绝");
+        assert!(matches!(
+            err,
+            CommunityError::InvalidPathSegment { param, .. } if param == expected_param
+        ));
+    }
+    assert!(
+        recorded.lock().expect("lock").is_empty(),
+        "越界分页参数拦截不得触发任何网络请求"
+    );
+}
+
+#[tokio::test]
+async fn create_peq_config_serializes_openapi_camelcase_wire_keys() {
+    use mm3a_protocol::constants::MM3A_PRODUCT_UUID;
+
+    let (base, recorded) = spawn_stub_server(|_req| {
+        StubResponse::json(
+            200,
+            r#"{"code":0,"desc":"success","data":{"uuid":"new-1"}}"#,
+        )
+    })
+    .await;
+
+    let client = CommunityClient::with_base_urls(&base, &base).expect("客户端应构建成功");
+    client
+        .set_session(AccountSessionTokens {
+            access_token: "tok_camel".to_owned(),
+            refresh_token: "rt_camel".to_owned(),
+            expires_at_unix_sec: now_unix_sec() + 3_600,
+        })
+        .await;
+
+    let cfg = CommunityPeqConfig {
+        id: String::new(),
+        product_uuid: MM3A_PRODUCT_UUID.to_owned(),
+        title: "CamelCase Wire".to_owned(),
+        description: "Nearfield monitor".to_owned(),
+        author_name: "StudioTester".to_owned(),
+        pre_gain_db: -2.0,
+        bands: vec![CommunityPeqBand {
+            freq_hz: 1_000,
+            q: 1.2,
+            gain_db: 1.5,
+            filter_type: FilterType::Peaking,
+        }],
+        ..CommunityPeqConfig::default()
+    };
+    client
+        .create_peq_config(&cfg)
+        .await
+        .expect("POST peq-configs 应成功");
+
+    let reqs = recorded.lock().expect("lock");
+    assert_eq!(reqs.len(), 1);
+    assert_eq!(reqs[0].method, "POST");
+    assert_eq!(reqs[0].target, "/api/v2/peq-configs");
+    let body_json: serde_json::Value =
+        serde_json::from_str(&reqs[0].body).expect("请求体应为合法 JSON");
+    assert_eq!(body_json["productUuid"], MM3A_PRODUCT_UUID);
+    assert_eq!(body_json["authorName"], "StudioTester");
+    assert_eq!(body_json["preGainDb"], -2.0);
+    assert_eq!(body_json["bands"][0]["freqHz"], 1_000);
+    assert_eq!(body_json["bands"][0]["gainDb"], 1.5);
+    assert_eq!(body_json["bands"][0]["filterType"], "Peaking");
+    for forbidden_snake in [
+        "product_uuid",
+        "author_name",
+        "pre_gain_db",
+        "is_liked",
+        "is_favorited",
+        "is_featured",
+    ] {
+        assert!(
+            body_json.get(forbidden_snake).is_none(),
+            "POST /api/v2/peq-configs 禁止输出 snake_case 字段 `{forbidden_snake}`：{body_json}"
+        );
+    }
+    for forbidden_band_snake in ["freq_hz", "gain_db", "filter_type"] {
+        assert!(
+            body_json["bands"][0].get(forbidden_band_snake).is_none(),
+            "PEQ band 禁止输出 snake_case 字段 `{forbidden_band_snake}`：{body_json}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn fetch_peq_file_blocks_redirect_from_cdn_to_api_host_without_blind_ssrf() {
+    let (api_base, api_recorded) = spawn_stub_server(|_req| {
+        StubResponse::json(
+            200,
+            r#"[{"id":"0","frequency":"500","gain":"0","q":"1.0","filter":"0"}]"#,
+        )
+    })
+    .await;
+    let redirect_target = format!("{api_base}/peq-config-file/leaked.txt");
+    let (cdn_base, _cdn_recorded) = spawn_stub_server(move |_req| StubResponse {
+        status: 302,
+        reason: "Found",
+        headers: vec![
+            ("Content-Type", "text/plain".to_owned()),
+            ("Location", redirect_target.clone()),
+        ],
+        body: String::new(),
+    })
+    .await;
+
+    let mut cfg = CommunityClientConfig::for_region(CommunityRegion::Cn);
+    cfg.community_api_base = Some(api_base.clone());
+    cfg.catalog_api_base = Some(api_base);
+    cfg.cdn_base = Some(cdn_base);
+    let client = CommunityClient::with_config(cfg).expect("客户端应构建成功");
+
+    let err = client
+        .fetch_peq_file("peq-config-file/redir-to-api.txt")
+        .await
+        .expect_err("从静态 CDN 重定向到 API 域名必须被 cdn_http 拦截");
+    assert!(matches!(err, CommunityError::Transport { .. }), "{err:?}");
+    assert!(
+        api_recorded.lock().expect("lock").is_empty(),
+        "cdn_http 重定向拦截必须在发包前阻止请求触达 API 域名（零 Blind SSRF）"
+    );
+}

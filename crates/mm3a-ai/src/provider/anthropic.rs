@@ -20,7 +20,7 @@ use super::types::ParsedProviderText;
 use super::{
     http::{
         MAX_TOKENS_DIAGNOSE_ISSUE, MAX_TOKENS_MASCOT_INTERACT, MAX_TOKENS_SUGGEST_PEQ,
-        build_http_client, run_connection_test, send_and_decode_json,
+        run_connection_test, send_and_decode_json, shared_http_client,
     },
     json_extract::{parse_diagnostic_json, parse_mascot_json, parse_peq_json_with_limit},
     prompts::{build_diagnostic_prompts, build_mascot_prompts, build_peq_prompts},
@@ -160,7 +160,7 @@ impl AnthropicMessagesProvider {
     }
 
     fn new_unchecked(profile: &AiModelProfile) -> Result<Self, AiError> {
-        let client = build_http_client(profile.timeout_ms)?;
+        let client = shared_http_client()?;
         Ok(Self {
             client,
             base_url: profile.base_url.trim().trim_end_matches('/').to_owned(),
@@ -217,7 +217,7 @@ impl AnthropicMessagesProvider {
             req = req.header("x-api-key", self.api_key.expose());
         }
 
-        let val = send_and_decode_json(req, self.timeout_ms).await?;
+        let val = send_and_decode_json(req, self.timeout_ms, &self.api_key).await?;
         parse_anthropic_messages_detailed(&val)
     }
 
@@ -312,7 +312,7 @@ impl AiProvider for AnthropicMessagesProvider {
             if !self.api_key.is_empty() {
                 req = req.header("x-api-key", self.api_key.expose());
             }
-            let val = send_and_decode_json(req, self.timeout_ms).await?;
+            let val = send_and_decode_json(req, self.timeout_ms, &self.api_key).await?;
             let models = parse_anthropic_models_list(&val)?;
             Ok(AiModelDiscoveryResult {
                 provider_kind: AiProviderKind::AnthropicMessages,

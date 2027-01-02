@@ -14,6 +14,13 @@ use zeroize::{Zeroize, ZeroizeOnDrop};
 use crate::error::AiError;
 use crate::provider::OFFLINE_RULE_MODEL_ID;
 
+#[path = "config_presets.rs"]
+mod presets;
+
+pub use presets::{
+    AiExportedProfile, AiProfileExportBundle, AiProviderPreset, builtin_provider_presets,
+};
+
 /// 多模型配置库持久化与导出契约版本（`schema_version = 2`）。
 pub const AI_CONFIG_SCHEMA_VERSION: u32 = 2;
 /// 脱敏输出占位符（与 `mm3a-community` 保持一致）。
@@ -194,107 +201,6 @@ impl fmt::Debug for AiSecretKey {
     }
 }
 
-/// 内置 9 大服务商快捷模板元数据（单一归口）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
-#[serde(rename_all = "camelCase")]
-pub struct AiProviderPreset {
-    pub id: String,
-    pub label: String,
-    pub provider_kind: AiProviderKind,
-    pub default_base_url: String,
-    pub default_model: String,
-    pub requires_api_key: bool,
-    pub is_local: bool,
-}
-
-/// 返回内置 9 大开箱即用服务商快捷模板（覆盖 4 大协议 + 本地推理 + 自定义端点）。
-pub fn builtin_provider_presets() -> Vec<AiProviderPreset> {
-    vec![
-        AiProviderPreset {
-            id: "openai_responses".to_owned(),
-            label: "OpenAI (Responses API)".to_owned(),
-            provider_kind: AiProviderKind::OpenAiResponses,
-            default_base_url: "https://api.openai.com/v1".to_owned(),
-            default_model: "gpt-5-mini".to_owned(),
-            requires_api_key: true,
-            is_local: false,
-        },
-        AiProviderPreset {
-            id: "openai_chat".to_owned(),
-            label: "OpenAI (Chat Completions)".to_owned(),
-            provider_kind: AiProviderKind::OpenAiChatCompletions,
-            default_base_url: "https://api.openai.com/v1".to_owned(),
-            default_model: "gpt-4.1-mini".to_owned(),
-            requires_api_key: true,
-            is_local: false,
-        },
-        AiProviderPreset {
-            id: "anthropic".to_owned(),
-            label: "Anthropic Claude".to_owned(),
-            provider_kind: AiProviderKind::AnthropicMessages,
-            default_base_url: "https://api.anthropic.com/v1".to_owned(),
-            default_model: "claude-sonnet-4-5".to_owned(),
-            requires_api_key: true,
-            is_local: false,
-        },
-        AiProviderPreset {
-            id: "google_gemini".to_owned(),
-            label: "Google Gemini".to_owned(),
-            provider_kind: AiProviderKind::GoogleGemini,
-            default_base_url: "https://generativelanguage.googleapis.com/v1beta".to_owned(),
-            default_model: "gemini-2.5-flash".to_owned(),
-            requires_api_key: true,
-            is_local: false,
-        },
-        AiProviderPreset {
-            id: "deepseek".to_owned(),
-            label: "DeepSeek".to_owned(),
-            provider_kind: AiProviderKind::OpenAiChatCompletions,
-            default_base_url: "https://api.deepseek.com/v1".to_owned(),
-            default_model: "deepseek-chat".to_owned(),
-            requires_api_key: true,
-            is_local: false,
-        },
-        AiProviderPreset {
-            id: "openrouter".to_owned(),
-            label: "OpenRouter".to_owned(),
-            provider_kind: AiProviderKind::OpenAiChatCompletions,
-            default_base_url: "https://openrouter.ai/api/v1".to_owned(),
-            default_model: "openai/gpt-4.1-mini".to_owned(),
-            requires_api_key: true,
-            is_local: false,
-        },
-        AiProviderPreset {
-            id: "ollama".to_owned(),
-            label: "Ollama (Local)".to_owned(),
-            provider_kind: AiProviderKind::OpenAiChatCompletions,
-            default_base_url: "http://127.0.0.1:11434/v1".to_owned(),
-            default_model: "qwen2.5:7b".to_owned(),
-            requires_api_key: false,
-            is_local: true,
-        },
-        AiProviderPreset {
-            id: "lm_studio".to_owned(),
-            label: "LM Studio (Local)".to_owned(),
-            provider_kind: AiProviderKind::OpenAiChatCompletions,
-            default_base_url: "http://127.0.0.1:1234/v1".to_owned(),
-            default_model: "local-model".to_owned(),
-            requires_api_key: false,
-            is_local: true,
-        },
-        AiProviderPreset {
-            id: "custom".to_owned(),
-            label: "Custom Endpoint".to_owned(),
-            provider_kind: AiProviderKind::OpenAiChatCompletions,
-            default_base_url: String::new(),
-            default_model: String::new(),
-            requires_api_key: false,
-            is_local: false,
-        },
-    ]
-}
-
 /// 单个远端 AI 模型配置项（`api_key` 不参与序列化且 `Debug` 自动脱敏）。
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
@@ -467,18 +373,20 @@ impl AiModelProfile {
         Ok(())
     }
 
-    /// 判断当前端点是否必须提供 API Key（官方云端域名强要求，本地推理与自建中转按需放行）。
+    /// 判断当前端点是否必须提供 API Key（严格基于解析后的目标主机匹配官方云端域名，避免路径子串误判）。
     pub fn requires_api_key_for_endpoint(&self) -> bool {
-        let lower = self.base_url.trim().to_ascii_lowercase();
+        let Some((_, host, _)) = crate::url_guard::parse_url_origin(&self.base_url) else {
+            return false;
+        };
         match self.provider_kind {
             AiProviderKind::OfflineRule => false,
-            AiProviderKind::AnthropicMessages => lower.contains("api.anthropic.com"),
-            AiProviderKind::GoogleGemini => lower.contains("googleapis.com"),
+            AiProviderKind::AnthropicMessages => host_matches_domain(&host, "api.anthropic.com"),
+            AiProviderKind::GoogleGemini => host_matches_domain(&host, "googleapis.com"),
             AiProviderKind::OpenAiResponses | AiProviderKind::OpenAiChatCompletions => {
-                lower.contains("api.openai.com")
-                    || lower.contains("api.deepseek.com")
-                    || lower.contains("openrouter.ai")
-                    || lower.contains("api.siliconflow.cn")
+                host_matches_domain(&host, "api.openai.com")
+                    || host_matches_domain(&host, "api.deepseek.com")
+                    || host_matches_domain(&host, "openrouter.ai")
+                    || host_matches_domain(&host, "api.siliconflow.cn")
             }
         }
     }
@@ -533,32 +441,6 @@ pub struct AiModelProfileSummary {
     pub last_test_ok: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_latency_ms: Option<u64>,
-}
-
-/// 面向 JSON 导出/导入的单条配置结构（物理层面不含 API Key 字段）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
-#[serde(rename_all = "camelCase")]
-pub struct AiExportedProfile {
-    #[serde(default)]
-    pub id: String,
-    pub name: String,
-    pub provider_kind: AiProviderKind,
-    pub base_url: String,
-    pub model: String,
-    #[serde(default)]
-    pub available_models: Vec<String>,
-    #[serde(default = "default_timeout_ms")]
-    pub timeout_ms: u64,
-}
-
-/// 脱敏 JSON 配置导入/导出包（`schema_version = 2`，绝不含明文 API Key）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
-#[serde(rename_all = "camelCase")]
-pub struct AiProfileExportBundle {
-    pub schema_version: u32,
-    pub profiles: Vec<AiExportedProfile>,
 }
 
 /// 多模型中心完整运行时配置（`schema_version: 2`，彻底移除单模型旧壳）。
@@ -763,6 +645,7 @@ impl AiConfig {
         let mut existing_signatures: HashSet<(AiProviderKind, String, String, String)> =
             self.profiles.iter().map(profile_dedup_signature).collect();
 
+        let mut staged: Vec<AiModelProfile> = Vec::new();
         let mut imported = 0_usize;
         let mut skipped = 0_usize;
 
@@ -793,7 +676,7 @@ impl AiConfig {
             if existing_ids.contains(&candidate.id) {
                 candidate.id = generate_unique_profile_id(&candidate.name, &existing_ids);
             }
-            if self.profiles.len() >= MAX_AI_PROFILES {
+            if self.profiles.len().saturating_add(staged.len()) >= MAX_AI_PROFILES {
                 return Err(AiError::InvalidConfig {
                     field: "profiles",
                     reason: format!("导入后配置总数超出上限（最多 {MAX_AI_PROFILES} 条）"),
@@ -802,11 +685,15 @@ impl AiConfig {
 
             existing_ids.insert(candidate.id.clone());
             existing_signatures.insert(sig);
-            self.profiles.push(candidate);
+            staged.push(candidate);
             imported += 1;
         }
 
-        self.validate_for_save()?;
+        // 全部候选项校验通过后再一次性提交，保证导入失败时零部分修改。
+        let mut candidate_config = self.clone();
+        candidate_config.profiles.extend(staged);
+        candidate_config.validate_for_save()?;
+        self.profiles = candidate_config.profiles;
         Ok((imported, skipped))
     }
 
@@ -836,6 +723,13 @@ pub struct AiConfigStatus {
     #[serde(default)]
     pub secret_storage_backend: AiSecretStorageBackend,
     pub provider_presets: Vec<AiProviderPreset>,
+}
+
+fn host_matches_domain(host: &str, domain: &str) -> bool {
+    host == domain
+        || host
+            .strip_suffix(domain)
+            .is_some_and(|prefix| prefix.ends_with('.'))
 }
 
 fn default_timeout_ms() -> u64 {

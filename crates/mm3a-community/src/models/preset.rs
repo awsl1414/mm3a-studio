@@ -226,6 +226,7 @@ impl<'de> Deserialize<'de> for FlexFilterType {
 /// - 线上静态 CDN `.txt` 文件结构：`{ id, frequency, q, gain, filter }`（支持数字字符串）。
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
 pub struct CommunityPeqBand {
     pub freq_hz: u16,
     pub q: f32,
@@ -343,6 +344,7 @@ pub fn parse_peq_file_json(text: &str) -> Result<Vec<CommunityPeqBand>, Communit
 /// 社区分享的 `PEQ` 配置（`api/v2/peq-configs/...`）。
 #[derive(Debug, Default, Clone, PartialEq, Serialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
 pub struct CommunityPeqConfig {
     pub id: String,
     pub product_uuid: String,

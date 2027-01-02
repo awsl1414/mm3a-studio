@@ -28,6 +28,15 @@ impl CommunityClient {
         &self,
         entry: &OtaReleaseEntry,
     ) -> Result<Vec<u8>, CommunityError> {
+        if !entry.is_mm3a_release() {
+            return Err(CommunityError::InvalidPathSegment {
+                param: "ota_release",
+                reason: format!(
+                    "拒绝下载非 MM3A 型号固件包（uuid={}, name={}）",
+                    entry.uuid, entry.name
+                ),
+            });
+        }
         if let Some(reason) = entry.rejection_reason() {
             return Err(CommunityError::InvalidPathSegment {
                 param: "ota_release",
@@ -43,7 +52,9 @@ impl CommunityClient {
                 let Some(fallback_url) = alternate_official_cdn_url(&primary_url) else {
                     return Err(primary_err);
                 };
-                self.fetch_and_verify_fot_url(&fallback_url).await
+                self.fetch_and_verify_fot_url(&fallback_url)
+                    .await
+                    .map_err(|fallback_err| attach_primary_cdn_error(&primary_err, fallback_err))
             }
         }
     }
@@ -82,7 +93,7 @@ impl CommunityClient {
 
         let resp = self
             .send_json_request(
-                self.media_http
+                self.cdn_http
                     .get(parsed)
                     .timeout(DEFAULT_OTA_DOWNLOAD_TIMEOUT),
                 label,
@@ -143,6 +154,55 @@ const fn is_non_retryable_fot_error(err: &CommunityError) -> bool {
         err,
         CommunityError::InvalidPathSegment { .. } | CommunityError::Decode { .. }
     )
+}
+
+/// 双官方 CDN 均失败时保留主 CDN 错误上下文，同时维持备用 CDN 的结构化错误类型。
+fn attach_primary_cdn_error(
+    primary_err: &CommunityError,
+    fallback_err: CommunityError,
+) -> CommunityError {
+    match fallback_err {
+        CommunityError::Transport { endpoint, message } => CommunityError::Transport {
+            endpoint,
+            message: format!("{message}（主官方 CDN 先前失败：{primary_err}）"),
+        },
+        CommunityError::ServerError {
+            endpoint,
+            status,
+            message,
+        } => CommunityError::ServerError {
+            endpoint,
+            status,
+            message: format!("{message}（主官方 CDN 先前失败：{primary_err}）"),
+        },
+        CommunityError::HttpStatus {
+            endpoint,
+            status,
+            message,
+        } => CommunityError::HttpStatus {
+            endpoint,
+            status,
+            message: format!("{message}（主官方 CDN 先前失败：{primary_err}）"),
+        },
+        CommunityError::NotFound { endpoint, message } => CommunityError::NotFound {
+            endpoint,
+            message: format!("{message}（主官方 CDN 先前失败：{primary_err}）"),
+        },
+        CommunityError::Decode { endpoint, message } => CommunityError::Decode {
+            endpoint,
+            message: format!("{message}（主官方 CDN 先前失败：{primary_err}）"),
+        },
+        CommunityError::InvalidPathSegment { param, reason } => {
+            CommunityError::InvalidPathSegment {
+                param,
+                reason: format!("{reason}（主官方 CDN 先前失败：{primary_err}）"),
+            }
+        }
+        other => CommunityError::Transport {
+            endpoint: "GET cdn/ota-config-file".to_owned(),
+            message: format!("备用官方 CDN 失败：{other}（主官方 CDN 先前失败：{primary_err}）"),
+        },
+    }
 }
 
 /// 在中国区与海外官方静态 CDN 主机之间互换（`cdn.moondroplab.tech` ↔ `kaigai.cdn.moondroplab.tech`）。
@@ -215,5 +275,22 @@ mod tests {
             endpoint: "GET cdn/ota-config-file".to_owned(),
             message: "e10 wrong size".to_owned(),
         }));
+    }
+
+    #[test]
+    fn failover_error_preserves_primary_cdn_failure_context() {
+        let primary = CommunityError::ServerError {
+            endpoint: "GET cdn/ota-config-file".to_owned(),
+            status: 502,
+            message: "primary waf 502".to_owned(),
+        };
+        let fallback = CommunityError::Transport {
+            endpoint: "GET cdn/ota-config-file".to_owned(),
+            message: "secondary connect reset".to_owned(),
+        };
+        let combined = attach_primary_cdn_error(&primary, fallback);
+        let msg = combined.to_string();
+        assert!(msg.contains("secondary connect reset"), "{msg}");
+        assert!(msg.contains("primary waf 502"), "{msg}");
     }
 }

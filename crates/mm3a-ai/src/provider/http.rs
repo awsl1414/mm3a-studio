@@ -1,12 +1,15 @@
 //! 远端 AI HTTP 客户端构建、平台 TLS 绑定与统一响应解码。
 
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
+use crate::config::AiSecretKey;
 use crate::error::AiError;
 use crate::guard::sanitize_consumer_text;
 use crate::models::AiConnectionTestResult;
+use crate::redact::redact_secrets_in_text;
 
 use super::types::ParsedProviderText;
 
@@ -55,15 +58,16 @@ fn configure_platform_tls(
     Ok(builder)
 }
 
-pub(super) fn build_http_client(timeout_ms: u64) -> Result<reqwest::Client, AiError> {
-    let total_timeout = Duration::from_millis(timeout_ms);
-    let connect_timeout = Duration::from_millis(timeout_ms.min(10_000));
+const SHARED_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
+static SHARED_AI_HTTP_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+
+fn build_shared_http_client() -> Result<reqwest::Client, AiError> {
     // 禁止自动跟随 HTTP 重定向，防止 `Authorization` / `x-api-key` / `x-goog-api-key` 跨主机泄漏；
     // Android 端经 `configure_platform_tls` 绑定 `webpki-roots` 根证书避免 `rustls-platform-verifier` 未初始化 panic。
     configure_platform_tls(
         reqwest::Client::builder()
-            .connect_timeout(connect_timeout)
-            .timeout(total_timeout)
+            .connect_timeout(SHARED_CONNECT_TIMEOUT)
             .redirect(reqwest::redirect::Policy::none())
             .user_agent(DEFAULT_USER_AGENT),
     )?
@@ -73,19 +77,34 @@ pub(super) fn build_http_client(timeout_ms: u64) -> Result<reqwest::Client, AiEr
     })
 }
 
+/// 复用进程级懒加载 `reqwest::Client`（共享 TLS 会话、系统根证书与 HTTP/2 连接池），
+/// 避免每次 AI 请求都在 Tokio 工作线程上重建 TLS `RootCertStore` 与系统代理配置。
+pub(super) fn shared_http_client() -> Result<reqwest::Client, AiError> {
+    if let Some(client) = SHARED_AI_HTTP_CLIENT.get() {
+        return Ok(client.clone());
+    }
+    let built = build_shared_http_client()?;
+    Ok(SHARED_AI_HTTP_CLIENT.get_or_init(|| built).clone())
+}
+
 pub(super) async fn send_and_decode_json(
     req: reqwest::RequestBuilder,
     timeout_ms: u64,
+    api_key: &AiSecretKey,
 ) -> Result<Value, AiError> {
-    let response = req.send().await.map_err(|err| {
-        if err.is_timeout() {
-            AiError::Timeout { timeout_ms }
-        } else {
-            AiError::Transport {
-                message: err.without_url().to_string(),
+    let response = req
+        .timeout(Duration::from_millis(timeout_ms))
+        .send()
+        .await
+        .map_err(|err| {
+            if err.is_timeout() {
+                AiError::Timeout { timeout_ms }
+            } else {
+                AiError::Transport {
+                    message: redact_secrets_in_text(&err.without_url().to_string(), Some(api_key)),
+                }
             }
-        }
-    })?;
+        })?;
 
     let status = response.status();
     let max_bytes = if status.is_success() {
@@ -93,10 +112,11 @@ pub(super) async fn send_and_decode_json(
     } else {
         MAX_ERROR_BODY_BYTES
     };
-    let body_text = read_bounded_body_text(response, max_bytes, timeout_ms).await?;
+    let body_text = read_bounded_body_text(response, max_bytes, timeout_ms, api_key).await?;
 
     if !status.is_success() {
-        let preview = sanitize_consumer_text(&body_text, MAX_ERROR_BODY_PREVIEW_CHARS);
+        let scrubbed = redact_secrets_in_text(&body_text, Some(api_key));
+        let preview = sanitize_consumer_text(&scrubbed, MAX_ERROR_BODY_PREVIEW_CHARS);
         return Err(AiError::HttpStatus {
             status: status.as_u16(),
             body_preview: preview,
@@ -112,6 +132,7 @@ async fn read_bounded_body_text(
     mut response: reqwest::Response,
     max_bytes: usize,
     timeout_ms: u64,
+    api_key: &AiSecretKey,
 ) -> Result<String, AiError> {
     if let Some(len) = response.content_length()
         && usize::try_from(len).is_ok_and(|n| n > max_bytes)
@@ -127,7 +148,7 @@ async fn read_bounded_body_text(
             AiError::Timeout { timeout_ms }
         } else {
             AiError::Transport {
-                message: err.without_url().to_string(),
+                message: redact_secrets_in_text(&err.without_url().to_string(), Some(api_key)),
             }
         }
     })? {

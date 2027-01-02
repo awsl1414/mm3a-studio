@@ -81,7 +81,11 @@ impl super::CommunityClient {
         endpoint: &str,
     ) -> Result<Value, CommunityError> {
         let resp = self.send_json_request(builder, endpoint).await?;
-        decode_json(resp, endpoint).await
+        let val: Value = decode_json(resp, endpoint).await?;
+        if let Some(obj) = val.as_object() {
+            check_envelope_error_code(obj, endpoint)?;
+        }
+        Ok(val)
     }
 
     pub(super) async fn send_json_request(
@@ -361,6 +365,24 @@ pub(super) fn validate_client_base_url(
             message: format!("`{field}` 不支持协议 `{other}`，仅允许 https:// 或本机回环 http://"),
         }),
     }
+}
+
+/// 构造仅放行官方静态 CDN 主机或当前 `cdn_base` 同源的严格重定向策略（防 CDN→API Blind SSRF）。
+pub(super) fn build_cdn_only_redirect_policy(cdn_base: &str) -> reqwest::redirect::Policy {
+    let owned_cdn_base = cdn_base.to_owned();
+    reqwest::redirect::Policy::custom(move |attempt| {
+        if attempt.previous().len() > MAX_REDIRECT_HOPS {
+            return attempt.error(format!(
+                "HTTP 重定向次数超过安全上限（最多 {MAX_REDIRECT_HOPS} 跳）"
+            ));
+        }
+        if let Err(err) =
+            super::presets::validate_official_cdn_parsed_url(attempt.url(), &owned_cdn_base, "file")
+        {
+            return attempt.error(err.to_string());
+        }
+        attempt.follow()
+    })
 }
 
 /// 构造逐跳校验白名单的 HTTP 重定向策略（防 Blind SSRF 与重定向死循环）。

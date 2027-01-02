@@ -20,7 +20,7 @@ use super::types::ParsedProviderText;
 use super::{
     http::{
         MAX_TOKENS_DIAGNOSE_ISSUE, MAX_TOKENS_MASCOT_INTERACT, MAX_TOKENS_SUGGEST_PEQ,
-        build_http_client, run_connection_test, send_and_decode_json,
+        run_connection_test, send_and_decode_json, shared_http_client,
     },
     json_extract::{parse_diagnostic_json, parse_mascot_json, parse_peq_json_with_limit},
     prompts::{build_diagnostic_prompts, build_mascot_prompts, build_peq_prompts},
@@ -207,7 +207,7 @@ impl OpenAiChatCompletionsProvider {
     }
 
     fn new_unchecked(profile: &AiModelProfile) -> Result<Self, AiError> {
-        let client = build_http_client(profile.timeout_ms)?;
+        let client = shared_http_client()?;
         Ok(Self {
             client,
             base_url: profile.base_url.trim().trim_end_matches('/').to_owned(),
@@ -257,19 +257,41 @@ impl OpenAiChatCompletionsProvider {
             Err(AiError::HttpStatus {
                 status: 400,
                 ref body_preview,
-            }) if body_preview
-                .to_ascii_lowercase()
-                .contains("response_format") =>
-            {
-                let body_plain = serde_json::json!({
+            }) => {
+                let lower = body_preview.to_ascii_lowercase();
+                let mentions_format = lower.contains("response_format");
+                let mentions_temp = lower.contains("temperature");
+                let mentions_max_completion =
+                    lower.contains("max_completion_tokens") || lower.contains("max_tokens");
+                if !(mentions_format || mentions_temp || mentions_max_completion) {
+                    return Err(AiError::HttpStatus {
+                        status: 400,
+                        body_preview: body_preview.clone(),
+                    });
+                }
+
+                // 兼容推理模型（o1/o3/gpt-5）与严格代理：移除 response_format 与不支持的 temperature，
+                // 并在服务端提示时改用 max_completion_tokens。
+                let mut body_plain = serde_json::json!({
                     "model": self.model,
                     "messages": [
                         { "role": "system", "content": system },
                         { "role": "user", "content": user }
-                    ],
-                    "temperature": temperature,
-                    "max_tokens": max_tokens
+                    ]
                 });
+                if let Some(obj) = body_plain.as_object_mut() {
+                    if !mentions_temp {
+                        obj.insert("temperature".to_owned(), serde_json::json!(temperature));
+                    }
+                    if mentions_max_completion {
+                        obj.insert(
+                            "max_completion_tokens".to_owned(),
+                            serde_json::json!(max_tokens),
+                        );
+                    } else {
+                        obj.insert("max_tokens".to_owned(), serde_json::json!(max_tokens));
+                    }
+                }
                 let val = self.post_chat(&url, &body_plain).await?;
                 parse_openai_chat_detailed(&val)
             }
@@ -294,7 +316,7 @@ impl OpenAiChatCompletionsProvider {
         if !self.api_key.is_empty() {
             req = req.bearer_auth(self.api_key.expose());
         }
-        send_and_decode_json(req, self.timeout_ms).await
+        send_and_decode_json(req, self.timeout_ms, &self.api_key).await
     }
 }
 
@@ -373,7 +395,7 @@ impl AiProvider for OpenAiChatCompletionsProvider {
             if !self.api_key.is_empty() {
                 req = req.bearer_auth(self.api_key.expose());
             }
-            let val = send_and_decode_json(req, self.timeout_ms).await?;
+            let val = send_and_decode_json(req, self.timeout_ms, &self.api_key).await?;
             let models = parse_openai_models_list(&val)?;
             Ok(AiModelDiscoveryResult {
                 provider_kind: AiProviderKind::OpenAiChatCompletions,
