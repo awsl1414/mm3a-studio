@@ -31,7 +31,7 @@ semver = "1.0.28"
 url = "2.5.9"
 rustls = { version = "0.23.49", default-features = false, features = ["aws-lc-rs", "std", "tls12"] }
 webpki-roots = "1.0.12"
-hidapi = "2.6.7"
+hidapi = { version = "2.6.7", features = ["macos-shared-device"] }
 btleplug = "0.13.7"
 zeroize = "1.9.2"
 keyring = "4.2.0"

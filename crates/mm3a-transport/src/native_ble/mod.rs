@@ -3,11 +3,16 @@
 //! 严格按 GATT 服务 UUID（`00001100-...` GAIA 与 `0000FF12-...` FOTA）执行 Fail-Closed 门控，
 //! 严禁仅凭广播名含 `"MM3A"` 放行；后台独立任务转发 `1102`/`FF14` 通知至有界异步队列。
 
+mod adapter_pool;
+#[cfg(test)]
+mod fast_scan_tests;
 mod gatt;
 mod io;
 mod negative_cache;
 mod probe_guard;
 mod scan;
+mod scan_window;
+mod stage2;
 #[cfg(test)]
 mod tests;
 
@@ -23,6 +28,13 @@ use tokio::sync::{Mutex as AsyncMutex, mpsc};
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 
+use self::adapter_pool::remember_verified_mm3a_ble_peripheral;
+pub use self::adapter_pool::{
+    BLE_ADAPTER_READY_TIMEOUT, BleAdapterDiagnostic, BleAdapterReadiness,
+    clear_last_known_mm3a_ble_ids, invalidate_cached_ble_adapters, last_ble_adapter_diagnostic,
+    last_known_mm3a_ble_ids, list_ble_adapters, remember_verified_mm3a_ble_id,
+    set_last_known_mm3a_ble_ids,
+};
 pub use self::gatt::{
     BLE_CONNECT_OP_TIMEOUT, BLE_DISCONNECT_TIMEOUT, BLE_IS_CONNECTED_TIMEOUT, BLE_MIN_ATT_MTU,
     effective_ble_mtu, filter_mm3a_ble_services, has_cached_mm3a_gatt_table,
@@ -43,13 +55,15 @@ use self::io::{
 pub use self::io::{BLE_WRITE_GAIA_TIMEOUT, BLE_WRITE_OTA_TIMEOUT};
 pub use self::negative_cache::{
     DEFAULT_NEGATIVE_PROBE_MAX_ENTRIES, DEFAULT_NEGATIVE_PROBE_TTL, NegativeProbeCache,
-    clear_stage2_probe_negative_cache, is_stage2_probe_negatively_cached,
+    TRANSIENT_MM3A_NAME_NEGATIVE_PROBE_TTL, clear_stage2_probe_negative_cache,
+    is_stage2_probe_negatively_cached,
 };
 use self::probe_guard::disarm_kept_open_probe_guard;
 pub use self::scan::{
-    BleScanMode, DiscoveredBlePeripheral, disconnect_discovered_peripheral,
-    discover_cached_mm3a_ble_peripherals, is_mm3a_ble_probe_candidate, list_ble_adapters,
-    scan_mm3a_ble_peripherals, scan_mm3a_ble_peripherals_with_mode, should_keep_probe_connection,
+    BLE_SCAN_EARLY_EXIT_COALESCE, BleScanMode, BleScanOptions, DiscoveredBlePeripheral,
+    disconnect_discovered_peripheral, discover_cached_mm3a_ble_peripherals,
+    is_mm3a_ble_probe_candidate, scan_mm3a_ble_peripherals, scan_mm3a_ble_peripherals_with_mode,
+    scan_mm3a_ble_peripherals_with_options, should_keep_probe_connection,
 };
 use crate::identity::BleDeviceIdentity;
 use crate::traits::{BleTransport, BoxFuture, GaiaTransport, TransportError};
@@ -166,6 +180,7 @@ impl NativeBleTransport {
             disconnect_peripheral_best_effort(&peripheral, BLE_GATT_PROBE_DISCONNECT_TIMEOUT).await;
             return Err(TransportError::IdentityRejected(rej));
         }
+        remember_verified_mm3a_ble_peripheral(&peripheral.id());
 
         let chars = peripheral.characteristics();
         let find_char = |target_uuid: &str| -> Option<Characteristic> {

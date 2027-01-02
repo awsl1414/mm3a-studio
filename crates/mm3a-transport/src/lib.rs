@@ -18,24 +18,29 @@ pub use identity::{
 pub use mock::InMemoryMockTransport;
 #[cfg(feature = "native-ble")]
 pub use native_ble::{
-    BLE_MIN_ATT_MTU, BleScanMode, DEFAULT_NEGATIVE_PROBE_MAX_ENTRIES, DEFAULT_NEGATIVE_PROBE_TTL,
-    DiscoveredBlePeripheral, NativeBleTransport, NegativeProbeCache,
+    BLE_ADAPTER_READY_TIMEOUT, BLE_MIN_ATT_MTU, BLE_SCAN_EARLY_EXIT_COALESCE, BleAdapterDiagnostic,
+    BleAdapterReadiness, BleScanMode, BleScanOptions, DEFAULT_NEGATIVE_PROBE_MAX_ENTRIES,
+    DEFAULT_NEGATIVE_PROBE_TTL, DiscoveredBlePeripheral, NativeBleTransport, NegativeProbeCache,
+    TRANSIENT_MM3A_NAME_NEGATIVE_PROBE_TTL, clear_last_known_mm3a_ble_ids,
     clear_stage2_probe_negative_cache, disconnect_discovered_peripheral,
     discover_cached_mm3a_ble_peripherals, effective_ble_mtu, filter_mm3a_ble_services,
-    has_cached_mm3a_gatt_table, is_mm3a_ble_probe_candidate, is_stage2_probe_negatively_cached,
-    list_ble_adapters, scan_mm3a_ble_peripherals, scan_mm3a_ble_peripherals_with_mode,
-    should_keep_probe_connection,
+    has_cached_mm3a_gatt_table, invalidate_cached_ble_adapters, is_mm3a_ble_probe_candidate,
+    is_stage2_probe_negatively_cached, last_ble_adapter_diagnostic, last_known_mm3a_ble_ids,
+    list_ble_adapters, remember_verified_mm3a_ble_id, scan_mm3a_ble_peripherals,
+    scan_mm3a_ble_peripherals_with_mode, scan_mm3a_ble_peripherals_with_options,
+    set_last_known_mm3a_ble_ids, should_keep_probe_connection,
 };
 #[cfg(feature = "native-hid")]
 pub use native_hid::{
-    DiscoveredHidDevice, EnumeratedHidDevice, NativeHidTransport, audio_ancestors_match,
-    discover_mm3a_hid_devices, enumerate_mm3a_hid_devices, normalize_linux_sysfs_usb_ancestor,
-    normalize_macos_audio_iokit_usb_ancestor, normalize_macos_iokit_usb_ancestor,
-    normalize_windows_audio_setupapi_usb_ancestor, normalize_windows_container_id,
-    normalize_windows_setupapi_usb_ancestor, probe_linux_audio_usb_ancestor_in_root,
-    report_descriptor_has_report_4b, resolve_hid_usb_ancestor_path,
-    resolve_linux_audio_usb_ancestor, resolve_windows_audio_usb_ancestor,
-    select_windows_usb_composite_parent,
+    DiscoveredHidDevice, EnumeratedHidDevice, HID_USAGE_PAGE_CONSUMER_CONTROL, HID_WRITE_TIMEOUT,
+    HID_WRITE_TIMEOUT_MS, NativeHidTransport, OpenedHidDevice, audio_ancestors_match,
+    discover_and_open_mm3a_hid_devices, discover_mm3a_hid_devices, enumerate_mm3a_hid_devices,
+    normalize_linux_sysfs_usb_ancestor, normalize_macos_audio_iokit_usb_ancestor,
+    normalize_macos_iokit_usb_ancestor, normalize_windows_audio_setupapi_usb_ancestor,
+    normalize_windows_container_id, normalize_windows_setupapi_usb_ancestor,
+    probe_linux_audio_usb_ancestor_in_root, report_descriptor_has_report_4b,
+    resolve_hid_usb_ancestor_path, resolve_linux_audio_usb_ancestor,
+    resolve_windows_audio_usb_ancestor, select_windows_usb_composite_parent,
 };
 pub use traits::{BleTransport, BoxFuture, GaiaTransport, HidTransport, TransportError};
 
