@@ -25,14 +25,18 @@ import {
 } from './assertions.mjs';
 import { runFirmwareCuj2Suite } from './firmware-suite.mjs';
 
-export async function runMainWindowSuite({ cdp, baseUrl, options, record, saveShot, screenshots }) {
-  await setViewport(cdp, DESKTOP_VIEWPORT.width, DESKTOP_VIEWPORT.height, options.dpr);
+export async function ensureDesktopReady(cdp, baseUrl, options, viewport = DESKTOP_VIEWPORT) {
+  await setViewport(cdp, viewport.width, viewport.height, options.dpr);
   await navigateAndReady(
     cdp,
     `${baseUrl}/?theme=starlight-monitor&locale=zh-CN`,
     '[data-testid="studio-sidebar"]',
   );
   await waitForSelector(cdp, '[data-testid="studio-assistant-slot"]', 10_000);
+}
+
+export async function runMainWindowSuite({ cdp, baseUrl, options, record, saveShot, screenshots }) {
+  await ensureDesktopReady(cdp, baseUrl, options, DESKTOP_VIEWPORT);
 
   const anchorKeys = [
     'headerHeight',
@@ -184,9 +188,10 @@ export async function runMainWindowSuite({ cdp, baseUrl, options, record, saveSh
   );
 }
 
-export async function runSettingsSuite({ cdp, options, record, saveShot, screenshots }) {
-  await setViewport(cdp, DESKTOP_VIEWPORT.width, DESKTOP_VIEWPORT.height, options.dpr);
+export async function runSettingsSuite({ cdp, baseUrl, options, record, saveShot, screenshots }) {
+  await ensureDesktopReady(cdp, baseUrl, options, DESKTOP_VIEWPORT);
   await realClick(cdp, 'button[data-nav-id="settings"]', { waitMs: 180 });
+  await waitForSelector(cdp, '[data-liquid-segment-slot="glass-surface-mode"]', 10_000);
   await scrollMainToTop(cdp);
 
   const modeObserved = [];
@@ -332,6 +337,7 @@ export async function runSettingsSuite({ cdp, options, record, saveShot, screens
   await realClick(cdp, '[data-testid="settings-subnav"] button[data-segment-id="general"]', {
     waitMs: 140,
   });
+  await waitForSelector(cdp, '[data-testid="notification-permission-badge"]', 8_000);
   const catSwitchSel =
     'button[role="switch"][aria-label*="设备连接"], button[role="switch"][aria-label*="Device"]';
   const catBefore = await cdp.evaluate(
@@ -459,9 +465,12 @@ export async function runSettingsSuite({ cdp, options, record, saveShot, screens
   );
 }
 
-export async function runFeaturePagesSuite({ cdp, record, saveShot }) {
+export async function runFeaturePagesSuite({ cdp, baseUrl, options, record, saveShot }) {
+  await ensureDesktopReady(cdp, baseUrl, options, DESKTOP_VIEWPORT);
+
   // 4.1 灯光与休眠
   await realClick(cdp, 'button[data-nav-id="light_sleep"]', { waitMs: 180 });
+  await waitForSelector(cdp, '[data-liquid-segment-slot="led-mode-segment"]', 10_000);
   await scrollMainToTop(cdp);
   const ledModesObserved = [];
   for (const ledMode of ['stock', 'custom_rgb', 'vu_rhythm']) {
@@ -484,10 +493,13 @@ export async function runFeaturePagesSuite({ cdp, record, saveShot }) {
   await saveShot('06-lighting-vu-1220.png');
 
   // 4.2 固件升级（三步门禁 + CUJ-2 负向门禁 + 跨轮终态归零回归）
+  await realClick(cdp, 'button[data-nav-id="firmware"]', { waitMs: 180 });
+  await waitForSelector(cdp, '[data-liquid-segment-slot="firmware-target-tracks"]', 10_000);
   await runFirmwareCuj2Suite({ cdp, record, saveShot });
 
   // 4.3 自动化与快捷键
   await realClick(cdp, 'button[data-nav-id="automation"]', { waitMs: 180 });
+  await waitForSelector(cdp, '[data-testid="hotkey-trigger-btn"]', 10_000);
   await scrollMainToTop(cdp);
   const autoCheck = await cdp.evaluate(`(() => {
     const activePage =
@@ -540,6 +552,7 @@ export async function runFeaturePagesSuite({ cdp, record, saveShot }) {
 
   // 4.4 工程调试台
   await realClick(cdp, 'button[data-nav-id="debug"]', { waitMs: 180 });
+  await waitForSelector(cdp, '[data-liquid-segment-slot="debug-bus-filter"]', 10_000);
   await scrollMainToTop(cdp);
   const busFilters = [];
   for (const bus of ['0x58', '0x5C', 'all']) {

@@ -7,14 +7,15 @@ import {
   measureMainPageGeometry,
   realClick,
   scrollMainToTop,
-  setViewport,
   waitForSelector,
   waitFrames,
 } from './assertions.mjs';
+import { ensureDesktopReady } from './desktop-suites.mjs';
 
-export async function runPeqCommunitySuite({ cdp, options, record, saveShot }) {
-  await setViewport(cdp, FULLSCREEN_VIEWPORT.width, FULLSCREEN_VIEWPORT.height, options.dpr);
+export async function runPeqCommunitySuite({ cdp, baseUrl, options, record, saveShot }) {
+  await ensureDesktopReady(cdp, baseUrl, options, FULLSCREEN_VIEWPORT);
   await realClick(cdp, 'button[data-nav-id="console"]', { waitMs: 180 });
+  await waitForSelector(cdp, '[data-testid="vu-meter-left-db"]', 10_000);
   await scrollMainToTop(cdp);
   const consoleFs = await measureMainPageGeometry(cdp);
   const vuDbCheck = await cdp.evaluate(`(() => {
@@ -43,6 +44,7 @@ export async function runPeqCommunitySuite({ cdp, options, record, saveShot }) {
   await saveShot('14-console-fullscreen-1920.png');
 
   await realClick(cdp, 'button[data-nav-id="eq_community"]', { waitMs: 220 });
+  await waitForSelector(cdp, '[data-testid="eq-channel-strip"]', 10_000);
   await scrollMainToTop(cdp);
 
   const eqFsMetrics = await cdp.evaluate(`(() => {
@@ -218,6 +220,13 @@ export async function runPeqCommunitySuite({ cdp, options, record, saveShot }) {
 
   for (const fsPage of ['light_sleep', 'settings']) {
     await realClick(cdp, `button[data-nav-id="${fsPage}"]`, { waitMs: 160 });
+    await waitForSelector(
+      cdp,
+      fsPage === 'light_sleep'
+        ? '[data-liquid-segment-slot="led-mode-segment"]'
+        : '[data-liquid-segment-slot="glass-surface-mode"]',
+      10_000,
+    );
     await scrollMainToTop(cdp);
     const g = await measureMainPageGeometry(cdp);
     const ratio = g.mainWidth > 0 ? g.pageContainerWidth / g.mainWidth : 0;
