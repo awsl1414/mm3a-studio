@@ -120,12 +120,19 @@ pub(super) async fn spawn_test_daemon_uds(
     let task = tokio::spawn(async move { server.serve_until(shutdown_rx).await });
 
     let backend = DaemonRpcBackend::new(&endpoint, "mm3a-studio-test");
-    for _ in 0..40 {
+    let mut ready = false;
+    for _ in 0..80 {
         if backend.ping().await.is_ok() {
+            ready = true;
             break;
         }
         tokio::time::sleep(Duration::from_millis(15)).await;
     }
+    assert!(
+        ready,
+        "test daemon UDS endpoint `{}` did not become ping-ready in time",
+        endpoint.display()
+    );
     (backend, shutdown_tx, task)
 }
 

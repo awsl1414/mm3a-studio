@@ -585,34 +585,69 @@ fn detect_macos_foreground() -> Option<String> {
 
 #[cfg(target_os = "windows")]
 fn detect_windows_foreground() -> Option<String> {
-    use std::os::windows::process::CommandExt;
-    use std::process::Command;
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
+    use std::path::Path;
+    use std::ptr;
 
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let script = r#"
-Add-Type @"
-using System;
-using System.Runtime.InteropServices;
-public class FgWin {
-  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
-  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
-}
-"@
-$h = [FgWin]::GetForegroundWindow()
-$p = 0
-[void][FgWin]::GetWindowThreadProcessId($h, [ref]$p)
-if ($p -gt 0) { (Get-Process -Id $p -ErrorAction SilentlyContinue).ProcessName }
-"#;
-    let out = Command::new("powershell")
-        .args(["-NoProfile", "-NonInteractive", "-Command", script])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
+    #[link(name = "user32")]
+    #[allow(unsafe_code)]
+    unsafe extern "system" {
+        fn GetForegroundWindow() -> *mut std::ffi::c_void;
+        fn GetWindowThreadProcessId(hwnd: *mut std::ffi::c_void, process_id: *mut u32) -> u32;
     }
-    let name = String::from_utf8(out.stdout).ok()?.trim().to_owned();
-    (!name.is_empty()).then_some(name)
+
+    #[link(name = "kernel32")]
+    #[allow(unsafe_code)]
+    unsafe extern "system" {
+        fn OpenProcess(
+            desired_access: u32,
+            inherit_handle: i32,
+            process_id: u32,
+        ) -> *mut std::ffi::c_void;
+        fn QueryFullProcessImageNameW(
+            process: *mut std::ffi::c_void,
+            flags: u32,
+            exe_name: *mut u16,
+            size: *mut u32,
+        ) -> i32;
+        fn CloseHandle(object: *mut std::ffi::c_void) -> i32;
+    }
+
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+
+    // SAFETY: Win32 foreground window & process query APIs are called with valid stack/heap
+    // pointers; non-null process handle is unconditionally closed before returning.
+    #[allow(unsafe_code)]
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        if hwnd.is_null() {
+            return None;
+        }
+        let mut pid: u32 = 0;
+        let _ = GetWindowThreadProcessId(hwnd, &mut pid);
+        if pid == 0 {
+            return None;
+        }
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            return None;
+        }
+        let mut buf = vec![0_u16; 1024];
+        let mut len = u32::try_from(buf.len()).unwrap_or(1024);
+        let ok = QueryFullProcessImageNameW(handle, 0, buf.as_mut_ptr(), &mut len);
+        let _ = CloseHandle(handle);
+        if ok == 0 || len == 0 {
+            return None;
+        }
+        let slice_len = usize::try_from(len).ok()?.min(buf.len());
+        let full_path = OsString::from_wide(&buf[..slice_len]);
+        let stem = Path::new(&full_path)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .map(str::trim)?;
+        (!stem.is_empty()).then(|| stem.to_owned())
+    }
 }
 
 impl ForegroundProcessDetector for PlatformForegroundDetector {
@@ -1059,20 +1094,55 @@ impl AutomationRuntime {
             return None;
         }
         let mut latest_snapshot: Option<StudioSnapshotDto> = None;
-        if let Some(source) = action.input_source
-            && let Ok(snap) = studio.set_input_source_async(source).await
-        {
-            latest_snapshot = Some(snap);
+        let mut attempted_writes: usize = 0;
+        let mut failed_writes: usize = 0;
+        if let Some(source) = action.input_source {
+            attempted_writes += 1;
+            match studio.set_input_source_async(source).await {
+                Ok(snap) => latest_snapshot = Some(snap),
+                Err(err) => {
+                    failed_writes += 1;
+                    tracing::warn!(rule_id = %action.rule_id, ?source, error = %err.message, "前台场景切换输入源失败");
+                }
+            }
         }
-        if let Some(preset) = action.eq_preset
-            && let Ok(snap) = studio.set_eq_preset_async(preset).await
-        {
-            latest_snapshot = Some(snap);
+        if let Some(preset) = action.eq_preset {
+            attempted_writes += 1;
+            match studio.set_eq_preset_async(preset).await {
+                Ok(snap) => latest_snapshot = Some(snap),
+                Err(err) => {
+                    failed_writes += 1;
+                    tracing::warn!(rule_id = %action.rule_id, ?preset, error = %err.message, "前台场景切换 EQ 预设失败");
+                }
+            }
         }
-        if let Some(game_mode) = action.bt_game_mode
-            && let Ok(snap) = studio.set_bt_game_mode_async(game_mode).await
-        {
-            latest_snapshot = Some(snap);
+        if let Some(game_mode) = action.bt_game_mode {
+            attempted_writes += 1;
+            match studio.set_bt_game_mode_async(game_mode).await {
+                Ok(snap) => latest_snapshot = Some(snap),
+                Err(err) => {
+                    failed_writes += 1;
+                    tracing::warn!(rule_id = %action.rule_id, game_mode, error = %err.message, "前台场景切换蓝牙低延迟失败");
+                }
+            }
+        }
+
+        if attempted_writes > 0 && latest_snapshot.is_none() {
+            // 全部硬件写入失败时回滚场景引擎状态（重建规则集以清除 active_rule_id），防止设备重连后该规则被永久抑制。
+            if let Ok(mut guard) = self.inner.lock() {
+                let rules: Vec<SceneRule> = guard
+                    .scene_rules
+                    .iter()
+                    .map(SceneRuleDto::to_core_rule)
+                    .collect();
+                guard.engine.set_rules(rules);
+            }
+            tracing::warn!(
+                rule_id = %action.rule_id,
+                failed_writes,
+                "前台场景规则全部写入失败，已回滚引擎激活状态等待下次重连触发"
+            );
+            return None;
         }
 
         if let Ok(mut guard) = self.inner.lock() {
@@ -1254,9 +1324,10 @@ pub mod desktop {
                                 .last_triggered_app_name
                                 .as_deref()
                                 .unwrap_or(&process_name);
-                            crate::notifications::notify_automation_scene_triggered(
+                            crate::notifications::notify_automation_scene_triggered_async(
                                 &app, &studio, app_name,
-                            );
+                            )
+                            .await;
                         }
                     }
                 },

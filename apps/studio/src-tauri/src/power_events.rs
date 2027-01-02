@@ -716,6 +716,16 @@ $handler = [Microsoft.Win32.PowerModeChangedEventHandler]{
                 if shutdown.load(Ordering::Acquire) {
                     break;
                 }
+                let ota_active = app_handle
+                    .try_state::<StudioState>()
+                    .is_some_and(|st| st.is_ota_active());
+                // ADR-005 锁定免疫：BLE OTA 活动期或 5 s 保连期内忽略 NTP 挂钟跳变兜底与休眠打断，绝不使 ActivationFence 失效或覆写离线。
+                if ota_active
+                    && (evt.source == PowerEventSource::WallClockJumpFallback
+                        || evt.kind == PowerEventKind::WillSleep)
+                {
+                    continue;
+                }
                 match evt.kind {
                     PowerEventKind::WillSleep => {
                         let status = coordinator.handle_sleep(evt.source);
@@ -728,7 +738,11 @@ $handler = [Microsoft.Win32.PowerModeChangedEventHandler]{
                         let _ = app_handle.emit(POWER_LIFECYCLE_EVENT, &status);
                     }
                     PowerEventKind::DidWake => {
-                        let (coord, app_wake) = (Arc::clone(&coordinator), app_handle.clone());
+                        let (coord, app_wake, wake_shutdown) = (
+                            Arc::clone(&coordinator),
+                            app_handle.clone(),
+                            Arc::clone(&shutdown),
+                        );
                         tauri::async_runtime::spawn(async move {
                             let auto_reconnect = app_wake
                                 .try_state::<StudioState>()
@@ -736,8 +750,14 @@ $handler = [Microsoft.Win32.PowerModeChangedEventHandler]{
                             let outcome = coord
                                 .handle_wake_async(evt.source, false, |_| async {})
                                 .await;
+                            if wake_shutdown.load(Ordering::Acquire) {
+                                return;
+                            }
                             if matches!(outcome, super::WakeRecoveryOutcome::Recovered { .. }) {
                                 if let Some(st) = app_wake.try_state::<StudioState>() {
+                                    if st.is_ota_active() {
+                                        return;
+                                    }
                                     let app_emit = app_wake.clone();
                                     let notifier: SnapshotNotifier =
                                         Arc::new(move |snap| broadcast_snapshot(&app_emit, snap));
@@ -747,11 +767,14 @@ $handler = [Microsoft.Win32.PowerModeChangedEventHandler]{
                                 }
                                 crate::mascot::MascotWindowManager::reclamp_after_wake(&app_wake);
                                 let _ = app_wake.emit(POWER_LIFECYCLE_EVENT, &coord.status());
-                                if let Some(st) = app_wake.try_state::<StudioState>() {
+                                if let Some(st) = app_wake.try_state::<StudioState>()
+                                    && !st.is_ota_active()
+                                {
                                     let connected = st.snapshot().is_ok_and(|snap| snap.connected);
-                                    crate::notifications::notify_power_wake_recovered(
+                                    crate::notifications::notify_power_wake_recovered_async(
                                         &app_wake, &st, connected,
-                                    );
+                                    )
+                                    .await;
                                 }
                             }
                         });
@@ -827,9 +850,15 @@ pub mod mobile {
     use crate::commands::broadcast_snapshot;
     use crate::state::{SnapshotNotifier, StudioState};
 
-    /// 移动端前后台生命周期钩子：应用从后台恢复时刷新 `ActivationFence` 并异步重连 BLE。
+    /// 移动端前后台生命周期钩子：应用从后台恢复时刷新 `ActivationFence` 并异步重连 BLE（OTA 锁定期间免疫）。
     pub fn handle_mobile_run_event(app: &AppHandle, event: &RunEvent) {
         if !matches!(event, RunEvent::Resumed) {
+            return;
+        }
+        if app
+            .try_state::<StudioState>()
+            .is_some_and(|st| st.is_ota_active())
+        {
             return;
         }
         let Some(coord) = app.try_state::<Arc<PowerLifecycleCoordinator>>() else {
@@ -870,326 +899,5 @@ pub mod mobile {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::sync::atomic::AtomicUsize;
-
-    use mm3a_core::{ControllerTiming, CoreError, PreGainWritePurpose};
-    use mm3a_protocol::FirmwareTrack;
-    use mm3a_transport::InMemoryMockTransport;
-
-    use super::*;
-
-    #[tokio::test]
-    async fn five_consecutive_sleep_wake_cycles_enforce_settle_and_monotonic_fence() {
-        let mock = Arc::new(InMemoryMockTransport::new(FirmwareTrack::V2Full));
-        let ctrl = Arc::new(Mm3aController::with_timing(
-            Some(mock.clone()),
-            Some(mock),
-            ControllerTiming::fast_for_tests(),
-        ));
-        let caps = ctrl.probe_capabilities().await.unwrap();
-        assert_eq!(caps.track, FirmwareTrack::V2Full);
-
-        // 先校验生产默认构造器严格锁定 1000 ms 唤醒稳定期。
-        let default_coord = PowerLifecycleCoordinator::with_default_settle(
-            Some(Arc::clone(&ctrl)),
-            "test_default_backend",
-        );
-        assert_eq!(
-            default_coord.status().wake_settle_ms,
-            DEFAULT_WAKE_SETTLE_MS
-        );
-        assert_eq!(DEFAULT_WAKE_SETTLE_MS, 1_000);
-
-        let coord = Arc::new(PowerLifecycleCoordinator::new(
-            Some(Arc::clone(&ctrl)),
-            Duration::from_millis(40),
-            "test_backend",
-        ));
-        let recovered_callbacks = Arc::new(AtomicUsize::new(0));
-        let mut prev_gen = ctrl.session_generation().0;
-
-        for cycle in 1..=5_u64 {
-            let gen_before_sleep = ctrl.session_generation();
-
-            // 1. 收到系统休眠：立即失活 ActivationFence，在途请求必须报 StaleGeneration。
-            let sleep_status = coord.handle_sleep(PowerEventSource::InjectedTest);
-            assert!(sleep_status.is_suspended);
-            assert!(!coord.is_fence_active());
-            assert_eq!(sleep_status.sleep_count, cycle);
-            assert!(matches!(
-                ctrl.set_pre_gain_db(-1.0, PreGainWritePurpose::PeqHeadroom)
-                    .await,
-                Err(CoreError::StaleGeneration { .. })
-            ));
-
-            // 重复休眠通知必须幂等，不重复累计 sleep_count。
-            let dup_sleep = coord.handle_sleep(PowerEventSource::InjectedTest);
-            assert_eq!(dup_sleep.sleep_count, cycle);
-
-            // 2. 启动唤醒恢复并在稳定窗口中途校验围栏尚未提前激活。
-            let coord_clone = Arc::clone(&coord);
-            let ctrl_clone = Arc::clone(&ctrl);
-            let cb_counter = Arc::clone(&recovered_callbacks);
-            let wake_task = tokio::spawn(async move {
-                coord_clone
-                    .handle_wake_async(
-                        PowerEventSource::InjectedTest,
-                        true,
-                        |_new_gen| async move {
-                            let probed = ctrl_clone.probe_capabilities().await.unwrap();
-                            assert_eq!(probed.track, FirmwareTrack::V2Full);
-                            cb_counter.fetch_add(1, Ordering::SeqCst);
-                        },
-                    )
-                    .await
-            });
-
-            tokio::time::sleep(Duration::from_millis(12)).await;
-            assert!(
-                !coord.is_fence_active(),
-                "cycle {cycle}: 唤醒稳定窗口未届满前不得提前激活围栏"
-            );
-
-            let outcome = wake_task.await.unwrap();
-            match outcome {
-                WakeRecoveryOutcome::Recovered {
-                    generation,
-                    auto_reconnected,
-                } => {
-                    assert!(auto_reconnected);
-                    assert!(
-                        generation > prev_gen,
-                        "cycle {cycle}: generation 必须严格单调递增 ({generation} <= {prev_gen})"
-                    );
-                    prev_gen = generation;
-                }
-                WakeRecoveryOutcome::CancelledBySubsequentSleep => {
-                    panic!("cycle {cycle}: 正常唤醒不应被取消");
-                }
-            }
-
-            assert!(coord.is_fence_active());
-            assert_eq!(coord.status().wake_count, cycle);
-            // 唤醒后新代际控制正常恢复，但休眠前的旧代际仍被永久拦截。
-            ctrl.set_pre_gain_db(
-                -f32::from(u8::try_from(cycle).unwrap()),
-                PreGainWritePurpose::PeqHeadroom,
-            )
-            .await
-            .unwrap();
-            assert!(matches!(
-                ctrl.set_pre_gain_db_with_generation(
-                    gen_before_sleep,
-                    -0.5,
-                    PreGainWritePurpose::PeqHeadroom
-                )
-                .await,
-                Err(CoreError::StaleGeneration { .. })
-            ));
-        }
-
-        let final_status = coord.status();
-        assert_eq!(final_status.sleep_count, 5);
-        assert_eq!(final_status.wake_count, 5);
-        assert!(!final_status.is_suspended);
-        assert_eq!(recovered_callbacks.load(Ordering::SeqCst), 5);
-    }
-
-    #[tokio::test]
-    async fn default_1000ms_wake_settle_holds_fence_inactive_until_elapsed() {
-        let coord = Arc::new(PowerLifecycleCoordinator::with_default_settle(
-            None,
-            "test_1000ms",
-        ));
-        assert!(coord.is_fence_active());
-        let before = Instant::now();
-        coord.handle_sleep(PowerEventSource::InjectedTest);
-        assert!(!coord.is_fence_active());
-
-        let coord_clone = Arc::clone(&coord);
-        let handle = tokio::spawn(async move {
-            coord_clone
-                .handle_wake_async(PowerEventSource::InjectedTest, false, |_| async {})
-                .await
-        });
-
-        tokio::time::sleep(Duration::from_millis(120)).await;
-        assert!(!coord.is_fence_active());
-
-        let outcome = handle.await.unwrap();
-        assert!(matches!(
-            outcome,
-            WakeRecoveryOutcome::Recovered {
-                auto_reconnected: false,
-                ..
-            }
-        ));
-        assert!(before.elapsed() >= Duration::from_millis(950));
-        assert!(coord.is_fence_active());
-    }
-
-    #[tokio::test]
-    async fn sleep_arriving_during_wake_settle_cancels_stale_recovery() {
-        let coord = Arc::new(PowerLifecycleCoordinator::new(
-            None,
-            Duration::from_millis(80),
-            "test_backend",
-        ));
-        coord.handle_sleep(PowerEventSource::InjectedTest);
-
-        let coord_clone = Arc::clone(&coord);
-        let wake_task = tokio::spawn(async move {
-            coord_clone
-                .handle_wake_async(PowerEventSource::InjectedTest, true, |_| async {
-                    panic!("被后续休眠中断的唤醒绝不应触发恢复回调");
-                })
-                .await
-        });
-
-        tokio::time::sleep(Duration::from_millis(20)).await;
-        coord.handle_sleep(PowerEventSource::InjectedTest);
-
-        let outcome = wake_task.await.unwrap();
-        assert_eq!(outcome, WakeRecoveryOutcome::CancelledBySubsequentSleep);
-        assert!(!coord.is_fence_active());
-        assert_eq!(coord.status().wake_count, 0);
-    }
-
-    #[test]
-    fn os_power_line_parsers_and_wall_clock_jump_detector_work() {
-        assert_eq!(
-            parse_linux_login1_line(
-                "/org/freedesktop/login1: org.freedesktop.login1.Manager.PrepareForSleep (true,)"
-            ),
-            Some(PowerEvent {
-                kind: PowerEventKind::WillSleep,
-                source: PowerEventSource::LinuxLogindDbus,
-            })
-        );
-        assert_eq!(
-            parse_linux_login1_line(
-                "/org/freedesktop/login1: org.freedesktop.login1.Manager.PrepareForSleep (false,)"
-            ),
-            Some(PowerEvent {
-                kind: PowerEventKind::DidWake,
-                source: PowerEventSource::LinuxLogindDbus,
-            })
-        );
-
-        let mut parser = LinuxDbusLineParser::default();
-        assert_eq!(
-            parser.feed_line(
-                "signal time=1.0 sender=:1.2 -> destination=(null) interface=org.freedesktop.login1.Manager; member=PrepareForSleep"
-            ),
-            None
-        );
-        assert_eq!(
-            parser.feed_line("   boolean true"),
-            Some(PowerEvent {
-                kind: PowerEventKind::WillSleep,
-                source: PowerEventSource::LinuxLogindDbus,
-            })
-        );
-
-        assert_eq!(
-            parse_windows_power_line("SUSPEND"),
-            Some(PowerEvent {
-                kind: PowerEventKind::WillSleep,
-                source: PowerEventSource::WindowsPowerEvents,
-            })
-        );
-        assert_eq!(
-            parse_windows_power_line("RESUME"),
-            Some(PowerEvent {
-                kind: PowerEventKind::DidWake,
-                source: PowerEventSource::WindowsPowerEvents,
-            })
-        );
-
-        let mono_t0 = Instant::now();
-        let mono_t1 = mono_t0 + Duration::from_secs(2);
-        let wall_t0 = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
-        let wall_t1_normal = wall_t0 + Duration::from_secs(2);
-        let wall_t1_sleep = wall_t0 + Duration::from_secs(60);
-
-        assert!(!detect_wall_clock_sleep_jump(
-            mono_t0,
-            mono_t1,
-            wall_t0,
-            wall_t1_normal,
-            Duration::from_secs(15)
-        ));
-        assert!(detect_wall_clock_sleep_jump(
-            mono_t0,
-            mono_t1,
-            wall_t0,
-            wall_t1_sleep,
-            Duration::from_secs(15)
-        ));
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn macos_nsworkspace_power_mapping_and_observer_lifecycle_are_clean() {
-        assert_eq!(platform_power_backend_name(), "macos_nsworkspace+wallclock");
-        assert_eq!(
-            map_macos_workspace_power_event(mm3a_macos_glass::MacOsPowerEvent::WillSleep),
-            PowerEvent {
-                kind: PowerEventKind::WillSleep,
-                source: PowerEventSource::MacOsWorkspace,
-            }
-        );
-        assert_eq!(
-            map_macos_workspace_power_event(mm3a_macos_glass::MacOsPowerEvent::DidWake),
-            PowerEvent {
-                kind: PowerEventKind::DidWake,
-                source: PowerEventSource::MacOsWorkspace,
-            }
-        );
-
-        let observer = mm3a_macos_glass::register_power_observer(|_| {});
-        assert!(observer.is_active());
-        observer.stop();
-        assert!(!observer.is_active());
-        // 幂等二次停止不得触发重复注销或异常。
-        observer.stop();
-    }
-
-    #[cfg(all(unix, desktop))]
-    #[test]
-    fn managed_child_process_kills_and_reaps_child_on_stop_without_orphan_leak() {
-        use std::process::{Command, Stdio};
-
-        let managed = desktop::ManagedChildProcess::default();
-        let child = Command::new("/bin/sleep")
-            .arg("30")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("spawn /bin/sleep for orphan-guard regression");
-        let pid = child.id();
-        managed.install(child);
-        assert!(managed.is_tracking_child());
-
-        let started = Instant::now();
-        managed.kill_and_wait();
-        assert!(!managed.is_tracking_child());
-        assert!(
-            started.elapsed() < Duration::from_secs(2),
-            "kill_and_wait 必须在秒级内终止并回收子进程"
-        );
-
-        // 确认进程已彻底退出且不存在僵尸/孤儿残留（`kill -0` 返回非零退出码）。
-        let alive = Command::new("/bin/kill")
-            .args(["-0", &pid.to_string()])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .expect("check child pid liveness");
-        assert!(
-            !alive.success(),
-            "托管子进程 pid={pid} 在 kill_and_wait 后不得继续存活"
-        );
-    }
-}
+#[path = "power_events_tests.rs"]
+mod tests;

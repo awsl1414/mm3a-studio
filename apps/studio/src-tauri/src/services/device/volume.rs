@@ -1,17 +1,17 @@
 //! 主音量、原子步进、静音翻转、左右声道平衡与单声道下混控制。
 
 use std::sync::Arc;
-#[cfg(desktop)]
-use std::sync::{Mutex, OnceLock};
 
 use mm3a_core::Mm3aController;
 use mm3a_core::session::record_user_control_op;
-#[cfg(desktop)]
-use mm3a_protocol::InputSource;
 use mm3a_protocol::constants::MASTER_VOL_MAX;
 use mm3a_protocol::{FirmwareTrack, MuteAction, PersistenceMode, VolumeCommand};
 use serde_json::json;
 
+#[cfg(all(desktop, test))]
+use super::os_audio_sync::OsAudioSyncSink;
+#[cfg(desktop)]
+use super::os_audio_sync::should_sync_os_usb_audio;
 use super::{effective_master_volume_max, validate_and_step_lr_balance, validate_master_volume};
 use crate::error::CommandError;
 use crate::services::backend_router::ActiveBackend;
@@ -20,60 +20,6 @@ use crate::services::backend_router::{require_daemon_rpc_bool, require_daemon_rp
 use crate::snapshot::model::volume_step_to_db_for_max;
 use crate::snapshot::{StudioSnapshotDto, StudioState, signed_balance_to_attenuation_pair};
 use crate::switch_policy::SwitchPersistenceMode;
-
-#[cfg(desktop)]
-#[derive(Default)]
-struct CoalescedOsAudioSync {
-    pending: Option<mm3a_os_audio::OsAudioSyncTarget>,
-    in_flight: bool,
-}
-
-#[cfg(desktop)]
-fn os_audio_sync_queue() -> &'static Mutex<CoalescedOsAudioSync> {
-    static QUEUE: OnceLock<Mutex<CoalescedOsAudioSync>> = OnceLock::new();
-    QUEUE.get_or_init(|| Mutex::new(CoalescedOsAudioSync::default()))
-}
-
-#[cfg(desktop)]
-fn merge_sync_target(
-    prev: Option<mm3a_os_audio::OsAudioSyncTarget>,
-    next: mm3a_os_audio::OsAudioSyncTarget,
-) -> mm3a_os_audio::OsAudioSyncTarget {
-    match prev {
-        Some(existing) => mm3a_os_audio::OsAudioSyncTarget {
-            volume_step: next.volume_step.or(existing.volume_step),
-            max_vol: if next.max_vol > 0 {
-                next.max_vol
-            } else {
-                existing.max_vol
-            },
-            muted: next.muted.or(existing.muted),
-        },
-        None => next,
-    }
-}
-
-#[cfg(desktop)]
-fn transport_mode_has_usb(transport_mode: &str) -> bool {
-    matches!(transport_mode, "usb_hid" | "usb_hid+ble_gaia")
-}
-
-/// 严格守卫 Studio → 操作系统 USB 音频端点同步条件：
-/// 仅在桌面端真实硬件后端（非预览、非 `dev-debug` 内存 Mock）、固件支持 UAC1 主音量
-/// （`v2-lite`/`v2-full`/`v2-debug`，排除原厂 `1.2.5`）、当前存在 USB 链路且输入源为 `USB` 时允许同步。
-#[cfg(desktop)]
-pub(crate) fn should_sync_os_usb_audio(
-    is_real_hardware_backend: bool,
-    is_dev_mock_active: bool,
-    snap: &StudioSnapshotDto,
-) -> bool {
-    is_real_hardware_backend
-        && !is_dev_mock_active
-        && snap.connected
-        && snap.capabilities.supports_uac_master_vol
-        && transport_mode_has_usb(&snap.transport_mode)
-        && snap.input_source == InputSource::Usb
-}
 
 impl StudioState {
     fn current_master_volume_max(&self) -> u8 {
@@ -86,6 +32,11 @@ impl StudioState {
         })
     }
 
+    #[cfg(all(desktop, test))]
+    pub(crate) fn set_os_audio_sync_sink_for_test(&self, sink: OsAudioSyncSink) {
+        self.os_audio_sync.set_sink(sink);
+    }
+
     #[cfg(desktop)]
     fn enqueue_os_usb_audio_sync(
         &self,
@@ -93,10 +44,6 @@ impl StudioState {
         sync_volume: bool,
         sync_mute: bool,
     ) {
-        // 单元测试（含 InMemoryMockTransport 与测试 UDS 守护进程）绝不触碰开发者宿主机音量。
-        if cfg!(test) {
-            return;
-        }
         if !should_sync_os_usb_audio(true, self.has_dev_mock_controller(), snap) {
             return;
         }
@@ -109,22 +56,7 @@ impl StudioState {
             return;
         }
 
-        let should_spawn = {
-            let Ok(mut state) = os_audio_sync_queue().lock() else {
-                return;
-            };
-            state.pending = Some(merge_sync_target(state.pending, target));
-            if state.in_flight {
-                false
-            } else {
-                state.in_flight = true;
-                true
-            }
-        };
-
-        if should_spawn {
-            tokio::task::spawn_blocking(drain_os_usb_audio_sync_queue);
-        }
+        self.os_audio_sync.enqueue(target);
     }
 
     #[cfg_attr(not(desktop), allow(clippy::unused_self))]
@@ -292,22 +224,17 @@ impl StudioState {
         mute_override: Option<bool>,
         persist: bool,
     ) -> Result<StudioSnapshotDto, CommandError> {
-        if persist {
-            let cmd =
-                VolumeCommand::absolute(volume, MuteAction::Unchanged, PersistenceMode::Persistent);
-            let (level, muted) = ctrl.apply_volume_command(cmd).await?;
-            self.apply_volume_pair(false, level, muted, None)
+        let cmd = if persist {
+            VolumeCommand::absolute(volume, MuteAction::Unchanged, PersistenceMode::Persistent)
         } else {
-            ctrl.set_master_volume(volume, mute_override).await?;
-            self.mark_connected_and_mutate(false, |snap| {
-                let max_vol = effective_master_volume_max(snap.master_volume_max);
-                snap.master_volume = volume.min(max_vol);
-                snap.volume_db = volume_step_to_db_for_max(snap.master_volume, max_vol);
-                if volume > 0 {
-                    snap.muted = false;
-                }
-            })
-        }
+            VolumeCommand::absolute(
+                volume,
+                MuteAction::from_opt_bool(mute_override),
+                PersistenceMode::Temporary,
+            )
+        };
+        let (level, muted) = ctrl.apply_volume_command(cmd).await?;
+        self.apply_volume_pair(false, level, muted, None)
     }
 
     pub async fn set_master_volume_async(
@@ -598,129 +525,5 @@ impl StudioState {
             }
             ActiveBackend::Preview | ActiveBackend::None => self.set_mono_downmix(enabled),
         }
-    }
-}
-
-#[cfg(desktop)]
-fn drain_os_usb_audio_sync_queue() {
-    loop {
-        let next_target = {
-            let Ok(mut state) = os_audio_sync_queue().lock() else {
-                return;
-            };
-            let Some(target) = state.pending.take() else {
-                state.in_flight = false;
-                return;
-            };
-            target
-        };
-
-        match mm3a_os_audio::sync_mm3a_usb_audio(next_target) {
-            Ok(outcome) => {
-                tracing::debug!(
-                    ?next_target,
-                    ?outcome,
-                    "完成 Studio -> 操作系统 USB 音频端点同步"
-                );
-            }
-            Err(err) => {
-                tracing::debug!(
-                    ?next_target,
-                    error = %err,
-                    "Studio -> 操作系统 USB 音频端点同步已忽略（best-effort）"
-                );
-            }
-        }
-    }
-}
-
-#[cfg(all(desktop, test))]
-mod os_audio_sync_tests {
-    use mm3a_protocol::{FirmwareTrack, InputSource};
-
-    use super::{merge_sync_target, should_sync_os_usb_audio};
-    use crate::snapshot::{PlatformCapabilities, StudioSnapshotDto};
-
-    fn make_usb_snapshot(
-        track: FirmwareTrack,
-        transport_mode: &str,
-        input: InputSource,
-    ) -> StudioSnapshotDto {
-        let mut snap = StudioSnapshotDto::for_track(track, PlatformCapabilities::current());
-        snap.connected = true;
-        transport_mode.clone_into(&mut snap.transport_mode);
-        snap.input_source = input;
-        snap
-    }
-
-    #[test]
-    fn eligibility_guard_allows_only_real_v2_usb_active_source() {
-        for track in [
-            FirmwareTrack::V2Lite,
-            FirmwareTrack::V2Full,
-            FirmwareTrack::V2Debug,
-        ] {
-            let usb_only = make_usb_snapshot(track, "usb_hid", InputSource::Usb);
-            let dual_link = make_usb_snapshot(track, "usb_hid+ble_gaia", InputSource::Usb);
-            assert!(should_sync_os_usb_audio(true, false, &usb_only));
-            assert!(should_sync_os_usb_audio(true, false, &dual_link));
-        }
-
-        // Stock 1.2.5 无 UAC1 FU2，禁止同步
-        let stock = make_usb_snapshot(FirmwareTrack::Stock125, "usb_hid", InputSource::Usb);
-        assert!(!should_sync_os_usb_audio(true, false, &stock));
-
-        // 预览 / 无后端 / dev-debug Mock 禁止同步
-        let valid = make_usb_snapshot(FirmwareTrack::V2Full, "usb_hid", InputSource::Usb);
-        assert!(!should_sync_os_usb_audio(false, false, &valid));
-        assert!(!should_sync_os_usb_audio(true, true, &valid));
-
-        // 非 USB 链路或断连禁止同步
-        for bad_mode in ["ble_gaia", "disconnected", "powered_off", "preview_usb_hid"] {
-            let snap = make_usb_snapshot(FirmwareTrack::V2Full, bad_mode, InputSource::Usb);
-            assert!(!should_sync_os_usb_audio(true, false, &snap));
-        }
-        let mut disconnected = valid.clone();
-        disconnected.connected = false;
-        assert!(!should_sync_os_usb_audio(true, false, &disconnected));
-
-        // 非 USB 输入源绝不触碰系统音频
-        for non_usb_input in [
-            InputSource::Bluetooth,
-            InputSource::Optical,
-            InputSource::Coax,
-            InputSource::Aux,
-        ] {
-            let snap = make_usb_snapshot(FirmwareTrack::V2Full, "usb_hid", non_usb_input);
-            assert!(!should_sync_os_usb_audio(true, false, &snap));
-        }
-    }
-
-    #[test]
-    fn coalescing_merge_preserves_independent_volume_and_mute_updates() {
-        let vol = mm3a_os_audio::OsAudioSyncTarget {
-            volume_step: Some(75),
-            max_vol: mm3a_os_audio::MASTER_VOL_MAX_FINE,
-            muted: None,
-        };
-        let mute = mm3a_os_audio::OsAudioSyncTarget {
-            volume_step: None,
-            max_vol: mm3a_os_audio::MASTER_VOL_MAX_FINE,
-            muted: Some(true),
-        };
-        let merged = merge_sync_target(Some(vol), mute);
-        assert_eq!(merged.volume_step, Some(75));
-        assert_eq!(merged.max_vol, mm3a_os_audio::MASTER_VOL_MAX_FINE);
-        assert_eq!(merged.muted, Some(true));
-
-        let newer_vol = mm3a_os_audio::OsAudioSyncTarget {
-            volume_step: Some(12),
-            max_vol: mm3a_os_audio::MASTER_VOL_MAX,
-            muted: Some(false),
-        };
-        let merged2 = merge_sync_target(Some(merged), newer_vol);
-        assert_eq!(merged2.volume_step, Some(12));
-        assert_eq!(merged2.max_vol, mm3a_os_audio::MASTER_VOL_MAX);
-        assert_eq!(merged2.muted, Some(false));
     }
 }

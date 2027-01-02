@@ -328,13 +328,23 @@ pub fn decide_popover_blur_hide(
     tracker.should_hide_on_blur(now)
 }
 
-/// 实时同步托盘浮窗的置顶状态（`always_on_top`）。
+/// 实时同步托盘浮窗的置顶状态（`always_on_top`）；钉选后同步抬升吸附桌宠层级。
 pub fn sync_popover_window_prefs(app: &AppHandle, pinned: bool) {
-    if let Some(popover) = app.get_webview_window(POPOVER_WINDOW_LABEL)
-        && let Err(err) = popover.set_always_on_top(pinned)
-    {
-        tracing::warn!(pinned, error = %err, "同步托盘浮窗置顶状态失败");
+    if let Some(popover) = app.get_webview_window(POPOVER_WINDOW_LABEL) {
+        if let Err(err) = popover.set_always_on_top(pinned) {
+            tracing::warn!(pinned, error = %err, "同步托盘浮窗置顶状态失败");
+        } else if pinned {
+            crate::mascot::on_popover_focused(app);
+        }
     }
+}
+
+/// 判定 `RunEvent::ExitRequested` 是否应被 ADR-005 OTA 防变砖门禁拦截（仅用户/应用正常退出 `code == None` 且 OTA 活跃时阻断）。
+pub(crate) const fn should_prevent_exit_requested(
+    ota_active: bool,
+    exit_code: Option<i32>,
+) -> bool {
+    exit_code.is_none() && ota_active
 }
 
 fn current_popover_prefs(app: &AppHandle) -> (bool, bool) {
@@ -343,7 +353,7 @@ fn current_popover_prefs(app: &AppHandle) -> (bool, bool) {
     })
 }
 
-fn notify_ota_exit_blocked(app: &AppHandle) {
+pub(crate) fn notify_ota_exit_blocked(app: &AppHandle) {
     let _ = focus_main_window(app);
     if let Some(st) = app.try_state::<StudioState>() {
         let ota = st.ota_status();
@@ -885,10 +895,14 @@ fn toggle_tray_popover(
                     tracing::warn!(pinned, error = %err, "切换显示托盘浮窗时设置置顶状态失败");
                 }
                 position_popover_window(&window, is_wayland);
-                let _ = window.show();
-                let _ = window.set_focus();
-                sync_popover_visibility(app, true);
-                crate::mascot::on_popover_visibility_changed(app, true);
+                if let Err(err) = window.show() {
+                    tracing::warn!(error = %err, "切换显示托盘浮窗失败");
+                } else {
+                    let _ = window.unminimize();
+                    let _ = window.set_focus();
+                    sync_popover_visibility(app, true);
+                    crate::mascot::on_popover_visibility_changed(app, true);
+                }
             }
         }
         PopoverAction::Hide => {
@@ -937,6 +951,16 @@ fn attach_popover_window_events(
                 sync_popover_visibility(&app_for_blur, false);
                 crate::mascot::on_popover_visibility_changed(&app_for_blur, false);
             }
+        }
+        WindowEvent::CloseRequested { api, .. } => {
+            api.prevent_close();
+            let _ = popover_for_blur.hide();
+            sync_popover_visibility(&app_for_blur, false);
+            crate::mascot::on_popover_visibility_changed(&app_for_blur, false);
+        }
+        WindowEvent::Destroyed => {
+            sync_popover_visibility(&app_for_blur, false);
+            crate::mascot::on_popover_visibility_changed(&app_for_blur, false);
         }
         _ => {}
     });

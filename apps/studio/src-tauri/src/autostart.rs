@@ -361,12 +361,16 @@ pub fn resolve_linux_autostart_dir() -> Option<PathBuf> {
     )
 }
 
-/// 按 freedesktop Desktop Entry Specification 转义 `Exec=` 路径。
+/// 按 freedesktop Desktop Entry Specification 两遍转义 `Exec=` 路径（先处理引号内转义，再处理 `.desktop` 字符串层反斜杠转义）。
 #[cfg(any(target_os = "linux", test))]
 pub fn escape_desktop_exec_path(exec_path: &Path) -> String {
     let raw = exec_path.to_string_lossy();
-    let needs_quoting = raw.is_empty()
-        || raw.chars().any(|ch| {
+    let sanitized: String = raw
+        .chars()
+        .filter(|ch| !matches!(ch, '\n' | '\r' | '\0'))
+        .collect();
+    let needs_quoting = sanitized.is_empty()
+        || sanitized.chars().any(|ch| {
             ch.is_whitespace()
                 || matches!(
                     ch,
@@ -388,14 +392,15 @@ pub fn escape_desktop_exec_path(exec_path: &Path) -> String {
                         | '='
                 )
         });
-    let mut escaped = String::with_capacity(raw.len() + 8);
+    let mut escaped = String::with_capacity(sanitized.len() + 8);
     if needs_quoting {
         escaped.push('"');
     }
-    for ch in raw.chars() {
+    for ch in sanitized.chars() {
         match ch {
-            '\\' | '"' | '$' | '`' => {
-                escaped.push('\\');
+            '\\' => escaped.push_str(if needs_quoting { r"\\\\" } else { r"\\" }),
+            '"' | '$' | '`' => {
+                escaped.push_str(r"\\");
                 escaped.push(ch);
             }
             '%' => escaped.push_str("%%"),
@@ -435,11 +440,14 @@ pub fn sync_linux_autostart_in_dir(
     enabled: bool,
     exec_path: &Path,
 ) -> std::io::Result<PathBuf> {
-    if enabled && exec_path.as_os_str().is_empty() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "executable path is empty",
-        ));
+    if enabled {
+        let raw = exec_path.to_string_lossy();
+        if raw.is_empty() || raw.chars().any(|ch| matches!(ch, '\n' | '\r' | '\0')) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "executable path is empty or contains forbidden newline/NUL control characters",
+            ));
+        }
     }
     let content = enabled.then(|| render_desktop_entry(exec_path));
     atomic_sync_file(

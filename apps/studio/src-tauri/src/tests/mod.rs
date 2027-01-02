@@ -16,7 +16,10 @@ mod harness;
 #[cfg(unix)]
 mod matrix_24_seam;
 mod official_firmware;
+#[cfg(desktop)]
+mod os_audio_sync;
 mod ota;
+mod ota_guard_blackbox;
 mod peq;
 mod power_and_prefs;
 mod storage;

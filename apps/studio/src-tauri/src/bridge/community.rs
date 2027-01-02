@@ -85,6 +85,9 @@ pub struct CommunityBridge {
     credential_store: Arc<dyn CredentialStore>,
     api_base_override: Option<String>,
     cache: Mutex<CommunityCache>,
+    /// 按社区区域缓存复用 HTTP/2 连接池与 TLS 配置（认证客户端在登录/登出时自动重置）。
+    auth_clients: Mutex<HashMap<CommunityRegionDto, CommunityClient>>,
+    anon_clients: Mutex<HashMap<CommunityRegionDto, CommunityClient>>,
 }
 
 impl CommunityBridge {
@@ -108,6 +111,8 @@ impl CommunityBridge {
                 avatars: HashMap::new(),
                 avatar_order: VecDeque::new(),
             }),
+            auth_clients: Mutex::new(HashMap::new()),
+            anon_clients: Mutex::new(HashMap::new()),
         }
     }
 
@@ -115,6 +120,11 @@ impl CommunityBridge {
         &self,
         region: CommunityRegionDto,
     ) -> Result<CommunityClient, CommandError> {
+        if let Ok(guard) = self.auth_clients.lock()
+            && let Some(cached) = guard.get(&region)
+        {
+            return Ok(cached.clone());
+        }
         let mut cfg = CommunityClientConfig::for_region(region.to_community_region());
         cfg.credential_store = Some(Arc::clone(&self.credential_store));
         if let Some(base) = &self.api_base_override {
@@ -122,22 +132,41 @@ impl CommunityBridge {
             cfg.catalog_api_base = Some(base.clone());
             cfg.cdn_base = Some(base.clone());
         }
-        Ok(CommunityClient::with_config(cfg)?)
+        let client = CommunityClient::with_config(cfg)?;
+        if let Ok(mut guard) = self.auth_clients.lock() {
+            guard.insert(region, client.clone());
+        }
+        Ok(client)
     }
 
-    /// 构造无需登录的匿名官方资源客户端（复用当前社区区域与开发/测试覆写基址）。
+    /// 构造无需登录的匿名官方资源客户端（复用按区域缓存的 HTTP 连接池与开发/测试覆写基址）。
     pub(crate) fn build_anonymous_client(&self) -> Result<CommunityClient, CommandError> {
         let region = self
             .cache
             .lock()
             .map_or(CommunityRegionDto::Cn, |c| c.session.region);
+        if let Ok(guard) = self.anon_clients.lock()
+            && let Some(cached) = guard.get(&region)
+        {
+            return Ok(cached.clone());
+        }
         let mut cfg = CommunityClientConfig::for_region(region.to_community_region());
         if let Some(base) = &self.api_base_override {
             cfg.community_api_base = Some(base.clone());
             cfg.catalog_api_base = Some(base.clone());
             cfg.cdn_base = Some(base.clone());
         }
-        Ok(CommunityClient::with_config(cfg)?)
+        let client = CommunityClient::with_config(cfg)?;
+        if let Ok(mut guard) = self.anon_clients.lock() {
+            guard.insert(region, client.clone());
+        }
+        Ok(client)
+    }
+
+    fn clear_auth_clients(&self) {
+        if let Ok(mut guard) = self.auth_clients.lock() {
+            guard.clear();
+        }
     }
 
     pub(super) fn lock_cache(
@@ -320,6 +349,8 @@ impl CommunityBridge {
         let mut cache = self.lock_cache()?;
         // 无论脱敏 hint 是否碰撞，每次登录都递增 auth_epoch 并无条件清空旧账号列表与收藏缓存。
         cache.reset_for_auth_change(session.clone());
+        drop(cache);
+        self.clear_auth_clients();
         Ok(session)
     }
 
@@ -371,6 +402,7 @@ impl CommunityBridge {
             let _ = client.restore_session().await;
             let _ = client.logout().await;
         }
+        self.clear_auth_clients();
         // 仅当期间没有发生更新的 login/logout 时在 spawn_blocking 中清理 OS Keyring，避免阻塞异步工作线程或误删新账号凭据。
         if self.lock_cache()?.auth_epoch == logout_epoch {
             let store = Arc::clone(&self.credential_store);

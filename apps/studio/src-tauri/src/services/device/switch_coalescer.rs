@@ -6,7 +6,7 @@
 //! - Leader 异常取消/Drop 时由 RAII 守卫释放 `in_flight` 并唤醒等待者无缝接管，绝不死锁或泄漏。
 
 use std::future::Future;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use mm3a_protocol::InputSource;
 use serde_json::Value;
@@ -86,13 +86,15 @@ impl CommandError {
     }
 }
 
+type SharedBatchResult = Arc<OnceLock<Result<StudioSnapshotDto, CommandError>>>;
+
 #[derive(Default)]
 struct CoalescerInner {
     in_flight: bool,
     generation: u64,
+    active_target: Option<InputSource>,
     latest_target: Option<InputSource>,
-    completed_generation: u64,
-    last_result: Option<Result<StudioSnapshotDto, CommandError>>,
+    current_batch_result: Option<SharedBatchResult>,
 }
 
 /// 进程内单飞 latest-wins 输入源切换调度器。
@@ -103,8 +105,14 @@ pub(crate) struct InputSwitchCoalescer {
 }
 
 enum JoinDecision {
-    BecomeLeader { target: InputSource, batch_gen: u64 },
-    Wait { my_gen: u64 },
+    BecomeLeader {
+        target: InputSource,
+        batch_gen: u64,
+        batch_result: SharedBatchResult,
+    },
+    Wait {
+        batch_result: SharedBatchResult,
+    },
     AlreadyCompleted(Box<Result<StudioSnapshotDto, CommandError>>),
 }
 
@@ -119,6 +127,13 @@ impl Drop for LeaderGuard<'_> {
             return;
         }
         if let Ok(mut guard) = self.coalescer.state.lock() {
+            // Leader 被取消时若尚无更新目标覆盖，必须把正在执行但未落定的目标还回 `latest_target`，
+            // 防止被唤醒的早期等待者误用自己已过时的 `requested` 目标覆盖新意图。
+            if guard.latest_target.is_none() {
+                guard.latest_target = guard.active_target.take();
+            } else {
+                guard.active_target = None;
+            }
             guard.in_flight = false;
         }
         self.coalescer.notify.notify_waiters();
@@ -154,7 +169,7 @@ impl InputSwitchCoalescer {
         R: FnMut(CommandError) -> Rfut,
         Rfut: Future<Output = ()>,
     {
-        let mut registered_gen: Option<u64> = None;
+        let mut joined_batch: Option<SharedBatchResult> = None;
 
         loop {
             let notified = self.notify.notified();
@@ -166,35 +181,53 @@ impl InputSwitchCoalescer {
                     .lock()
                     .map_err(|_| CommandError::internal("输入源切换合并器状态锁已损坏"))?;
 
-                if let Some(my_gen) = registered_gen {
-                    if guard.completed_generation >= my_gen {
-                        let result = guard.last_result.clone().unwrap_or_else(|| {
-                            Err(CommandError::internal("输入源切换合并器缺少完成结果"))
-                        });
-                        JoinDecision::AlreadyCompleted(Box::new(result))
+                if let Some(ref batch_slot) = joined_batch {
+                    if let Some(result) = batch_slot.get() {
+                        JoinDecision::AlreadyCompleted(Box::new(result.clone()))
                     } else if guard.in_flight {
                         notified.as_mut().enable();
-                        JoinDecision::Wait { my_gen }
+                        JoinDecision::Wait {
+                            batch_result: Arc::clone(batch_slot),
+                        }
                     } else {
-                        // 原 leader 提前取消后由唤醒的等待者无缝接管剩余最新目标。
+                        // 原 leader 提前取消后由唤醒的等待者无缝接管剩余最新目标，复用同一批次结果槽位。
                         let target = guard.latest_target.take().unwrap_or(requested);
                         guard.in_flight = true;
+                        guard.active_target = Some(target);
                         let batch_gen = guard.generation;
-                        JoinDecision::BecomeLeader { target, batch_gen }
+                        let batch_result = guard
+                            .current_batch_result
+                            .clone()
+                            .unwrap_or_else(|| Arc::clone(batch_slot));
+                        guard.current_batch_result = Some(Arc::clone(&batch_result));
+                        JoinDecision::BecomeLeader {
+                            target,
+                            batch_gen,
+                            batch_result,
+                        }
                     }
                 } else {
                     guard.generation = guard.generation.saturating_add(1);
                     let my_gen = guard.generation;
                     if guard.in_flight {
                         guard.latest_target = Some(requested);
+                        let batch_result = guard
+                            .current_batch_result
+                            .clone()
+                            .unwrap_or_else(|| Arc::new(OnceLock::new()));
+                        guard.current_batch_result = Some(Arc::clone(&batch_result));
                         notified.as_mut().enable();
-                        JoinDecision::Wait { my_gen }
+                        JoinDecision::Wait { batch_result }
                     } else {
+                        let batch_result = Arc::new(OnceLock::new());
                         guard.in_flight = true;
+                        guard.active_target = Some(requested);
                         guard.latest_target = None;
+                        guard.current_batch_result = Some(Arc::clone(&batch_result));
                         JoinDecision::BecomeLeader {
                             target: requested,
                             batch_gen: my_gen,
+                            batch_result,
                         }
                     }
                 }
@@ -202,18 +235,20 @@ impl InputSwitchCoalescer {
 
             match decision {
                 JoinDecision::AlreadyCompleted(res) => return *res,
-                JoinDecision::Wait { my_gen } => {
-                    registered_gen = Some(my_gen);
+                JoinDecision::Wait { batch_result } => {
+                    joined_batch = Some(batch_result);
                     notified.await;
                 }
                 JoinDecision::BecomeLeader {
                     mut target,
                     mut batch_gen,
+                    batch_result,
                 } => {
                     return self
                         .drive_as_leader(
                             &mut target,
                             &mut batch_gen,
+                            &batch_result,
                             &mut execute,
                             &mut on_intermediate_error,
                         )
@@ -227,6 +262,7 @@ impl InputSwitchCoalescer {
         &self,
         target: &mut InputSource,
         batch_gen: &mut u64,
+        batch_result: &SharedBatchResult,
         execute: &mut F,
         on_intermediate_error: &mut R,
     ) -> Result<StudioSnapshotDto, CommandError>
@@ -252,9 +288,10 @@ impl InputSwitchCoalescer {
                 if let Err(ref err) = res
                     && is_fatal_switch_error(err)
                 {
+                    guard.active_target = None;
                     guard.latest_target = None;
-                    guard.completed_generation = guard.generation;
-                    guard.last_result = Some(res.clone());
+                    guard.current_batch_result = None;
+                    let _ = batch_result.set(res.clone());
                     guard.in_flight = false;
                     leader_guard.armed = false;
                     drop(guard);
@@ -264,10 +301,12 @@ impl InputSwitchCoalescer {
 
                 if let Some(pending) = guard.latest_target.take() {
                     *batch_gen = guard.generation;
+                    guard.active_target = Some(pending);
                     Some(pending)
                 } else {
-                    guard.completed_generation = (*batch_gen).max(guard.completed_generation);
-                    guard.last_result = Some(res.clone());
+                    guard.active_target = None;
+                    guard.current_batch_result = None;
+                    let _ = batch_result.set(res.clone());
                     guard.in_flight = false;
                     leader_guard.armed = false;
                     None

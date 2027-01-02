@@ -6,6 +6,10 @@
 //! - ADR-005 硬件防变砖硬门禁：BLE `FF15` OTA 活动期间（握手/流式传输/≥5 s 保连期）严禁下载安装或重启应用，
 //!   立即返回稳定错误码 `OTA_IN_PROGRESS_BLOCKED`。
 
+#[cfg(desktop)]
+use std::sync::Arc;
+#[cfg(desktop)]
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use reqwest::redirect::Policy as RedirectPolicy;
@@ -29,9 +33,9 @@ use crate::updater_source::{
 
 /// 目标 GitHub Releases 仓库标识。
 pub const GITHUB_REPO: &str = "awsl1414/mm3a-studio";
-/// GitHub Releases 列表查询端点（含 Pre-release，最新 10 条）。
+/// GitHub Releases 列表查询端点（含 Pre-release，最新 50 条，防止连续 RC 挤出最新稳定版）。
 pub const GITHUB_RELEASES_API_URL: &str =
-    "https://api.github.com/repos/awsl1414/mm3a-studio/releases?per_page=10";
+    "https://api.github.com/repos/awsl1414/mm3a-studio/releases?per_page=50";
 /// GitHub Releases 网页兜底入口。
 pub const GITHUB_RELEASES_PAGE_URL: &str = "https://github.com/awsl1414/mm3a-studio/releases";
 /// 桌面端流式下载与安装进度事件名。
@@ -154,14 +158,34 @@ struct UpdaterRuntimeInner {
     pending_manifest_url: Option<String>,
     pending_version: Option<String>,
     ready_to_restart: bool,
-    #[cfg(desktop)]
-    installing: bool,
 }
 
 /// 应用自升级运行时状态（使用 `tokio::sync::Mutex`，严禁持有 `std::sync::Mutex` 跨越网络或磁盘 I/O）。
 #[derive(Debug, Default)]
 pub struct AppUpdaterRuntimeState {
     inner: Mutex<UpdaterRuntimeInner>,
+    #[cfg(desktop)]
+    installing: Arc<AtomicBool>,
+}
+
+#[cfg(desktop)]
+struct InstallingGuard(Arc<AtomicBool>);
+
+#[cfg(desktop)]
+impl Drop for InstallingGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+#[cfg(desktop)]
+impl AppUpdaterRuntimeState {
+    fn try_acquire_installing_guard(&self) -> Option<InstallingGuard> {
+        self.installing
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .ok()
+            .map(|_| InstallingGuard(Arc::clone(&self.installing)))
+    }
 }
 
 fn now_unix_ms() -> u64 {
@@ -180,26 +204,90 @@ pub fn ensure_not_in_ota(state: &StudioState, action: &'static str) -> Result<()
     Ok(())
 }
 
+fn contains_shell_or_control_chars(raw: &str, reject_query_amp_and_percent: bool) -> bool {
+    raw.chars().any(|ch| {
+        ch.is_control()
+            || ch.is_whitespace()
+            || matches!(
+                ch,
+                '|' | '^' | '!' | '<' | '>' | '(' | ')' | '"' | '\'' | '`' | ';' | '$' | '\\'
+            )
+            || (reject_query_amp_and_percent && matches!(ch, '&' | '%' | ','))
+    })
+}
+
+fn validate_github_repo_path_and_chars(host_lower: &str, parsed: &Url) -> Result<(), CommandError> {
+    let path = parsed.path();
+    let expected_repo_prefix = format!("/{GITHUB_REPO}");
+    let expected_api_prefix = format!("/repos/{GITHUB_REPO}/");
+    if host_lower == "github.com" {
+        if path != expected_repo_prefix && !path.starts_with(&format!("{expected_repo_prefix}/")) {
+            return Err(CommandError::invalid_args(
+                "GitHub 更新链接必须指向官方 awsl1414/mm3a-studio 仓库",
+                Some(json!({ "reason": "app_update_url_rejected", "host": host_lower })),
+            ));
+        }
+        if contains_shell_or_control_chars(parsed.as_str(), true) {
+            return Err(CommandError::invalid_args(
+                "GitHub 页面链接包含不允许的特殊元字符",
+                Some(json!({
+                    "reason": "app_update_url_rejected",
+                    "detail": "forbidden_url_characters",
+                })),
+            ));
+        }
+    }
+    if host_lower == "api.github.com" {
+        if !path.starts_with(&expected_api_prefix) {
+            return Err(CommandError::invalid_args(
+                "GitHub API 更新链接必须指向官方 awsl1414/mm3a-studio 仓库",
+                Some(json!({ "reason": "app_update_url_rejected", "host": host_lower })),
+            ));
+        }
+        if contains_shell_or_control_chars(parsed.as_str(), true) {
+            return Err(CommandError::invalid_args(
+                "GitHub API 更新链接包含不允许的特殊元字符",
+                Some(json!({
+                    "reason": "app_update_url_rejected",
+                    "detail": "forbidden_url_characters",
+                })),
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// 严格校验更新请求或跳转 URL：仅允许默认端口 HTTPS 且主机位于官方 GitHub 白名单内。
 pub fn validate_allowed_update_url(raw: &str) -> Result<Url, CommandError> {
     let trimmed = raw.trim();
+    if contains_shell_or_control_chars(trimmed, false) {
+        return Err(CommandError::invalid_args(
+            "更新链接包含非法控制字符或命令注入元字符",
+            Some(json!({
+                "reason": "app_update_url_rejected",
+                "detail": "forbidden_url_characters",
+            })),
+        ));
+    }
     let parsed = Url::parse(trimmed).map_err(|err| {
         CommandError::invalid_args(
             format!("更新链接格式无效：{err}"),
-            Some(json!({
-                "reason": "app_update_url_rejected",
-                "detail": "malformed_url",
-            })),
+            Some(json!({ "reason": "app_update_url_rejected", "detail": "malformed_url" })),
         )
     })?;
-
+    if contains_shell_or_control_chars(parsed.as_str(), false) {
+        return Err(CommandError::invalid_args(
+            "规范化后的更新链接包含非法字符",
+            Some(json!({
+                "reason": "app_update_url_rejected",
+                "detail": "forbidden_url_characters",
+            })),
+        ));
+    }
     if parsed.scheme() != "https" {
         return Err(CommandError::invalid_args(
             "更新链接仅允许使用 HTTPS 协议",
-            Some(json!({
-                "reason": "app_update_url_rejected",
-                "detail": "non_https_scheme",
-            })),
+            Some(json!({ "reason": "app_update_url_rejected", "detail": "non_https_scheme" })),
         ));
     }
     if !parsed.username().is_empty() || parsed.password().is_some() {
@@ -214,58 +302,53 @@ pub fn validate_allowed_update_url(raw: &str) -> Result<Url, CommandError> {
     if parsed.port().is_some() {
         return Err(CommandError::invalid_args(
             "更新链接不允许指定非标准端口",
-            Some(json!({
-                "reason": "app_update_url_rejected",
-                "detail": "non_default_port",
-            })),
+            Some(json!({ "reason": "app_update_url_rejected", "detail": "non_default_port" })),
         ));
     }
-
     let Some(host) = parsed.host_str() else {
         return Err(CommandError::invalid_args(
             "更新链接缺少有效主机名",
-            Some(json!({
-                "reason": "app_update_url_rejected",
-                "detail": "missing_host",
-            })),
+            Some(json!({ "reason": "app_update_url_rejected", "detail": "missing_host" })),
         ));
     };
     let host_lower = host.to_ascii_lowercase();
     if !ALLOWED_UPDATE_HOSTS.contains(&host_lower.as_str()) {
         return Err(CommandError::invalid_args(
             format!("更新链接主机 `{host_lower}` 不在官方 GitHub 白名单内"),
+            Some(json!({ "reason": "app_update_url_rejected", "host": host_lower })),
+        ));
+    }
+    validate_github_repo_path_and_chars(&host_lower, &parsed)?;
+    Ok(parsed)
+}
+
+/// 面向系统浏览器打开的额外严格校验：拒绝任意命令分隔/环境变量展开字符，且仅允许官方仓库发布页或下载直链。
+pub fn validate_browser_open_update_url(raw: &str) -> Result<Url, CommandError> {
+    let parsed = validate_allowed_update_url(raw)?;
+    if contains_shell_or_control_chars(parsed.as_str(), true) {
+        return Err(CommandError::invalid_args(
+            "待打开的更新链接包含非法命令分隔符或展开字符",
             Some(json!({
                 "reason": "app_update_url_rejected",
-                "host": host_lower,
+                "detail": "forbidden_url_characters",
             })),
         ));
     }
-
-    let path = parsed.path();
-    let expected_repo_prefix = format!("/{GITHUB_REPO}");
-    let expected_api_prefix = format!("/repos/{GITHUB_REPO}/");
-    if host_lower == "github.com"
-        && path != expected_repo_prefix
-        && !path.starts_with(&format!("{expected_repo_prefix}/"))
+    if parsed.host_str().is_some_and(|h| {
+        h.eq_ignore_ascii_case("objects.githubusercontent.com")
+            || h.eq_ignore_ascii_case("release-assets.githubusercontent.com")
+    }) && !parsed
+        .path()
+        .starts_with("/github-production-release-asset-")
     {
         return Err(CommandError::invalid_args(
-            "GitHub 更新链接必须指向官方 awsl1414/mm3a-studio 仓库",
+            "GitHub 资产下载链接路径不符合官方 Release 资产规范",
             Some(json!({
                 "reason": "app_update_url_rejected",
-                "host": host_lower,
+                "detail": "invalid_asset_path",
             })),
         ));
     }
-    if host_lower == "api.github.com" && !path.starts_with(&expected_api_prefix) {
-        return Err(CommandError::invalid_args(
-            "GitHub API 更新链接必须指向官方 awsl1414/mm3a-studio 仓库",
-            Some(json!({
-                "reason": "app_update_url_rejected",
-                "host": host_lower,
-            })),
-        ));
-    }
-
     Ok(parsed)
 }
 
@@ -627,16 +710,16 @@ pub async fn download_and_install_app_update(
 
     #[cfg(desktop)]
     {
+        let Some(_installing_guard) = updater_state.try_acquire_installing_guard() else {
+            return Err(CommandError::invalid_args(
+                "已有应用更新下载安装任务正在进行中",
+                Some(json!({
+                    "reason": "app_update_in_progress",
+                })),
+            ));
+        };
         let manifest_url = {
-            let mut inner = updater_state.inner.lock().await;
-            if inner.installing {
-                return Err(CommandError::invalid_args(
-                    "已有应用更新下载安装任务正在进行中",
-                    Some(json!({
-                        "reason": "app_update_in_progress",
-                    })),
-                ));
-            }
+            let inner = updater_state.inner.lock().await;
             let Some(url) = inner.pending_manifest_url.clone() else {
                 return Err(CommandError::invalid_args(
                     "当前版本暂未提供自动更新包，请先检查更新或前往发布页下载",
@@ -645,14 +728,12 @@ pub async fn download_and_install_app_update(
                     })),
                 ));
             };
-            inner.installing = true;
             url
         };
 
         let install_res = execute_desktop_download_and_install(app, state, &manifest_url).await;
 
         let mut inner = updater_state.inner.lock().await;
-        inner.installing = false;
         match install_res {
             Ok(installed_version) => {
                 inner.ready_to_restart = true;
@@ -758,6 +839,7 @@ async fn execute_desktop_download_and_install(
         })?;
 
     ensure_not_in_ota(state, "install_app_update")?;
+    let _ = validate_allowed_update_url(update.download_url.as_str())?;
 
     let target_version = update.version.clone();
     let app_for_progress = app.clone();
@@ -812,8 +894,9 @@ async fn execute_desktop_download_and_install(
         Some(100),
     );
 
-    update
-        .install(bytes)
+    tokio::task::spawn_blocking(move || update.install(bytes))
+        .await
+        .map_err(|err| CommandError::internal(format!("异步安装应用更新包任务异常：{err}")))?
         .map_err(|err| CommandError::internal(format!("安装已验签应用更新包失败：{err}")))?;
 
     Ok(target_version)
@@ -854,49 +937,98 @@ pub async fn restart_to_apply_update(
     }
 }
 
+/// 在桌面端直接调用系统原生打开器（Windows 经 `ShellExecuteW` 零 `cmd.exe` 壳解析，彻底杜绝命令注入）。
+#[cfg(desktop)]
+pub(crate) fn open_url_with_os_browser(url_str: &str) -> std::io::Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::process::{Command, Stdio};
+        Command::new("xdg-open")
+            .arg(url_str)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        use std::process::{Command, Stdio};
+        Command::new("open")
+            .arg(url_str)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+        Ok(())
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::ffi::OsStr;
+        use std::os::windows::ffi::OsStrExt;
+        use std::ptr;
+
+        #[link(name = "shell32")]
+        #[allow(unsafe_code)]
+        unsafe extern "system" {
+            fn ShellExecuteW(
+                hwnd: *mut std::ffi::c_void,
+                lp_operation: *const u16,
+                lp_file: *const u16,
+                lp_parameters: *const u16,
+                lp_directory: *const u16,
+                n_show_cmd: i32,
+            ) -> isize;
+        }
+
+        const SW_SHOWNORMAL: i32 = 1;
+        let verb: Vec<u16> = OsStr::new("open")
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let target: Vec<u16> = OsStr::new(url_str)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        // SAFETY: `verb` and `target` are NUL-terminated UTF-16 slices live across the FFI call;
+        // null optional pointers follow Win32 `ShellExecuteW` contract and never spawn `cmd.exe`.
+        #[allow(unsafe_code)]
+        let status = unsafe {
+            ShellExecuteW(
+                ptr::null_mut(),
+                verb.as_ptr(),
+                target.as_ptr(),
+                ptr::null(),
+                ptr::null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        if status <= 32 {
+            return Err(std::io::Error::other(format!(
+                "ShellExecuteW failed with status code {status}"
+            )));
+        }
+        Ok(())
+    }
+}
+
 /// 通过操作系统默认浏览器安全打开经白名单校验的 GitHub Release / APK 下载链接。
 pub fn open_app_update_url_blocking(raw_url: &str) -> Result<String, CommandError> {
-    let validated = validate_allowed_update_url(raw_url)?;
+    let validated = validate_browser_open_update_url(raw_url)?;
     let url_str = validated.as_str();
 
     #[cfg(desktop)]
-    {
-        use std::process::{Command, Stdio};
-
-        #[cfg(target_os = "linux")]
-        let spawn_result = Command::new("xdg-open")
-            .arg(url_str)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn();
-
-        #[cfg(target_os = "macos")]
-        let spawn_result = Command::new("open")
-            .arg(url_str)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn();
-
-        #[cfg(target_os = "windows")]
-        let spawn_result = Command::new("cmd")
-            .args(["/C", "start", "", url_str])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn();
-
-        spawn_result.map_err(|err| {
-            CommandError::transport_io(
-                format!("无法调用系统浏览器打开更新页面 `{url_str}`：{err}"),
-                Some(json!({
-                    "reason": "app_update_open_url_failed",
-                    "url": url_str,
-                })),
-            )
-        })?;
-    }
+    open_url_with_os_browser(url_str).map_err(|err| {
+        CommandError::transport_io(
+            format!("无法调用系统浏览器打开更新页面 `{url_str}`：{err}"),
+            Some(json!({
+                "reason": "app_update_open_url_failed",
+                "url": url_str,
+            })),
+        )
+    })?;
 
     Ok(url_str.to_owned())
 }

@@ -61,6 +61,14 @@ impl StudioState {
     pub fn set_bt_game_mode(&self, enabled: bool) -> Result<StudioSnapshotDto, CommandError> {
         self.begin_control_write("set_bt_game_mode")?;
         self.mutate_connected(|snap| {
+            if !snap.capabilities.supports_hid_snapshot && !snap.capabilities.supports_ble_gaia_f31
+            {
+                return Err(CommandError::unsupported_capability(
+                    "bt_game_mode",
+                    FirmwareTrack::V2Full,
+                    snap.firmware_track,
+                ));
+            }
             snap.bt_game_mode = enabled;
             if let Some(vu) = &mut snap.vu {
                 vu.bt_game_mode = Some(enabled);
@@ -107,7 +115,7 @@ impl StudioState {
                 && !snap.capabilities.supports_ble_gaia_f31
             {
                 return Err(CommandError::unsupported_capability(
-                    "boot_default_input",
+                    "usb_keepalive",
                     FirmwareTrack::V2Full,
                     snap.firmware_track,
                 ));
@@ -326,11 +334,12 @@ impl StudioState {
                     )
                     .await
                 {
-                    Ok(_) => {
+                    Ok((_, val)) => {
                         self.set_daemon_reachable(true);
+                        let cfg = decode_daemon_boot_config(val, "device.set_boot_config")?;
                         self.mark_connected_and_mutate(true, |snap| {
-                            snap.boot_config.boot_default_source = boot_default_source;
-                            snap.sync_boot_flags();
+                            snap.boot_config = cfg;
+                            snap.prompt_tone_muted = cfg.prompt_tone_muted;
                         })
                     }
                     Err(err) => {
@@ -382,10 +391,24 @@ impl StudioState {
         record_user_control_op();
         let proto_mode = PersistenceMode::from_bool(persist);
         let flags_val = if enabled { V2_FLAG_USB_KEEPALIVE } else { 0 };
-        let boot_default_source = self.lock()?.boot_config.boot_default_source;
+        let (snap_connected, cached_boot_default) = {
+            let guard = self.lock()?;
+            (guard.connected, guard.boot_config.boot_default_source)
+        };
+        #[cfg(not(desktop))]
+        let _ = snap_connected;
         match self.resolve_active_backend().await {
             #[cfg(desktop)]
             ActiveBackend::Daemon(daemon) => {
+                // `HID 0x29`/`F31 op 0x09` 会覆写 byte 0 `boot_default_source`，在线会话写入前先从守护进程读取最新值防止旧缓存误清开机默认源。
+                let boot_default_source = if snap_connected {
+                    match daemon.snapshot().await {
+                        Ok((_, live)) => live.boot_default_source,
+                        Err(_) => cached_boot_default,
+                    }
+                } else {
+                    cached_boot_default
+                };
                 match daemon
                     .call_value(
                         RpcMethod::DeviceSetBootConfig,
@@ -409,9 +432,13 @@ impl StudioState {
                     }
                     Err(err) => {
                         if let Some(ctrl) = self.fallback_on_daemon_error(&err).await {
+                            let live_boot_default = ctrl
+                                .read_boot_config()
+                                .await
+                                .map_or(boot_default_source, |c| c.boot_default_source);
                             let cfg = ctrl
                                 .set_boot_config_with_persistence(
-                                    boot_default_source,
+                                    live_boot_default,
                                     V2_FLAG_USB_KEEPALIVE,
                                     flags_val,
                                     proto_mode,
@@ -427,6 +454,10 @@ impl StudioState {
                 }
             }
             ActiveBackend::Controller(ctrl) => {
+                let boot_default_source = ctrl
+                    .read_boot_config()
+                    .await
+                    .map_or(cached_boot_default, |c| c.boot_default_source);
                 let cfg = ctrl
                     .set_boot_config_with_persistence(
                         boot_default_source,

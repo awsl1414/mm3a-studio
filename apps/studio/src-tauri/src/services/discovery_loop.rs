@@ -26,7 +26,7 @@ pub(crate) use crate::services::discovery_signal::{
 pub(crate) use crate::services::discovery_signal::{
     clear_input_switch_handoff_reattach, clear_proactive_ble_discovery,
     request_input_switch_handoff_reattach, reset_disconnected_ble_scan_backoff,
-    schedule_proactive_ble_discovery_after,
+    schedule_input_switch_expiry_check, schedule_proactive_ble_discovery_after,
 };
 
 #[cfg(all(unix, desktop, test))]
@@ -207,10 +207,24 @@ enum DaemonWaitOutcome<E> {
     Event(E),
 }
 
-/// 守护进程在线期间的事件订阅会话：返回 `true` 表示收到关闭信号需终止外层循环，`false` 表示连接断开。
 #[cfg(desktop)]
-async fn run_daemon_event_session<F, Fut, G, V>(
-    client: &mut mm3a_daemon::DaemonClient,
+struct AbortTaskOnDrop(tokio::task::JoinHandle<()>);
+
+#[cfg(desktop)]
+impl Drop for AbortTaskOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// 守护进程在线期间的事件订阅会话：返回 `true` 表示收到关闭信号需终止外层循环，`false` 表示连接断开。
+///
+/// 通过独立子任务顺序读取 `DaemonClient::next_event()` 并经取消安全的 `mpsc::Receiver` 转发，
+/// 彻底避免 `tokio::select!` 中途取消半帧 NDJSON 读取导致帧错位或假断连；
+/// 同时在进入会话与每次 `HandoffTick` 无条件消费到期标志，杜绝 `Duration::ZERO` 忙等死循环。
+#[cfg(desktop)]
+pub(crate) async fn run_daemon_event_session<F, Fut, G, V>(
+    mut client: mm3a_daemon::DaemonClient,
     is_ota_active: &G,
     is_any_window_visible: &V,
     on_refresh: &mut F,
@@ -224,6 +238,27 @@ where
     F: FnMut(bool) -> Fut,
     Fut: std::future::Future<Output = PollTransportState>,
 {
+    // 守护进程在线期间由守护进程独占原生 BLE 发现，清空进程内主动补扫预约防止到期 0 ms 忙旋。
+    handoff_signal.clear_proactive_ble();
+
+    let (evt_tx, mut evt_rx) = tokio::sync::mpsc::channel(64);
+    let _reader_guard = AbortTaskOnDrop(tokio::spawn(async move {
+        loop {
+            match client.next_event().await {
+                Ok(Some(evt)) => {
+                    if evt_tx.send(Ok(evt)).await.is_err() {
+                        break;
+                    }
+                }
+                Ok(None) => break,
+                Err(err) => {
+                    let _ = evt_tx.send(Err(err)).await;
+                    break;
+                }
+            }
+        }
+    }));
+
     let mut last_transport = if is_ota_active() {
         PollTransportState::Disconnected
     } else {
@@ -243,7 +278,7 @@ where
                 }
                 () = wake_fut => DaemonWaitOutcome::HandoffTick,
                 () = tokio::time::sleep(wait) => DaemonWaitOutcome::HandoffTick,
-                evt = client.next_event() => DaemonWaitOutcome::Event(evt),
+                evt = evt_rx.recv() => DaemonWaitOutcome::Event(evt),
             },
             (Some(rx), None) => tokio::select! {
                 changed = rx.changed() => {
@@ -254,28 +289,31 @@ where
                     }
                 }
                 () = wake_fut => DaemonWaitOutcome::HandoffTick,
-                evt = client.next_event() => DaemonWaitOutcome::Event(evt),
+                evt = evt_rx.recv() => DaemonWaitOutcome::Event(evt),
             },
             (None, Some(wait)) => tokio::select! {
                 () = wake_fut => DaemonWaitOutcome::HandoffTick,
                 () = tokio::time::sleep(wait) => DaemonWaitOutcome::HandoffTick,
-                evt = client.next_event() => DaemonWaitOutcome::Event(evt),
+                evt = evt_rx.recv() => DaemonWaitOutcome::Event(evt),
             },
             (None, None) => tokio::select! {
                 () = wake_fut => DaemonWaitOutcome::HandoffTick,
-                evt = client.next_event() => DaemonWaitOutcome::Event(evt),
+                evt = evt_rx.recv() => DaemonWaitOutcome::Event(evt),
             },
         };
         match outcome {
             DaemonWaitOutcome::Shutdown => return true,
             DaemonWaitOutcome::HandoffTick => {
+                // 必须在 OTA 门控判断前无条件消费全部到期信号，避免 OTA 期间 `next_wake_delay()` 恒返 0 ms 忙旋。
                 let resumed = handoff_signal.take_foreground_resume();
                 let _ = handoff_signal.take_ble_scan_backoff_reset();
-                if !is_ota_active() && (resumed || handoff_signal.take_expiry_check_due()) {
+                let _ = handoff_signal.take_due_proactive_ble_scan();
+                let expiry_due = handoff_signal.take_expiry_check_due();
+                if !is_ota_active() && (resumed || expiry_due) {
                     last_transport = on_refresh(false).await;
                 }
             }
-            DaemonWaitOutcome::Event(Ok(Some(evt)))
+            DaemonWaitOutcome::Event(Some(Ok(evt)))
                 if matches!(
                     evt.topic,
                     EventTopic::DeviceSnapshotUpdated | EventTopic::DeviceConnectionChanged
@@ -288,8 +326,8 @@ where
                     last_transport = on_refresh(false).await;
                 }
             }
-            DaemonWaitOutcome::Event(Ok(Some(_))) => {}
-            DaemonWaitOutcome::Event(Ok(None) | Err(_)) => return false,
+            DaemonWaitOutcome::Event(Some(Ok(_))) => {}
+            DaemonWaitOutcome::Event(None | Some(Err(_))) => return false,
         }
     }
 }
@@ -476,7 +514,7 @@ pub(crate) async fn run_host_connection_loop_with_handoff<F, Fut, G, V, B, P>(
                 .is_ok()
             {
                 let should_stop = run_daemon_event_session(
-                    &mut client,
+                    client,
                     &is_ota_active,
                     &is_any_window_visible,
                     &mut on_refresh,

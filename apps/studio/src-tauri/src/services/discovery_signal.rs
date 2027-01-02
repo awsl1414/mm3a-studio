@@ -103,7 +103,7 @@ impl BleScanBackoff {
 pub(crate) struct HandoffSignal {
     origin: Instant,
     reattach_until_ms: AtomicU64,
-    expiry_check_pending: AtomicBool,
+    expiry_check_due_ms: AtomicU64,
     proactive_ble_due_ms: AtomicU64,
     foreground_resume_pending: AtomicBool,
     ble_scan_backoff_reset_pending: AtomicBool,
@@ -116,7 +116,7 @@ impl HandoffSignal {
         Self {
             origin: Instant::now(),
             reattach_until_ms: AtomicU64::new(0),
-            expiry_check_pending: AtomicBool::new(false),
+            expiry_check_due_ms: AtomicU64::new(0),
             proactive_ble_due_ms: AtomicU64::new(0),
             foreground_resume_pending: AtomicBool::new(false),
             ble_scan_backoff_reset_pending: AtomicBool::new(false),
@@ -135,13 +135,25 @@ impl HandoffSignal {
         }
         let deadline = self.now_ms().saturating_add(grace_remaining_ms).max(1);
         self.reattach_until_ms.fetch_max(deadline, Ordering::AcqRel);
-        self.expiry_check_pending.store(true, Ordering::Release);
+        self.expiry_check_due_ms
+            .fetch_max(deadline, Ordering::AcqRel);
+        self.wake.notify_one();
+    }
+
+    /// 预约一次切源宽限期到期后的单次对账刷新（无需在宽限期内 300 ms 快速轮询）。
+    pub(crate) fn schedule_expiry_check_after(&self, grace_remaining_ms: u64) {
+        if grace_remaining_ms == 0 {
+            return;
+        }
+        let deadline = self.now_ms().saturating_add(grace_remaining_ms).max(1);
+        self.expiry_check_due_ms
+            .fetch_max(deadline, Ordering::AcqRel);
         self.wake.notify_one();
     }
 
     pub(crate) fn clear_reattach(&self) {
         self.reattach_until_ms.store(0, Ordering::Release);
-        self.expiry_check_pending.store(false, Ordering::Release);
+        self.expiry_check_due_ms.store(0, Ordering::Release);
     }
 
     pub(crate) fn schedule_proactive_ble_after(&self, delay_ms: u64) {
@@ -203,7 +215,7 @@ impl HandoffSignal {
     pub(crate) fn has_pending_wake_work(&self) -> bool {
         self.foreground_resume_pending.load(Ordering::Acquire)
             || self.ble_scan_backoff_reset_pending.load(Ordering::Acquire)
-            || self.expiry_check_pending.load(Ordering::Acquire)
+            || self.expiry_check_due_ms.load(Ordering::Acquire) > 0
             || self.proactive_ble_due_ms.load(Ordering::Acquire) > 0
             || self.is_reattach_active()
     }
@@ -214,11 +226,25 @@ impl HandoffSignal {
     }
 
     pub(crate) fn take_expiry_check_due(&self) -> bool {
-        let until = self.reattach_until_ms.load(Ordering::Acquire);
-        if (until == 0 || self.now_ms() >= until)
-            && self.expiry_check_pending.swap(false, Ordering::AcqRel)
+        let due = self.expiry_check_due_ms.load(Ordering::Acquire);
+        if due == 0 || self.now_ms() < due {
+            return false;
+        }
+        // CAS 消费到期时间戳：若并发 `request_reattach` 已推迟截止时刻则失败返回 `false`，绝不误清新预约。
+        if self
+            .expiry_check_due_ms
+            .compare_exchange(due, 0, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
         {
-            self.reattach_until_ms.store(0, Ordering::Release);
+            let until = self.reattach_until_ms.load(Ordering::Acquire);
+            if until > 0 && until <= due {
+                let _ = self.reattach_until_ms.compare_exchange(
+                    until,
+                    0,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                );
+            }
             true
         } else {
             false
@@ -247,8 +273,18 @@ impl HandoffSignal {
             let poll_ms = u64::try_from(poll_interval.as_millis())
                 .unwrap_or(HANDOFF_REATTACH_POLL_INTERVAL_MS);
             earliest_ms = Some(poll_ms.min(to_expiry).max(1));
-        } else if self.expiry_check_pending.load(Ordering::Acquire) {
-            earliest_ms = Some(0);
+        }
+
+        let expiry_due = self.expiry_check_due_ms.load(Ordering::Acquire);
+        if expiry_due > 0 {
+            let wait = if expiry_due > now {
+                expiry_due
+                    .saturating_sub(now)
+                    .saturating_add(HANDOFF_EXPIRY_WAKE_PADDING_MS)
+            } else {
+                0
+            };
+            earliest_ms = Some(earliest_ms.map_or(wait, |cur| cur.min(wait)));
         }
 
         let ble_due = self.proactive_ble_due_ms.load(Ordering::Acquire);
@@ -275,6 +311,14 @@ pub(crate) fn global_handoff_signal() -> &'static HandoffSignal {
 pub(crate) fn request_input_switch_handoff_reattach(grace_remaining_ms: u64) {
     #[cfg(desktop)]
     global_handoff_signal().request_reattach(grace_remaining_ms);
+    #[cfg(not(desktop))]
+    let _ = grace_remaining_ms;
+}
+
+/// 预约切源宽限期到期后的单次状态核验（用于双链切源等无需 300 ms 轮询的场景）。
+pub(crate) fn schedule_input_switch_expiry_check(grace_remaining_ms: u64) {
+    #[cfg(desktop)]
+    global_handoff_signal().schedule_expiry_check_after(grace_remaining_ms);
     #[cfg(not(desktop))]
     let _ = grace_remaining_ms;
 }

@@ -6,11 +6,13 @@
 
 #[cfg(target_os = "ios")]
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 #[cfg(target_os = "ios")]
 use mm3a_core::Mm3aController;
+#[cfg(target_os = "ios")]
+use mm3a_transport::BleTransport;
 #[cfg(target_os = "ios")]
 use tauri::Manager;
 use tokio::sync::Notify;
@@ -77,6 +79,7 @@ pub(crate) const fn should_spawn_mobile_ble_monitor(has_backend: bool) -> bool {
 #[derive(Debug, Default)]
 pub(crate) struct MobileMonitorGate {
     backgrounded: AtomicBool,
+    resume_epoch: AtomicU64,
     foreground_notify: Notify,
 }
 
@@ -90,9 +93,14 @@ impl MobileMonitorGate {
         self.backgrounded.load(Ordering::Acquire)
     }
 
+    pub(crate) fn resume_epoch(&self) -> u64 {
+        self.resume_epoch.load(Ordering::Acquire)
+    }
+
     pub(crate) fn set_backgrounded(&self, backgrounded: bool) {
         let was_backgrounded = self.backgrounded.swap(backgrounded, Ordering::AcqRel);
         if was_backgrounded && !backgrounded {
+            self.resume_epoch.fetch_add(1, Ordering::AcqRel);
             self.foreground_notify.notify_waiters();
         }
     }
@@ -100,6 +108,9 @@ impl MobileMonitorGate {
     pub(crate) async fn wait_until_foreground(&self) {
         loop {
             let notified = self.foreground_notify.notified();
+            tokio::pin!(notified);
+            // 必须在读取 `is_backgrounded()` 前显式注册 waiter，消除 `notify_waiters()` 丢唤醒死锁。
+            notified.as_mut().enable();
             if !self.is_backgrounded() {
                 return;
             }
@@ -108,9 +119,25 @@ impl MobileMonitorGate {
     }
 
     /// 休眠 `delay` 或在应用切回前台时立即中断返回 `true`（消除切回前台后等待 12s/60s 的延迟）。
-    #[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
+    #[cfg(test)]
     pub(crate) async fn sleep_or_foreground_resume(&self, delay: Duration) -> bool {
+        let observed = self.resume_epoch();
+        self.sleep_or_foreground_resume_since(delay, observed).await
+    }
+
+    /// 带代际校验的睡眠等待：若在本轮扫描/刷新期间已发生前台恢复则立即返回 `true`。
+    #[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
+    pub(crate) async fn sleep_or_foreground_resume_since(
+        &self,
+        delay: Duration,
+        observed_epoch: u64,
+    ) -> bool {
         let notified = self.foreground_notify.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        if self.resume_epoch() != observed_epoch {
+            return true;
+        }
         tokio::select! {
             () = notified => true,
             () = tokio::time::sleep(delay) => false,
@@ -139,19 +166,24 @@ pub(crate) const fn should_run_mobile_ble_scan(ctx: MobileBleScanContext) -> boo
         && !ctx.app_backgrounded
 }
 
-/// 刷新移动端原生 BLE 传输句柄；返回 BLE 挂载态或固件轨道是否发生变化。
+/// 在调用方已持有 `discovery_lock` 与 `ble_scan_in_progress` 守卫时执行 iOS 原生 BLE 扫描与挂载；
+/// 扫描/建连完成后再次复核 `is_ota_active()`，绝不在 OTA 启动后误挂载或探测新句柄。
 #[cfg(target_os = "ios")]
-pub(crate) async fn refresh_mobile_ble_transports(
+pub(crate) async fn refresh_mobile_ble_transports_locked(
     controller: &Arc<Mm3aController>,
+    state: &StudioState,
     scan_timeout: Duration,
 ) -> bool {
+    if state.is_ota_active() {
+        return false;
+    }
     let (_, had_ble) = controller.transport_status().await;
     let prev_track = controller.track();
 
     let _ = controller.prune_disconnected_ble().await;
     let (_, cur_ble) = controller.transport_status().await;
 
-    if !cur_ble {
+    if !cur_ble && !state.is_ota_active() {
         let total_timeout = scan_timeout.saturating_add(Duration::from_secs(5));
         if let Ok(Ok(peripherals)) = tokio::time::timeout(
             total_timeout,
@@ -161,7 +193,10 @@ pub(crate) async fn refresh_mobile_ble_transports(
         {
             let mut attached = false;
             for item in peripherals {
-                if attached || item.identity.verify_ble_fail_closed().is_err() {
+                if attached
+                    || state.is_ota_active()
+                    || item.identity.verify_ble_fail_closed().is_err()
+                {
                     mm3a_transport::native_ble::disconnect_discovered_peripheral(&item.peripheral)
                         .await;
                     continue;
@@ -177,6 +212,10 @@ pub(crate) async fn refresh_mobile_ble_transports(
                 .await
                 {
                     Ok(Ok(transport)) => {
+                        if state.is_ota_active() {
+                            let _ = transport.disconnect().await;
+                            continue;
+                        }
                         controller.attach_ble(Arc::new(transport)).await;
                         attached = true;
                     }
@@ -199,11 +238,39 @@ pub(crate) async fn refresh_mobile_ble_transports(
         }
     }
 
+    if state.is_ota_active() {
+        return false;
+    }
     let (_, after_ble) = controller.transport_status().await;
     if after_ble && controller.needs_capability_probe() {
         let _ = controller.probe_capabilities_if_needed().await;
     }
     after_ble != had_ble || controller.track() != prev_track
+}
+
+/// 刷新移动端原生 BLE 传输句柄（受 `discovery_lock` 与 `ble_scan_in_progress` 互斥保护）。
+#[cfg(target_os = "ios")]
+pub(crate) async fn refresh_mobile_ble_transports(
+    controller: &Arc<Mm3aController>,
+    state: &StudioState,
+    scan_timeout: Duration,
+) -> bool {
+    struct MobileBleScanGuard<'a>(&'a AtomicBool);
+    impl Drop for MobileBleScanGuard<'_> {
+        fn drop(&mut self) {
+            self.0.store(false, Ordering::Release);
+        }
+    }
+
+    if state.is_ota_active() {
+        return false;
+    }
+    let Ok(_discovery_guard) = state.discovery_lock.try_lock() else {
+        return false;
+    };
+    state.ble_scan_in_progress.store(true, Ordering::Release);
+    let _scan_guard = MobileBleScanGuard(&state.ble_scan_in_progress);
+    refresh_mobile_ble_transports_locked(controller, state, scan_timeout).await
 }
 
 /// iOS 后台 BLE 自适应轮询（已连 12 s、断连 9→18→36→60 s 退避、切后台自动挂起零唤醒、回前台立即补采；
@@ -218,6 +285,7 @@ pub(crate) fn spawn_mobile_ble_monitor(
         let mut schedule = MobileBlePollSchedule::default();
         loop {
             monitor_gate.wait_until_foreground().await;
+            let epoch_before = monitor_gate.resume_epoch();
             let state = app_handle.state::<StudioState>();
             let (_, has_ble) = controller.transport_status().await;
             let scan_allowed = should_run_mobile_ble_scan(MobileBleScanContext {
@@ -228,8 +296,12 @@ pub(crate) fn spawn_mobile_ble_monitor(
                 app_backgrounded: monitor_gate.is_backgrounded(),
             });
             if scan_allowed {
-                let _ = refresh_mobile_ble_transports(&controller, DEFAULT_MOBILE_BLE_SCAN_TIMEOUT)
-                    .await;
+                let _ = refresh_mobile_ble_transports(
+                    &controller,
+                    &state,
+                    DEFAULT_MOBILE_BLE_SCAN_TIMEOUT,
+                )
+                .await;
             }
             if !monitor_gate.is_backgrounded()
                 && !state.is_ota_active()
@@ -243,9 +315,15 @@ pub(crate) fn spawn_mobile_ble_monitor(
                     .refresh_snapshot_with_notifier_and_ble(Some(&notifier), false)
                     .await;
             }
+            if monitor_gate.is_backgrounded() {
+                continue;
+            }
             let (_, connected_after) = controller.transport_status().await;
             let delay = schedule.next_delay(connected_after);
-            if monitor_gate.sleep_or_foreground_resume(delay).await {
+            if monitor_gate
+                .sleep_or_foreground_resume_since(delay, epoch_before)
+                .await
+            {
                 schedule.reset();
             }
         }

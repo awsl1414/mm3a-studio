@@ -448,6 +448,16 @@ impl CommunityBridge {
         req: PublishPresetRequest,
     ) -> Result<CommunityPresetRemoteDto, CommandError> {
         let (epoch_before, session, client) = self.require_authenticated_client("发布操作").await?;
+        if req.region != session.region {
+            return Err(CommandError::invalid_args(
+                "发布目标社区区域与当前登录账号所属区域不一致，请切换至对应区域后重试",
+                Some(json!({
+                    "reason": "community_region_mismatch",
+                    "requestedRegion": req.region,
+                    "sessionRegion": session.region,
+                })),
+            ));
+        }
         let (title, safe_pre_gain) = validate_publish_request(&req)?;
         let tag = non_empty_or(&req.tag, "Community".to_owned());
         let summary = non_empty_or(
@@ -524,36 +534,12 @@ pub const fn resolve_community_web_url(region: CommunityRegionDto) -> &'static s
 pub fn open_community_web_command(region: CommunityRegionDto) -> Result<String, CommandError> {
     let url = resolve_community_web_url(region);
     #[cfg(desktop)]
-    {
-        use std::process::{Command, Stdio};
-        #[cfg(target_os = "linux")]
-        let spawn_result = Command::new("xdg-open")
-            .arg(url)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn();
-        #[cfg(target_os = "macos")]
-        let spawn_result = Command::new("open")
-            .arg(url)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn();
-        #[cfg(target_os = "windows")]
-        let spawn_result = Command::new("cmd")
-            .args(["/C", "start", "", url])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn();
-        spawn_result.map_err(|err| {
-            CommandError::transport_io(
-                format!("无法调用系统浏览器打开水月雨官方社区网页 `{url}`：{err}"),
-                Some(json!({ "reason": "community_open_web_failed", "url": url })),
-            )
-        })?;
-    }
+    crate::updater::open_url_with_os_browser(url).map_err(|err| {
+        CommandError::transport_io(
+            format!("无法调用系统浏览器打开水月雨官方社区网页 `{url}`：{err}"),
+            Some(json!({ "reason": "community_open_web_failed", "url": url })),
+        )
+    })?;
     Ok(url.to_owned())
 }
 

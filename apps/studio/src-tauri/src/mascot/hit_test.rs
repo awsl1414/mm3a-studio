@@ -115,14 +115,22 @@ pub(super) fn start_cursor_hit_test_poller(app: &AppHandle) {
         return;
     };
     let stop_flag = Arc::new(AtomicBool::new(false));
-    mgr.with_inner(|guard| {
+    let still_active = mgr.with_inner(|guard| {
+        if !guard.active {
+            return false;
+        }
         MascotWindowManager::stop_poller_locked(guard);
         guard.poller_stop = Some(Arc::clone(&stop_flag));
+        true
     });
+    if !still_active {
+        return;
+    }
 
     let app_handle = app.clone();
     tauri::async_runtime::spawn(async move {
         let mut interval = tokio::time::interval(HIT_TEST_POLL_INTERVAL);
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         while !stop_flag.load(Ordering::Relaxed) {
             interval.tick().await;
             if stop_flag.load(Ordering::Relaxed) {

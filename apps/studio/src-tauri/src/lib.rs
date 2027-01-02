@@ -712,6 +712,16 @@ fn attach_invoke_handler(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<
     return builder.invoke_handler(studio_invoke_handler!());
 }
 
+#[cfg(desktop)]
+fn cleanup_desktop_on_exit(app_handle: &tauri::AppHandle) {
+    if let Some(power_guard) =
+        app_handle.try_state::<power_events::desktop::DesktopPowerMonitorGuard>()
+    {
+        power_guard.stop();
+    }
+    mascot::destroy_mascot_window(app_handle);
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let env_filter = tracing_subscriber::EnvFilter::try_from_default_env()
@@ -745,16 +755,22 @@ pub fn run() {
                 #[cfg(desktop)]
                 {
                     tray::sync_desktop_window_visibility_on_run_event(app_handle, &event);
-                    if matches!(
-                        event,
-                        tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit
-                    ) {
-                        if let Some(power_guard) = app_handle
-                            .try_state::<power_events::desktop::DesktopPowerMonitorGuard>(
-                        ) {
-                            power_guard.stop();
+                    match &event {
+                        tauri::RunEvent::ExitRequested { api, code, .. } => {
+                            let ota_active = app_handle
+                                .try_state::<StudioState>()
+                                .is_some_and(|st| st.is_ota_active());
+                            if tray::should_prevent_exit_requested(ota_active, *code) {
+                                api.prevent_exit();
+                                tray::notify_ota_exit_blocked(app_handle);
+                            } else {
+                                cleanup_desktop_on_exit(app_handle);
+                            }
                         }
-                        mascot::destroy_mascot_window(app_handle);
+                        tauri::RunEvent::Exit => {
+                            cleanup_desktop_on_exit(app_handle);
+                        }
+                        _ => {}
                     }
                 }
                 #[cfg(target_os = "ios")]

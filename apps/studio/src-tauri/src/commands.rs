@@ -68,7 +68,7 @@ use crate::switch_policy::SwitchPolicyEntry;
 use crate::updater::{AppUpdateCheckResult, AppUpdateInstallResult, AppUpdaterRuntimeState};
 
 #[cfg(test)]
-pub(crate) use storage::decode_asset_data_url_bytes;
+pub(crate) use storage::{decode_asset_data_url_bytes, validate_frontend_kv_write};
 
 pub const SNAPSHOT_EVENT: &str = "studio://snapshot-updated";
 pub const VU_TELEMETRY_EVENT: &str = "studio://vu-telemetry";
@@ -923,12 +923,12 @@ pub fn get_liquid_glass_capabilities(
 }
 
 #[tauri::command]
-pub fn apply_window_liquid_glass(
+pub async fn apply_window_liquid_glass(
     app: AppHandle,
     glass_state: State<'_, LiquidGlassRuntimeState>,
     req: LiquidGlassApplyRequest,
 ) -> Result<LiquidGlassCapabilitiesDto, CommandError> {
-    preferences_ui::apply_window_liquid_glass(&app, &glass_state, &req)
+    preferences_ui::apply_window_liquid_glass(&app, &glass_state, &req).await
 }
 
 #[tauri::command]

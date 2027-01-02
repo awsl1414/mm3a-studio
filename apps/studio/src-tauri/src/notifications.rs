@@ -322,97 +322,7 @@ pub async fn dispatch_async(
     }
 }
 
-/// 统一单通道系统通知派发入口（供同步后台边沿事件回调共用）。
-pub fn dispatch(
-    app: &AppHandle,
-    state: &StudioState,
-    req: &SendSystemNotificationRequest,
-) -> NotificationDispatchResultDto {
-    let permission = permission_state(app);
-    let prefs = state.notification_preferences();
-    let now = Instant::now();
-
-    let Some(runtime) = app.try_state::<NotificationRuntimeState>() else {
-        return NotificationDispatchResultDto {
-            sent: false,
-            permission: NotificationPermissionDto::Unsupported,
-            skip_reason: Some(NotificationSkipReasonDto::Unsupported),
-            error_message: Some("Notification runtime state is not initialized".to_owned()),
-        };
-    };
-
-    if let Err(skip_reason) = evaluate_dispatch_gate(&prefs, &runtime, req, permission, now) {
-        return NotificationDispatchResultDto {
-            sent: false,
-            permission,
-            skip_reason: Some(skip_reason),
-            error_message: None,
-        };
-    }
-
-    let title = req.title.trim();
-    let body = req.body.trim();
-    if title.is_empty() || body.is_empty() {
-        return NotificationDispatchResultDto {
-            sent: false,
-            permission,
-            skip_reason: Some(NotificationSkipReasonDto::PluginError),
-            error_message: Some("Notification title and body must not be empty".to_owned()),
-        };
-    }
-
-    match app.notification().builder().title(title).body(body).show() {
-        Ok(()) => {
-            if let Some(cooldown_ms) = req.cooldown_ms
-                && cooldown_ms > 0
-            {
-                let cooldown_key = req
-                    .dedupe_key
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or_else(|| req.category.key());
-                runtime.record_cooldown(cooldown_key, now);
-            }
-
-            // 深夜伴听 / 节日问候自然日去重异步落盘，统一使用 pref_write_lock 避免双锁竞争与主线程 fsync。
-            if req.category == NotificationCategoryDto::CareGreetings
-                && let Some(key) = req
-                    .dedupe_key
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-            {
-                let app_for_save = app.clone();
-                let key_owned = key.to_owned();
-                tauri::async_runtime::spawn(async move {
-                    if let Some(st) = app_for_save.try_state::<StudioState>()
-                        && let Ok(Some((snap, updated_prefs))) =
-                            st.record_greeting_notice_key_async(&key_owned).await
-                    {
-                        broadcast_snapshot(&app_for_save, &snap);
-                        broadcast_preferences(&app_for_save, &updated_prefs);
-                    }
-                });
-            }
-
-            NotificationDispatchResultDto {
-                sent: true,
-                permission,
-                skip_reason: None,
-                error_message: None,
-            }
-        }
-        Err(err) => NotificationDispatchResultDto {
-            sent: false,
-            permission,
-            skip_reason: Some(NotificationSkipReasonDto::PluginError),
-            error_message: Some(err.to_string()),
-        },
-    }
-}
-
-/// 统一监听快照广播中的设备连断边沿与 OTA 后台终态/收尾保连边沿。
+/// 统一监听快照广播中的设备连断边沿与 OTA 后台终态/收尾保连边沿（全异步卸载，绝不阻塞主线程或 Tokio worker）。
 pub fn observe_snapshot_transitions(app: &AppHandle, snapshot: &StudioSnapshotDto) {
     let Some(state) = app.try_state::<StudioState>() else {
         return;
@@ -424,12 +334,25 @@ pub fn observe_snapshot_transitions(app: &AppHandle, snapshot: &StudioSnapshotDt
     if snapshot.transport_mode != "preview"
         && let Some(next_connected) = runtime.observe_connection_edge(snapshot.connected)
     {
-        notify_device_connection_changed(app, &state, next_connected, &snapshot.device_name);
+        let req =
+            build_device_connection_request(state.locale(), next_connected, &snapshot.device_name);
+        spawn_dispatch_notification(app, req);
     }
 
-    if let Some(next_phase) = runtime.observe_ota_phase_edge(&snapshot.ota.phase) {
-        notify_ota_phase_changed(app, &state, &snapshot.ota, &next_phase);
+    if let Some(next_phase) = runtime.observe_ota_phase_edge(&snapshot.ota.phase)
+        && let Some(req) = build_ota_phase_request(app, state.locale(), &snapshot.ota, &next_phase)
+    {
+        spawn_dispatch_notification(app, req);
     }
+}
+
+fn spawn_dispatch_notification(app: &AppHandle, req: SendSystemNotificationRequest) {
+    let app_owned = app.clone();
+    tauri::async_runtime::spawn(async move {
+        if let Some(state) = app_owned.try_state::<StudioState>() {
+            let _ = dispatch_async(&app_owned, &state, &req).await;
+        }
+    });
 }
 
 fn is_main_window_focused(app: &AppHandle) -> bool {
@@ -445,19 +368,17 @@ fn is_main_window_focused(app: &AppHandle) -> bool {
     }
 }
 
-/// 设备连接 / 断开边沿系统通知（10 秒冷却）。
-pub fn notify_device_connection_changed(
-    app: &AppHandle,
-    state: &StudioState,
+fn build_device_connection_request(
+    locale: StudioLocale,
     connected: bool,
     device_name: &str,
-) -> NotificationDispatchResultDto {
+) -> SendSystemNotificationRequest {
     let name = if device_name.trim().is_empty() {
         "MOONDROP MM3A"
     } else {
         device_name.trim()
     };
-    let (title, body) = match (state.locale(), connected) {
+    let (title, body) = match (locale, connected) {
         (StudioLocale::ZhCn, true) => (
             "MM3A 已连接".to_owned(),
             format!("已连接 {name}，音量与调音控制就绪"),
@@ -475,24 +396,21 @@ pub fn notify_device_connection_changed(
             format!("Connection to {name} ended and will restore once reconnected"),
         ),
     };
-    let req = SendSystemNotificationRequest {
+    SendSystemNotificationRequest {
         category: NotificationCategoryDto::DeviceEvents,
         title,
         body,
         dedupe_key: Some("device-connection-edge".to_owned()),
         cooldown_ms: Some(DEVICE_CONNECTION_COOLDOWN_MS),
-    };
-    dispatch(app, state, &req)
+    }
 }
 
-/// OTA 固件升级终态（完成 / 失败）及后台收尾保连提醒。
-pub fn notify_ota_phase_changed(
+fn build_ota_phase_request(
     app: &AppHandle,
-    state: &StudioState,
+    locale: StudioLocale,
     ota: &OtaStatusDto,
     phase: &str,
-) -> Option<NotificationDispatchResultDto> {
-    let locale = state.locale();
+) -> Option<SendSystemNotificationRequest> {
     let (title, body) = match phase {
         "completed" => match locale {
             StudioLocale::ZhCn => (
@@ -535,22 +453,18 @@ pub fn notify_ota_phase_changed(
         _ => return None,
     };
 
-    let req = SendSystemNotificationRequest {
+    Some(SendSystemNotificationRequest {
         category: NotificationCategoryDto::OtaEvents,
         title,
         body,
         dedupe_key: Some(format!("ota-phase:{phase}")),
         cooldown_ms: Some(OTA_EXIT_BLOCKED_COOLDOWN_MS),
-    };
-    Some(dispatch(app, state, &req))
+    })
 }
 
-/// OTA 活动期或收尾保连期间拦截关闭/退出时的系统通知（3 秒冷却）。
+/// OTA 活动期或收尾保连期间拦截关闭/退出时的系统通知（3 秒冷却，异步派发绝不阻塞主线程）。
 #[cfg(desktop)]
-pub fn notify_ota_exit_blocked(
-    app: &AppHandle,
-    state: &StudioState,
-) -> NotificationDispatchResultDto {
+pub fn notify_ota_exit_blocked(app: &AppHandle, state: &StudioState) {
     let (title, body) = match state.locale() {
         StudioLocale::ZhCn => (
             "固件升级进行中，暂不可退出".to_owned(),
@@ -569,7 +483,7 @@ pub fn notify_ota_exit_blocked(
         dedupe_key: Some("ota-exit-blocked".to_owned()),
         cooldown_ms: Some(OTA_EXIT_BLOCKED_COOLDOWN_MS),
     };
-    dispatch(app, state, &req)
+    spawn_dispatch_notification(app, req);
 }
 
 /// 主窗口首次最小化到系统托盘的一次性异步提示（全程在异步任务执行，零主线程 fsync 阻塞）。
@@ -605,9 +519,9 @@ pub async fn notify_first_minimize_to_tray_async(app: AppHandle) {
     }
 }
 
-/// 前台应用自动切换场景的系统通知入口（供 `automation_runtime.rs` 调用，3 秒冷却）。
+/// 前台应用自动切换场景的异步系统通知入口（供 `automation_runtime.rs` 调用，3 秒冷却，绝不阻塞 Tokio worker）。
 #[cfg(desktop)]
-pub fn notify_automation_scene_triggered(
+pub async fn notify_automation_scene_triggered_async(
     app: &AppHandle,
     state: &StudioState,
     app_name: &str,
@@ -631,12 +545,12 @@ pub fn notify_automation_scene_triggered(
         dedupe_key: Some(format!("automation-scene:{display}")),
         cooldown_ms: Some(AUTOMATION_POWER_COOLDOWN_MS),
     };
-    dispatch(app, state, &req)
+    dispatch_async(app, state, &req).await
 }
 
-/// 系统从休眠唤醒并完成连接恢复后的后台通知入口（供 `power_events.rs` 调用，3 秒冷却）。
+/// 系统从休眠唤醒并完成连接恢复后的异步通知入口（供 `power_events.rs` 调用，3 秒冷却，绝不阻塞 Tokio worker）。
 #[cfg(desktop)]
-pub fn notify_power_wake_recovered(
+pub async fn notify_power_wake_recovered_async(
     app: &AppHandle,
     state: &StudioState,
     connected: bool,
@@ -666,5 +580,5 @@ pub fn notify_power_wake_recovered(
         dedupe_key: Some("power-wake-recovered".to_owned()),
         cooldown_ms: Some(AUTOMATION_POWER_COOLDOWN_MS),
     };
-    dispatch(app, state, &req)
+    dispatch_async(app, state, &req).await
 }

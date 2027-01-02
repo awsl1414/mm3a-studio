@@ -1,14 +1,64 @@
-use std::fs;
+use std::path::Path;
+#[cfg(not(desktop))]
+use std::path::PathBuf;
 
 use mm3a_fot::inspect_fot;
 use mm3a_protocol::{FirmwareTrack, InputSource};
 use serde_json::json;
 
 use super::{detect_fot_profile_from_bytes, input_source_zh_label};
+use crate::bridge::read_bounded_fot_bytes;
 use crate::dto::OtaPreflightCheckItemDto;
 #[cfg(desktop)]
 use crate::dto::OtaPreflightDto;
 use crate::error::CommandError;
+
+pub(super) struct ValidatedOtaFot {
+    pub(super) bytes: Vec<u8>,
+    #[cfg(desktop)]
+    pub(super) sha256: String,
+    #[cfg(desktop)]
+    pub(super) size_bytes: usize,
+    #[cfg(desktop)]
+    pub(super) detected_profile: Option<String>,
+}
+
+/// 移动端强制将 IPC 传入的 `.fot` 路径约束在应用专属 `firmware_dir` 沙箱目录内，防止越权读取外部路径。
+#[cfg(not(desktop))]
+pub(super) fn confine_mobile_fot_path(
+    raw_path: &str,
+    firmware_dir: &Path,
+) -> Result<PathBuf, CommandError> {
+    let trimmed = raw_path.trim();
+    if trimmed.is_empty() {
+        return Err(CommandError::fot_validation_failed(
+            "固件文件路径不能为空",
+            Some(json!({ "reason": "fot_io_error" })),
+        ));
+    }
+    let canon_dir = firmware_dir.canonicalize().map_err(|err| {
+        CommandError::fot_validation_failed(
+            format!(
+                "无法解析移动端固件沙箱目录 `{}`：{err}",
+                firmware_dir.display()
+            ),
+            Some(json!({ "reason": "fot_io_error" })),
+        )
+    })?;
+    let canon_file = Path::new(trimmed).canonicalize().map_err(|err| {
+        CommandError::fot_validation_failed(
+            format!("无法解析待校验固件路径 `{trimmed}`：{err}"),
+            Some(json!({ "reason": "fot_io_error" })),
+        )
+    })?;
+    if !canon_file.starts_with(&canon_dir) {
+        return Err(CommandError::fot_validation_failed(
+            "移动端固件路径超出应用专属沙箱目录，已安全拦截",
+            Some(json!({ "reason": "fot_path_outside_sandbox" })),
+        ));
+    }
+    Ok(canon_file)
+}
 
 pub(super) fn build_ota_preflight_warnings(
     current_track: Option<FirmwareTrack>,
@@ -80,15 +130,10 @@ pub(super) fn build_ota_preflight_checks(
 pub(super) async fn read_and_validate_ota_fot(
     path_for_read: String,
     expected_profile: String,
-) -> Result<Vec<u8>, CommandError> {
-    tokio::task::spawn_blocking(move || -> Result<Vec<u8>, CommandError> {
-        let bytes = fs::read(&path_for_read).map_err(|err| {
-            CommandError::fot_validation_failed(
-                format!("无法读取待刷写固件 `{path_for_read}`：{err}"),
-                Some(json!({ "reason": "fot_io_error" })),
-            )
-        })?;
-        let _ = inspect_fot(&bytes)?;
+) -> Result<ValidatedOtaFot, CommandError> {
+    tokio::task::spawn_blocking(move || -> Result<ValidatedOtaFot, CommandError> {
+        let bytes = read_bounded_fot_bytes(Path::new(&path_for_read), "待刷写固件")?;
+        let info = inspect_fot(&bytes)?;
         let (detected_profile, _) = detect_fot_profile_from_bytes(&bytes)?;
         if let Some(detected) = detected_profile
             && detected != expected_profile
@@ -104,7 +149,17 @@ pub(super) async fn read_and_validate_ota_fot(
                 })),
             ));
         }
-        Ok(bytes)
+        #[cfg(not(desktop))]
+        let _ = info;
+        Ok(ValidatedOtaFot {
+            bytes,
+            #[cfg(desktop)]
+            sha256: info.fot_sha256,
+            #[cfg(desktop)]
+            size_bytes: info.size_bytes,
+            #[cfg(desktop)]
+            detected_profile: detected_profile.map(str::to_owned),
+        })
     })
     .await
     .map_err(|err| CommandError::internal(format!("异步读取与校验 OTA 固件任务异常：{err}")))?

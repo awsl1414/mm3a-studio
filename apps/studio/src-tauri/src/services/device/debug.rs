@@ -302,6 +302,7 @@ impl StudioState {
     }
 
     pub async fn get_debug_agent_armed_async(&self) -> Result<bool, CommandError> {
+        self.ensure_not_ota_active("get_debug_agent_armed")?;
         match self.resolve_active_backend().await {
             #[cfg(desktop)]
             ActiveBackend::Daemon(daemon) => {
@@ -510,13 +511,21 @@ impl StudioState {
             .lock()
             .map_or_else(|_| Vec::new(), |g| g.clone());
 
+        let live_source_code = sys
+            .and_then(|s| s.get("source"))
+            .and_then(|v| serde_json::from_value::<mm3a_protocol::InputSource>(v.clone()).ok())
+            .map_or_else(
+                || snap.input_source.as_u8(),
+                mm3a_protocol::InputSource::as_u8,
+            );
+
         Ok(DebugRamSnapshotDto {
             captured_at: current_iso8601_utc(),
             firmware_track: snap.firmware_track,
             nvram_page0_hex,
             v2_cfg_crc8_hex: format!("0x{crc8_byte:02X}"),
             v2_flags_hex: format!("0x{v2_flags_byte:02X}"),
-            active_source_code: snap.input_source.as_u8(),
+            active_source_code: live_source_code,
             bt_state_code: summary_u8(bt, "btState").or_else(|| snap.vu.and_then(|v| v.bt_state)),
             bt_codec_code: summary_u8(bt, "btCodec").or_else(|| snap.vu.and_then(|v| v.bt_codec)),
             bt_latency_ms: summary_u16(bt, "btLatencyMs")

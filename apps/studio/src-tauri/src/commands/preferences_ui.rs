@@ -216,12 +216,12 @@ pub(super) fn get_liquid_glass_capabilities(
     liquid_glass::get_capabilities(app, glass_state)
 }
 
-pub(super) fn apply_window_liquid_glass(
+pub(super) async fn apply_window_liquid_glass(
     app: &AppHandle,
     glass_state: &LiquidGlassRuntimeState,
     req: &LiquidGlassApplyRequest,
 ) -> Result<LiquidGlassCapabilitiesDto, CommandError> {
-    liquid_glass::apply_window_glass(app, glass_state, req)
+    liquid_glass::apply_window_glass_async(app, glass_state, req).await
 }
 
 pub(super) fn get_system_color_scheme(app: &AppHandle) -> String {

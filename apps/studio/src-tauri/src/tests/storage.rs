@@ -290,74 +290,74 @@ fn storage_maintenance_state_caches_and_refreshes_report() {
     assert_eq!(holder.snapshot().expect("read updated report"), updated);
 }
 
-#[tokio::test]
-async fn preference_persistence_never_holds_snapshot_lock_and_serializes_concurrent_writes() {
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-    use std::sync::{Condvar, Mutex};
+struct BlockingGatePreferenceStore {
+    saved: std::sync::Mutex<mm3a_core::StudioPreferences>,
+    save_count: std::sync::atomic::AtomicUsize,
+    gate_enabled: std::sync::atomic::AtomicBool,
+    entered: (std::sync::Mutex<bool>, std::sync::Condvar),
+    released: (std::sync::Mutex<bool>, std::sync::Condvar),
+}
 
-    struct BlockingGatePreferenceStore {
-        saved: Mutex<mm3a_core::StudioPreferences>,
-        save_count: AtomicUsize,
-        gate_enabled: AtomicBool,
-        entered: (Mutex<bool>, Condvar),
-        released: (Mutex<bool>, Condvar),
+impl BlockingGatePreferenceStore {
+    fn new() -> Self {
+        use std::sync::atomic::{AtomicBool, AtomicUsize};
+        use std::sync::{Condvar, Mutex};
+        Self {
+            saved: Mutex::new(mm3a_core::StudioPreferences::default()),
+            save_count: AtomicUsize::new(0),
+            gate_enabled: AtomicBool::new(true),
+            entered: (Mutex::new(false), Condvar::new()),
+            released: (Mutex::new(false), Condvar::new()),
+        }
     }
 
-    impl BlockingGatePreferenceStore {
-        fn new() -> Self {
-            Self {
-                saved: Mutex::new(mm3a_core::StudioPreferences::default()),
-                save_count: AtomicUsize::new(0),
-                gate_enabled: AtomicBool::new(true),
-                entered: (Mutex::new(false), Condvar::new()),
-                released: (Mutex::new(false), Condvar::new()),
-            }
+    fn wait_until_save_entered(&self) {
+        let (lock, cvar) = &self.entered;
+        let mut started = lock.lock().expect("entered lock");
+        while !*started {
+            started = cvar.wait(started).expect("entered wait");
         }
+    }
 
-        fn wait_until_save_entered(&self) {
-            let (lock, cvar) = &self.entered;
-            let mut started = lock.lock().expect("entered lock");
-            while !*started {
-                started = cvar.wait(started).expect("entered wait");
+    fn release_save(&self) {
+        self.gate_enabled
+            .store(false, std::sync::atomic::Ordering::Release);
+        let (lock, cvar) = &self.released;
+        let mut done = lock.lock().expect("released lock");
+        *done = true;
+        cvar.notify_all();
+    }
+}
+
+impl mm3a_core::PreferenceStore for BlockingGatePreferenceStore {
+    fn load(&self) -> Result<mm3a_core::StudioPreferences, mm3a_core::PreferenceError> {
+        Ok(self.saved.lock().expect("saved lock").clone())
+    }
+
+    fn save(&self, prefs: &mm3a_core::StudioPreferences) -> Result<(), mm3a_core::PreferenceError> {
+        use std::sync::atomic::Ordering;
+        if self.gate_enabled.load(Ordering::Acquire) {
+            {
+                let (lock, cvar) = &self.entered;
+                let mut started = lock.lock().expect("entered lock");
+                *started = true;
+                cvar.notify_all();
             }
-        }
-
-        fn release_save(&self) {
-            self.gate_enabled.store(false, Ordering::Release);
             let (lock, cvar) = &self.released;
             let mut done = lock.lock().expect("released lock");
-            *done = true;
-            cvar.notify_all();
-        }
-    }
-
-    impl mm3a_core::PreferenceStore for BlockingGatePreferenceStore {
-        fn load(&self) -> Result<mm3a_core::StudioPreferences, mm3a_core::PreferenceError> {
-            Ok(self.saved.lock().expect("saved lock").clone())
-        }
-
-        fn save(
-            &self,
-            prefs: &mm3a_core::StudioPreferences,
-        ) -> Result<(), mm3a_core::PreferenceError> {
-            if self.gate_enabled.load(Ordering::Acquire) {
-                {
-                    let (lock, cvar) = &self.entered;
-                    let mut started = lock.lock().expect("entered lock");
-                    *started = true;
-                    cvar.notify_all();
-                }
-                let (lock, cvar) = &self.released;
-                let mut done = lock.lock().expect("released lock");
-                while !*done {
-                    done = cvar.wait(done).expect("released wait");
-                }
+            while !*done {
+                done = cvar.wait(done).expect("released wait");
             }
-            *self.saved.lock().expect("saved lock") = prefs.clone();
-            self.save_count.fetch_add(1, Ordering::AcqRel);
-            Ok(())
         }
+        *self.saved.lock().expect("saved lock") = prefs.clone();
+        self.save_count.fetch_add(1, Ordering::AcqRel);
+        Ok(())
     }
+}
+
+#[tokio::test]
+async fn preference_persistence_never_holds_snapshot_lock_and_serializes_concurrent_writes() {
+    use std::sync::atomic::Ordering;
 
     let store = Arc::new(BlockingGatePreferenceStore::new());
     let state = Arc::new(StudioState::with_preference_store(
@@ -388,12 +388,16 @@ async fn preference_persistence_never_holds_snapshot_lock_and_serializes_concurr
         "磁盘写未完成前内存快照不应提前翻面"
     );
 
-    // 放行写盘并并发再发第二次偏好写入，验证 pref_write_lock 正确串行化且无丢失更新。
+    // 放行写盘并并发再发第二次偏好写入（走三路差量合并入口），验证 pref_write_lock 串行化且无丢失更新。
     let state_second = Arc::clone(&state);
     let second_task = tokio::spawn(async move {
         let mut next_prefs = state_second.snapshot().expect("snap").preferences;
         next_prefs.pure_monitor_mode = true;
-        state_second.set_visual_preferences_async(next_prefs).await
+        let out = state_second
+            .set_visual_preferences_with_change_async(next_prefs)
+            .await?;
+        let snap = state_second.snapshot()?;
+        Ok::<_, crate::error::CommandError>((snap, out.preferences))
     });
 
     store.release_save();
@@ -401,6 +405,10 @@ async fn preference_persistence_never_holds_snapshot_lock_and_serializes_concurr
     let (snap2, prefs2) = second_task.await.expect("second join").expect("second ok");
 
     assert!(!prefs1.minimize_to_tray);
+    assert!(
+        !prefs2.minimize_to_tray,
+        "并发第二次偏好写入绝不能覆盖第一次刚落盘的 minimize_to_tray=false"
+    );
     assert!(prefs2.pure_monitor_mode);
     assert!(snap2.revision > snap1.revision);
     assert_eq!(store.save_count.load(Ordering::Acquire), 2);

@@ -128,16 +128,6 @@ pub const fn classify_permission_state(signals: LinuxUsbProbeSignals) -> LinuxUs
 }
 
 #[cfg(target_os = "linux")]
-struct TempFileGuard(std::path::PathBuf);
-
-#[cfg(target_os = "linux")]
-impl Drop for TempFileGuard {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
-    }
-}
-
-#[cfg(target_os = "linux")]
 fn find_installed_rule_path() -> Option<String> {
     for candidate in SYSTEM_UDEV_RULE_PATHS {
         if let Ok(content) = std::fs::read_to_string(candidate)
@@ -274,11 +264,8 @@ pub fn install_linux_udev_rules_blocking() -> Result<LinuxUsbAuthResultDto, Comm
 
     #[cfg(target_os = "linux")]
     {
-        use std::process::Command;
-        use std::sync::atomic::{AtomicU64, Ordering};
-        use std::time::{SystemTime, UNIX_EPOCH};
-
-        static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+        use std::io::Write as _;
+        use std::process::{Command, Stdio};
 
         if !is_pkexec_available() {
             return Err(CommandError::invalid_args(
@@ -291,39 +278,40 @@ pub fn install_linux_udev_rules_blocking() -> Result<LinuxUsbAuthResultDto, Comm
             return Err(CommandError::internal("内置 Linux udev 规则完整性校验失败"));
         }
 
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos());
-        let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-        let temp_path = std::env::temp_dir().join(format!(
-            "mm3a-studio-70-udev-{}-{nanos}-{seq}.rules",
-            std::process::id()
-        ));
+        // 通过 stdin 管道将内置规则直传给 `install -Dm644 /dev/stdin ...`，彻底消除 `/tmp` 跨 Polkit 弹窗窗口的 TOCTOU 符号链接竞态；
+        // 并优先使用固定系统路径 `/usr/bin/pkexec`，防止受污染 `PATH` 劫持提权命令。
+        let pkexec_bin = if Path::new("/usr/bin/pkexec").is_file() {
+            "/usr/bin/pkexec"
+        } else {
+            "pkexec"
+        };
+        let install_script = "install -Dm644 /dev/stdin /etc/udev/rules.d/70-mm3a-studio.rules && udevadm control --reload-rules && udevadm trigger --subsystem-match=hidraw --subsystem-match=usb --action=change && udevadm settle --timeout=3";
 
-        std::fs::write(&temp_path, UDEV_RULES_CONTENT).map_err(|err| {
-            CommandError::transport_io(
-                format!("写入临时 udev 规则文件失败：{err}"),
-                Some(json!({ "reason": "linux_udev_install_failed" })),
-            )
-        })?;
-
-        let _guard = TempFileGuard(temp_path.clone());
-
-        let install_script = "install -Dm644 \"$1\" /etc/udev/rules.d/70-mm3a-studio.rules && udevadm control --reload-rules && udevadm trigger --subsystem-match=hidraw --subsystem-match=usb --action=change && udevadm settle --timeout=3";
-
-        let output = Command::new("pkexec")
+        let mut child = Command::new(pkexec_bin)
             .arg("/bin/sh")
             .arg("-c")
             .arg(install_script)
-            .arg("_")
-            .arg(&temp_path)
-            .output()
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
             .map_err(|err| {
                 CommandError::transport_io(
                     format!("启动 pkexec 系统授权进程失败：{err}"),
                     Some(json!({ "reason": "linux_pkexec_unavailable" })),
                 )
             })?;
+
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(UDEV_RULES_CONTENT.as_bytes());
+        }
+
+        let output = child.wait_with_output().map_err(|err| {
+            CommandError::transport_io(
+                format!("等待 pkexec 系统授权结果失败：{err}"),
+                Some(json!({ "reason": "linux_udev_install_failed" })),
+            )
+        })?;
 
         let code = output.status.code().unwrap_or(-1);
         let status = inspect_linux_usb_permission();

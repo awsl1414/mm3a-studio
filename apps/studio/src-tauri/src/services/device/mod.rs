@@ -12,12 +12,18 @@ mod connection;
 mod debug;
 #[cfg(feature = "dev-debug")]
 mod dev_mock;
+#[cfg(desktop)]
+mod os_audio_sync;
 mod peq;
 mod snapshot;
 mod switch;
 mod switch_coalescer;
 mod volume;
 
+#[cfg(desktop)]
+pub(crate) use os_audio_sync::OsAudioSyncQueue;
+#[cfg(all(desktop, test))]
+pub(crate) use os_audio_sync::{merge_sync_target, should_sync_os_usb_audio};
 #[cfg(test)]
 pub(crate) use switch::{
     INPUT_SWITCH_GRACE_HANDOFF_MS, INPUT_SWITCH_GRACE_STANDARD_MS, plan_input_switch_grace,
@@ -172,6 +178,12 @@ pub(super) fn apply_refreshed_snapshot(snap: &mut StudioSnapshotDto, data: &Refr
             snap.vu = None;
         }
         snap.apply_hardware_snapshot(hw, data.vu, data.transport_mode, data.has_hid);
+        if data.caps.max_peq_bands > 0
+            && hw.max_peq_bands.is_none()
+            && data.vu.and_then(|v| v.max_peq_bands).is_none()
+        {
+            snap.capabilities.max_peq_bands = data.caps.max_peq_bands;
+        }
         let probed_max = effective_master_volume_max(data.caps.master_vol_max);
         if probed_max > snap.master_volume_max {
             snap.master_volume_max = probed_max;

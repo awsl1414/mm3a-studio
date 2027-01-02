@@ -43,6 +43,30 @@ fn invalid_asset_mime_err(message: &'static str) -> CommandError {
     )
 }
 
+/// 整库导入 JSON 的最大安全字节上限（32 MiB），防止恶意/异常超大载荷触发内存放大。
+const MAX_IMPORT_BUNDLE_BYTES: usize = 32 * 1024 * 1024;
+
+/// 校验前端 `storage_set_kv_entry` 写入权限：禁止直接覆写由 Rust 后端独占托管的 AI 与桌面自动化配置键。
+pub(crate) fn validate_frontend_kv_write(
+    namespace: KvNamespace,
+    key: &str,
+) -> Result<(), CommandError> {
+    let trimmed = key.trim();
+    if matches!(namespace, KvNamespace::Ai)
+        || trimmed.starts_with("ai.")
+        || trimmed == "desktop.automation_config"
+    {
+        return Err(CommandError::invalid_args(
+            format!("键值 `{trimmed}` 由后端安全模块独占托管，禁止通过通用 KV 接口直接修改"),
+            Some(serde_json::json!({
+                "reason": "storage_reserved_kv_key",
+                "key": trimmed,
+            })),
+        ));
+    }
+    Ok(())
+}
+
 /// 解码前端传入的 `data:<mime>;base64,<payload>`（或原始 Base64 字节），严守 2 MiB 上限并由存储层复检 Magic Bytes。
 pub(crate) fn decode_asset_data_url_bytes(data_url: &str) -> Result<Vec<u8>, CommandError> {
     let trimmed = data_url.trim();
@@ -60,6 +84,16 @@ pub(crate) fn decode_asset_data_url_bytes(data_url: &str) -> Result<Vec<u8>, Com
         trimmed
     };
 
+    let max_b64_len = MAX_ASSET_BLOB_BYTES.div_ceil(3) * 4;
+    let non_ws_len = encoded.bytes().filter(|b| !b.is_ascii_whitespace()).count();
+    if non_ws_len > max_b64_len {
+        return Err(StorageError::BlobTooLarge {
+            actual: (non_ws_len / 4).saturating_mul(3),
+            max: MAX_ASSET_BLOB_BYTES,
+        }
+        .into());
+    }
+
     let clean: Vec<u8> = encoded
         .bytes()
         .filter(|b| !b.is_ascii_whitespace())
@@ -67,15 +101,6 @@ pub(crate) fn decode_asset_data_url_bytes(data_url: &str) -> Result<Vec<u8>, Com
     let (chunks, remainder) = clean.as_chunks::<4>();
     if chunks.is_empty() || !remainder.is_empty() {
         return Err(invalid_asset_mime_err("Base64 资产编码长度无效"));
-    }
-
-    let max_b64_len = MAX_ASSET_BLOB_BYTES.div_ceil(3) * 4;
-    if clean.len() > max_b64_len {
-        return Err(StorageError::BlobTooLarge {
-            actual: chunks.len() * 3,
-            max: MAX_ASSET_BLOB_BYTES,
-        }
-        .into());
     }
 
     let mut out = Vec::with_capacity(chunks.len() * 3);
@@ -453,6 +478,7 @@ pub(super) async fn storage_set_kv_entry(
     namespace: KvNamespace,
     value: Option<serde_json::Value>,
 ) -> Result<Option<KvEntry>, CommandError> {
+    validate_frontend_kv_write(namespace, &key)?;
     let key_for_db = key.clone();
     let result = run_storage_blocking(storage, "set_kv_entry", move |engine| {
         if let Some(val) = value {
@@ -587,6 +613,17 @@ pub(super) async fn storage_import_bundle_json(
     json: String,
     mode: Option<ImportMode>,
 ) -> Result<ImportReport, CommandError> {
+    if json.len() > MAX_IMPORT_BUNDLE_BYTES {
+        return Err(CommandError::invalid_args(
+            format!(
+                "导入备份文件体积过大（{} 字节，上限 {} 字节）",
+                json.len(),
+                MAX_IMPORT_BUNDLE_BYTES
+            ),
+            Some(serde_json::json!({ "reason": "storage_import_too_large" })),
+        ));
+    }
+    let existing_launch_at_login = state.snapshot().ok().map(|s| s.preferences.launch_at_login);
     let (report, maybe_prefs) =
         run_storage_blocking(storage, "import_bundle_json", move |engine| {
             let bundle: mm3a_storage::StorageExportBundleV1 =
@@ -608,11 +645,28 @@ pub(super) async fn storage_import_bundle_json(
         })
         .await?;
 
-    if let Some(parsed_prefs) = maybe_prefs
-        && let Ok((snap, saved_prefs)) = state.set_visual_preferences_async(parsed_prefs).await
-    {
-        broadcast_snapshot(app, &snap);
-        broadcast_preferences(app, &saved_prefs);
+    if let Some(mut parsed_prefs) = maybe_prefs {
+        // 导入配置不得篡改当前宿主机的开机自启注册项，保留既有 `launch_at_login`。
+        if let Some(keep_autostart) = existing_launch_at_login {
+            parsed_prefs.launch_at_login = keep_autostart;
+        }
+        if let Ok((snap, saved_prefs)) = state.set_visual_preferences_async(parsed_prefs).await {
+            #[cfg(desktop)]
+            {
+                crate::tray::sync_desktop_locale(app, saved_prefs.locale);
+                crate::tray::sync_popover_window_prefs(app, saved_prefs.popover_pinned);
+                crate::liquid_glass::sync_appearance_preference_async(
+                    app,
+                    saved_prefs.appearance_mode,
+                )
+                .await;
+                if saved_prefs.pure_monitor_mode {
+                    crate::mascot::destroy_mascot_window(app);
+                }
+            }
+            broadcast_snapshot(app, &snap);
+            broadcast_preferences(app, &saved_prefs);
+        }
     }
 
     if let Ok(ai_status) = ai.reload_from_storage_async().await {

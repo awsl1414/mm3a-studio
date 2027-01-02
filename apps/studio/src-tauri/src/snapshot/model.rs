@@ -526,6 +526,13 @@ impl StudioSnapshotDto {
         self.can_control_off_timer = has_hid;
         let live_vu = vu.or(hw.vu);
         let mut caps = DeviceCapabilities::for_track(hw.track);
+        if let Some(max_bands) = hw
+            .max_peq_bands
+            .or_else(|| live_vu.and_then(|t| t.max_peq_bands))
+            .filter(|&b| b > 0)
+        {
+            caps.max_peq_bands = max_bands;
+        }
         let resolved_max = if hw.master_volume_max > 0 {
             hw.master_volume_max
         } else if let Some(vu_max) = live_vu.and_then(|t| t.reported_master_vol_max()) {
@@ -743,7 +750,6 @@ impl StudioOtaGuard {
         }
     }
 
-    #[cfg(desktop)]
     pub(crate) fn disarm(&mut self) {
         self.rollback_on_drop = false;
     }

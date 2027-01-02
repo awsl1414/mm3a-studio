@@ -34,9 +34,13 @@ impl StudioState {
         allow_ble_scan: bool,
     ) {
         if self.native_discovery_enabled() && !self.is_ota_active() {
+            let _guard = self.discovery_lock.lock().await;
+            // 获取发现锁后二次复核 OTA 锁与实时传输状态，消除排队期间启动 OTA 的 TOCTOU 竞态。
+            if self.is_ota_active() {
+                return;
+            }
             let (cur_hid, cur_ble) = ctrl.transport_status().await;
             let effective_allow_ble_scan = allow_ble_scan && !cur_hid && !cur_ble;
-            let _guard = self.discovery_lock.lock().await;
             let _ble_guard = if effective_allow_ble_scan {
                 self.ble_scan_in_progress.store(true, Ordering::Release);
                 Some(ConnectionBleScanGuard(&self.ble_scan_in_progress))
@@ -48,7 +52,19 @@ impl StudioState {
                 let source = NativeDiscoverySource::default();
                 let _ = refresh_native_transports(ctrl, &source, effective_allow_ble_scan).await;
             }
-            #[cfg(not(all(desktop, not(test))))]
+            #[cfg(all(target_os = "ios", not(test)))]
+            {
+                if effective_allow_ble_scan {
+                    let _ =
+                        crate::services::mobile_discovery::refresh_mobile_ble_transports_locked(
+                            ctrl,
+                            self,
+                            crate::services::mobile_discovery::DEFAULT_MOBILE_BLE_SCAN_TIMEOUT,
+                        )
+                        .await;
+                }
+            }
+            #[cfg(not(any(all(desktop, not(test)), all(target_os = "ios", not(test)))))]
             {
                 let _ = (ctrl, effective_allow_ble_scan);
             }
@@ -76,14 +92,23 @@ impl StudioState {
                 let (has_hid, has_ble) = ctrl.transport_status().await;
                 let cmd_err = CommandError::from(err);
                 let channel = cmd_err.transport_channel();
-                // 双链路下仅驱逐失败单通道并在健康对端链路重试能力探测，严禁连杀健康 BLE/HID。
+                // 双链路下仅驱逐失败单通道并在健康对端链路重试能力探测，严禁连杀健康 BLE/HID；
+                // 重试时若触发 ADR-007 身份拒绝错误必须如实透传，严禁静默吞掉。
                 if has_hid && has_ble && channel != Some(TransportErrorChannel::Ble) {
                     ctrl.detach_hid().await;
-                    return Ok(ctrl.probe_capabilities_if_needed().await.ok());
+                    return match ctrl.probe_capabilities_if_needed().await {
+                        Ok(caps) => Ok(Some(caps)),
+                        Err(retry_err) if retry_err.is_identity_rejected() => Err(retry_err.into()),
+                        Err(_) => Ok(None),
+                    };
                 }
                 if has_hid && has_ble && channel == Some(TransportErrorChannel::Ble) {
                     ctrl.detach_ble().await;
-                    return Ok(ctrl.probe_capabilities_if_needed().await.ok());
+                    return match ctrl.probe_capabilities_if_needed().await {
+                        Ok(caps) => Ok(Some(caps)),
+                        Err(retry_err) if retry_err.is_identity_rejected() => Err(retry_err.into()),
+                        Err(_) => Ok(None),
+                    };
                 }
                 if !self.is_in_input_switch_grace_window() {
                     self.release_controller_transports().await;
@@ -148,39 +173,35 @@ impl StudioState {
         has_ble: bool,
         prev_rev: u64,
     ) -> Option<StudioSnapshotDto> {
-        // 双链路下若仅 BLE 超时而 USB HID 仍在线，只驱逐 BLE 句柄并平滑降级为 usb_hid，不误断整机。
-        if has_hid {
-            if self.native_discovery_enabled() {
-                ctrl.detach_ble().await;
-            }
-            self.reset_consecutive_ble_timeouts();
-            return self.downgrade_snapshot_after_channel_eviction("usb_hid", true, prev_rev);
-        }
-        // 主动切源宽限期内允许固件短时忙无响应，不累计驱逐计数也不广播离线。
+        // 主动切源宽限期内允许固件短时忙无响应，不累计驱逐计数也不广播离线或降级。
         if self.is_in_input_switch_grace_window() {
             return None;
         }
-        // 纯 BLE 下底层连接原子位仍为 true：单次超时仅是切源期间固件忙，严禁主动踢断健康连接；
-        // 仅当连续 >= 3 次硬超时且轻探活 F31 op 0x07 失败时才驱逐句柄并收敛离线态。
-        if has_ble {
-            let streak = self.consecutive_ble_timeouts.fetch_add(1, Ordering::AcqRel) + 1;
-            if streak < MAX_CONSECUTIVE_BLE_TIMEOUTS_BEFORE_EVICT {
-                return None;
-            }
-            if ctrl.is_ble_responsive().await {
-                self.reset_consecutive_ble_timeouts();
-                return None;
-            }
-            self.reset_consecutive_ble_timeouts();
-            if self.native_discovery_enabled() {
-                self.release_controller_transports().await;
-            } else {
-                ctrl.detach_ble().await;
-            }
-            let updated = self.transition_disconnected_if_needed().ok()?;
-            return (updated.revision != prev_rev).then_some(updated);
+        if !has_ble {
+            return None;
         }
-        None
+        // 单次超时仅可能是固件短暂忙（无论纯 BLE 还是双链路），必须连续 >= 3 次硬超时且轻探活失败后才驱逐 BLE。
+        let streak = self.consecutive_ble_timeouts.fetch_add(1, Ordering::AcqRel) + 1;
+        if streak < MAX_CONSECUTIVE_BLE_TIMEOUTS_BEFORE_EVICT {
+            return None;
+        }
+        if ctrl.is_ble_responsive().await {
+            self.reset_consecutive_ble_timeouts();
+            return None;
+        }
+        self.reset_consecutive_ble_timeouts();
+        if has_hid {
+            // 双链路下确认 BLE 失活后仅驱逐 BLE 句柄并平滑降级为 usb_hid，不误断整机。
+            ctrl.detach_ble().await;
+            return self.downgrade_snapshot_after_channel_eviction("usb_hid", true, prev_rev);
+        }
+        if self.native_discovery_enabled() {
+            self.release_controller_transports().await;
+        } else {
+            ctrl.detach_ble().await;
+        }
+        let updated = self.transition_disconnected_if_needed().ok()?;
+        (updated.revision != prev_rev).then_some(updated)
     }
 
     async fn reconcile_controller_transport_io(
@@ -237,12 +258,10 @@ impl StudioState {
             return None;
         }
 
-        if self.native_discovery_enabled() {
-            self.release_controller_transports().await;
-            let updated = self.transition_disconnected_if_needed().ok()?;
-            return (updated.revision != prev_rev).then_some(updated);
-        }
-        None
+        // 无论是否启用自动原生发现，单链路发生不可恢复 TransportIo 时均应卸载死句柄并收敛离线态，防止僵尸在线。
+        self.release_controller_transports().await;
+        let updated = self.transition_disconnected_if_needed().ok()?;
+        (updated.revision != prev_rev).then_some(updated)
     }
 
     async fn has_other_live_link_for_missing_channel(
@@ -295,14 +314,24 @@ impl StudioState {
 
         let active_ctrl: Option<Arc<Mm3aController>> = {
             #[cfg(feature = "dev-debug")]
-            {
-                self.dev_debug
-                    .mock_controller()
-                    .or_else(|| self.controller.clone())
-            }
+            let dev_mock = self.dev_debug.mock_controller();
             #[cfg(not(feature = "dev-debug"))]
-            {
-                self.controller.clone()
+            let dev_mock: Option<Arc<Mm3aController>> = None;
+
+            if let Some(mock) = dev_mock {
+                Some(mock)
+            } else {
+                #[cfg(desktop)]
+                let daemon_owns_transport =
+                    self.daemon_backend.is_some() && self.daemon_reachable.load(Ordering::Acquire);
+                #[cfg(not(desktop))]
+                let daemon_owns_transport = false;
+
+                if daemon_owns_transport {
+                    None
+                } else {
+                    self.controller.clone()
+                }
             }
         };
 

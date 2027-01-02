@@ -22,12 +22,11 @@ use mm3a_ai::AiSecretStorageBackend;
 use mm3a_core::{ControllerTiming, Mm3aController};
 use mm3a_fot::inspect_fot;
 use mm3a_fot::test_fixtures::build_default_synthetic_fot;
-use mm3a_protocol::FirmwareTrack;
-use mm3a_protocol::HidCommand;
 use mm3a_protocol::constants::{
     FOT_BLOCKS, HID_OP_READ, HID_REPORT_ID, HID_REPORT_LEN, OTA_DATA_SEQ_START,
     OTA_MIN_POST_COMMIT_HOLD_MS, PEQ_BAND_COUNT_MAX,
 };
+use mm3a_protocol::{FirmwareTrack, HidCommand};
 use mm3a_storage::{MaintenanceReport, StorageEngine};
 use mm3a_transport::{BleTransport, HidTransport, InMemoryMockTransport};
 use serde::{Deserialize, Serialize};
@@ -40,19 +39,14 @@ use crate::error::CommandError;
 use crate::prefs_store::MAX_PREFERENCES_JSON_BYTES;
 use crate::state::{StorageMaintenanceState, StudioSnapshotDto, StudioState};
 
-/// 有界环形追踪缓冲默认上限（500 条）。
 pub const DEV_TRACE_CAPACITY: usize = 500;
-/// `dev_get_trace` 返回的最近 Mock TX 十六进制帧摘要上限（HID / GAIA 各最多 50 条）。
 pub const DEV_TRACE_MOCK_TX_LIMIT: usize = 50;
-/// `dev_get_trace` 未显式指定 `limit` 时的默认返回条数。
 pub const DEV_TRACE_DEFAULT_LIMIT: usize = 100;
-/// `dev_build_synthetic_fot` 未显式指定文件名时的默认产出名。
 pub const DEFAULT_SYNTHETIC_FOT_NAME: &str = "MM3A-synthetic-dev.fot";
-/// 进程内 Mock 初始轨道环境变量。
 pub const ENV_MOCK_TRACK: &str = "MM3A_MOCK_TRACK";
 
 const REDACTED_PLACEHOLDER: &str = "[REDACTED]";
-const SENSITIVE_KEY_TOKENS: [&str; 9] = [
+const SENSITIVE_KEY_TOKENS: [&str; 11] = [
     "password",
     "passwd",
     "secret",
@@ -62,6 +56,8 @@ const SENSITIVE_KEY_TOKENS: [&str; 9] = [
     "emailcode",
     "authorization",
     "cookie",
+    "apikey",
+    "credential",
 ];
 const ALLOWED_MOCK_OTA_PHASES: [&str; 7] = [
     "idle",
@@ -108,13 +104,15 @@ fn current_timestamp_ms() -> u64 {
 }
 
 fn is_sensitive_key(key: &str) -> bool {
-    let lower = key.to_ascii_lowercase();
-    if lower == "code" || lower == "otp" || lower == "pin" {
-        return true;
-    }
-    SENSITIVE_KEY_TOKENS
-        .iter()
-        .any(|token| lower.contains(token))
+    let compact: String = key
+        .chars()
+        .filter(|ch| !matches!(ch, '-' | '_' | ' '))
+        .map(|ch| ch.to_ascii_lowercase())
+        .collect();
+    matches!(compact.as_str(), "code" | "otp" | "pin")
+        || SENSITIVE_KEY_TOKENS
+            .iter()
+            .any(|token| compact.contains(token))
 }
 
 /// 递归脱敏追踪 JSON 载荷，防止任何凭据字段（密码、验证码、Token）写入环形缓冲。

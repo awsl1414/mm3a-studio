@@ -402,3 +402,154 @@ async fn disconnected_loop_backs_off_ble_scans_and_resets_on_manual_refresh_and_
     let _ = shutdown_tx.send(true);
     let _ = loop_task.await;
 }
+
+#[test]
+fn med04_handoff_signal_take_expiry_check_due_preserves_newer_reattach_deadline() {
+    let signal = HandoffSignal::new();
+    // 预约极短到期检查并等待其到期。
+    signal.schedule_expiry_check_after(1);
+    std::thread::sleep(Duration::from_millis(5));
+    assert!(signal.take_expiry_check_due());
+    assert!(!signal.take_expiry_check_due());
+
+    // 若在到期后重新请求 3_500 ms 切源快速重挂，立即调用 `take_expiry_check_due()` 绝不能误清重挂窗口。
+    signal.request_reattach(3_500);
+    assert!(signal.is_reattach_active());
+    assert!(
+        !signal.take_expiry_check_due(),
+        "MED-04 回归：未到期的最新重挂窗口绝不能被 take_expiry_check_due 误清"
+    );
+    assert!(signal.is_reattach_active());
+}
+
+#[cfg(unix)]
+async fn spawn_discovery_test_daemon(
+    endpoint: &std::path::Path,
+) -> (
+    mm3a_daemon::DaemonRpcBackend,
+    tokio::sync::watch::Sender<bool>,
+    tokio::task::JoinHandle<Result<(), mm3a_daemon::DaemonError>>,
+) {
+    use mm3a_core::{ControllerTiming, Mm3aController};
+    use mm3a_daemon::{DaemonConfig, DaemonRpcBackend, DaemonRuntime, DaemonServer};
+    use mm3a_protocol::{FirmwareTrack, InputSource};
+    use mm3a_transport::InMemoryMockTransport;
+
+    let mock = Arc::new(InMemoryMockTransport::new(FirmwareTrack::V2Full));
+    mock.set_input_source_for_test(InputSource::Usb);
+    let ctrl = Arc::new(Mm3aController::with_timing(
+        Some(mock.clone()),
+        None,
+        ControllerTiming::fast_for_tests(),
+    ));
+    let _ = ctrl.probe_capabilities().await.unwrap();
+    let runtime = Arc::new(DaemonRuntime::with_controller(
+        DaemonConfig {
+            endpoint: endpoint.to_path_buf(),
+            ..DaemonConfig::default()
+        },
+        ctrl,
+    ));
+    let (srv_shutdown_tx, srv_shutdown_rx) = tokio::sync::watch::channel(false);
+    let server = DaemonServer::new(runtime);
+    let server_task = tokio::spawn(async move { server.serve_until(srv_shutdown_rx).await });
+
+    let backend = DaemonRpcBackend::new(endpoint, "mm3a-discovery-test");
+    let mut ping_ok = false;
+    for _ in 0..80 {
+        if backend.ping().await.is_ok() {
+            ping_ok = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+    assert!(ping_ok, "test daemon failed to start");
+    (backend, srv_shutdown_tx, server_task)
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn high01_high02_daemon_event_session_never_busy_spins_and_preserves_frames() {
+    use mm3a_daemon::EventTopic;
+    use std::sync::atomic::AtomicBool;
+
+    let endpoint =
+        std::path::PathBuf::from(format!("/tmp/mm3a-r08b-dl-{}.sock", std::process::id()));
+    let _ = std::fs::remove_file(&endpoint);
+    let (backend, srv_shutdown_tx, server_task) = spawn_discovery_test_daemon(&endpoint).await;
+
+    let mut client = backend.connect_client().await.unwrap();
+    client
+        .subscribe(&[
+            EventTopic::DeviceSnapshotUpdated,
+            EventTopic::DeviceConnectionChanged,
+        ])
+        .await
+        .unwrap();
+
+    let handoff = Arc::new(HandoffSignal::new());
+    handoff.schedule_proactive_ble_after(10);
+    let ota_active = Arc::new(AtomicBool::new(true));
+    handoff.schedule_expiry_check_after(10);
+
+    let refresh_count = Arc::new(AtomicUsize::new(0));
+    let (session_shutdown_tx, mut session_shutdown_rx) = tokio::sync::watch::channel(false);
+    let handoff_for_session = Arc::clone(&handoff);
+    let ota_for_session = Arc::clone(&ota_active);
+    let refresh_for_session = Arc::clone(&refresh_count);
+    let session_task = tokio::spawn(async move {
+        let mut on_refresh = move |_allow_ble: bool| {
+            let cnt = Arc::clone(&refresh_for_session);
+            async move {
+                cnt.fetch_add(1, Ordering::AcqRel);
+                PollTransportState::UsbHidActive
+            }
+        };
+        run_daemon_event_session(
+            client,
+            &|| ota_for_session.load(Ordering::Acquire),
+            &|| true,
+            &mut on_refresh,
+            &handoff_for_session,
+            Duration::from_millis(20),
+            Some(&mut session_shutdown_rx),
+        )
+        .await
+    });
+
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    assert_eq!(
+        handoff.next_wake_delay(Duration::from_millis(20)),
+        None,
+        "HIGH-01 回归：守护进程会话到期后必须无条件消费 proactive_ble 与 OTA 期间 expiry_check，绝不能陷入 0 ms 忙旋"
+    );
+
+    ota_active.store(false, Ordering::Release);
+    for step in 15_u8..20_u8 {
+        handoff.notify_visibility_changed();
+        backend
+            .set_master_volume(step, Some(false), None)
+            .await
+            .unwrap();
+        handoff.notify_visibility_changed();
+    }
+    for _ in 0..40 {
+        if refresh_count.load(Ordering::Acquire) >= 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(refresh_count.load(Ordering::Acquire) >= 1);
+    assert!(!session_task.is_finished());
+
+    let _ = session_shutdown_tx.send(true);
+    let stopped_by_shutdown = tokio::time::timeout(Duration::from_secs(2), session_task)
+        .await
+        .expect("daemon event session must exit promptly on shutdown")
+        .unwrap();
+    assert!(stopped_by_shutdown);
+
+    let _ = srv_shutdown_tx.send(true);
+    let _ = server_task.await;
+    let _ = std::fs::remove_file(&endpoint);
+}

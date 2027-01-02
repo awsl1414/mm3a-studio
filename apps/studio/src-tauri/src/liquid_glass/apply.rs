@@ -223,7 +223,64 @@ pub(crate) fn should_skip_redundant_native_apply(
     prev_main == *next_main && prev_popover == *next_popover
 }
 
+/// 异步同步主控台与托盘浮窗的原生液态玻璃材质状态（macOS 使用 `oneshot` 等待主线程，绝不阻塞同步 IPC 派发线程）。
+pub async fn apply_window_glass_async(
+    app: &AppHandle,
+    runtime_state: &LiquidGlassRuntimeState,
+    req: &LiquidGlassApplyRequest,
+) -> Result<LiquidGlassCapabilitiesDto, CommandError> {
+    let normalized_req = normalize_apply_request(req)?;
+
+    #[cfg(target_os = "macos")]
+    {
+        let system_scheme = detect_system_color_scheme(app);
+        let main_params = resolve_window_glass_params_with_system_scheme(
+            crate::tray::MAIN_WINDOW_LABEL,
+            &normalized_req,
+            system_scheme,
+        )?;
+        let popover_params = resolve_window_glass_params_with_system_scheme(
+            crate::tray::POPOVER_WINDOW_LABEL,
+            &normalized_req,
+            system_scheme,
+        )?;
+
+        if should_skip_redundant_native_apply(
+            runtime_state,
+            &main_params,
+            &popover_params,
+            system_scheme,
+        ) {
+            let _ = runtime_state.record_request(&normalized_req)?;
+            return Ok(get_capabilities(app, runtime_state));
+        }
+
+        let _applying = runtime_state.enter_applying();
+        let applied_main =
+            apply_effect_to_macos_window_async(app, crate::tray::MAIN_WINDOW_LABEL, &main_params)
+                .await?;
+        let applied_popover = apply_effect_to_macos_window_async(
+            app,
+            crate::tray::POPOVER_WINDOW_LABEL,
+            &popover_params,
+        )
+        .await?;
+        let _ = runtime_state.record_request(&normalized_req)?;
+        runtime_state.set_active(main_params.enabled && (applied_main || applied_popover));
+        Ok(get_capabilities(app, runtime_state))
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = app;
+        let _ = runtime_state.record_request(&normalized_req)?;
+        runtime_state.set_active(false);
+        Ok(LiquidGlassCapabilitiesDto::non_macos())
+    }
+}
+
 /// 同步主控台与托盘浮窗的原生液态玻璃材质状态；非 macOS 平台返回平滑降级态。
+#[allow(dead_code)]
 pub fn apply_window_glass(
     app: &AppHandle,
     runtime_state: &LiquidGlassRuntimeState,

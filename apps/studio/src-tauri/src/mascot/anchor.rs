@@ -354,6 +354,7 @@ pub fn on_popover_visibility_changed(app: &AppHandle, visible: bool) {
             popover_anchor.logical_x + popover_anchor.logical_width * 0.5,
             popover_anchor.logical_y + popover_anchor.logical_height * 0.5,
         );
+        let mut target_pose: Option<(f64, f64)> = None;
         let state = mgr.mutate_and_snapshot(|guard| {
             guard.restore_gen = guard.restore_gen.saturating_add(1);
             guard.popover_trailing_sync_pending = false;
@@ -368,14 +369,17 @@ pub fn on_popover_visibility_changed(app: &AppHandle, visible: bool) {
                 guard.dock_edge = Some(pose.edge);
                 guard.logical_x = Some(pose.logical_x);
                 guard.logical_y = Some(pose.logical_y);
-                if !is_wayland_session()
-                    && let Some(win) = app.get_webview_window(MASCOT_WINDOW_LABEL)
-                {
-                    let _ = win.set_position(LogicalPosition::new(pose.logical_x, pose.logical_y));
-                    raise_mascot_above_popover(&win);
-                }
+                target_pose = Some((pose.logical_x, pose.logical_y));
             }
         });
+        // 必须在释放 `mgr.inner` 互斥锁后再调用 OS 窗口定位/置顶 API，避免跨线程 AB-BA 死锁与主线程回调重入自死锁。
+        if let Some((lx, ly)) = target_pose
+            && !is_wayland_session()
+            && let Some(win) = app.get_webview_window(MASCOT_WINDOW_LABEL)
+        {
+            let _ = win.set_position(LogicalPosition::new(lx, ly));
+            raise_mascot_above_popover(&win);
+        }
         emit_mascot_state(app, &state);
         broadcast_anchor_event(app, MascotAnchorReason::PopoverShown);
         return;

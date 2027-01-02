@@ -30,7 +30,7 @@ use crate::error::CommandError;
 
 #[cfg(test)]
 pub(crate) use apply::should_skip_redundant_native_apply;
-pub use apply::{apply_window_glass, get_capabilities};
+pub use apply::{apply_window_glass_async, get_capabilities};
 #[cfg(desktop)]
 pub use apply::{
     handle_system_theme_changed, reapply_window_liquid_glass_for_label,

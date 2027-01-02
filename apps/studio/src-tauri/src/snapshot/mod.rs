@@ -105,7 +105,10 @@ pub struct StudioState {
     /// 纯 BLE 模式下连续 `ble_timeout` 硬超时计数器：用于防止单次固件忙超时误杀健康 BLE 连接。
     pub(crate) consecutive_ble_timeouts: AtomicU32,
     /// 当前连接代际内是否已完成真实硬件 PEQ 频段回读水合（断连/切轨后自动清零，避免高频轮询重复读取）。
-    pub(crate) peq_bands_hydrated: AtomicBool,
+    pub(crate) peq_bands_hydrated: Arc<AtomicBool>,
+    /// 桌面端 Studio → OS USB 音频端点异步防回环同步队列（可注入测试钩子，消除 `cfg!(test)` 绕过）。
+    #[cfg(desktop)]
+    pub(crate) os_audio_sync: Arc<crate::services::device::OsAudioSyncQueue>,
     /// 原子 OTA 预占锁：在 `start_ble_ff15_ota` 进入校验与直连刷写全程持有，杜绝并发双刷机竞态。
     pub(crate) ota_in_progress: Arc<AtomicBool>,
     /// 硬件控制写代际计数器：每次用户写操作开始与落盘时递增，拦截异步慢回读覆盖新编辑。

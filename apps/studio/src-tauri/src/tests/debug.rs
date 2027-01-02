@@ -306,7 +306,7 @@ async fn dev_debug_fault_injection_covers_collision_peq_recovery_and_unmounted_e
     )
     .await
     .unwrap();
-    apply_mock_fault(
+    let f1 = apply_mock_fault(
         &state,
         DevInjectMockFaultRequest::OtaWrongAckSeq {
             block_index: 5,
@@ -315,13 +315,15 @@ async fn dev_debug_fault_injection_covers_collision_peq_recovery_and_unmounted_e
     )
     .await
     .unwrap();
-    apply_mock_fault(
+    assert!(f1.applied);
+    let f2 = apply_mock_fault(
         &state,
         DevInjectMockFaultRequest::BleGaiaTimeout { enabled: true },
     )
     .await
     .unwrap();
-    apply_mock_fault(
+    assert!(f2.applied);
+    let f3 = apply_mock_fault(
         &state,
         DevInjectMockFaultRequest::PushStaleHidReport {
             cmd: None,
@@ -330,9 +332,11 @@ async fn dev_debug_fault_injection_covers_collision_peq_recovery_and_unmounted_e
     )
     .await
     .unwrap();
-    apply_mock_fault(&state, DevInjectMockFaultRequest::NegotiatedMtu { mtu: 23 })
+    assert!(f3.applied);
+    let f4 = apply_mock_fault(&state, DevInjectMockFaultRequest::NegotiatedMtu { mtu: 23 })
         .await
         .unwrap();
+    assert!(f4.applied);
 
     // 越界参数拦截校验（18 段上限下 index=18 越界）。
     let bad_band = apply_mock_fault(

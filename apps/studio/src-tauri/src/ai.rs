@@ -10,11 +10,14 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::fs::{self, OpenOptions};
-use std::io::{ErrorKind, Write as _};
+use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
+
+#[path = "ai_secrets_io.rs"]
+mod secrets_io;
 
 use mm3a_ai::{
     AI_CONFIG_SCHEMA_VERSION, AiConfig, AiConnectionTestResult, AiDiagnosticAdvice,
@@ -44,7 +47,6 @@ pub const AI_SECRETS_FILE_NAME: &str = "ai-secrets.json";
 pub const AI_PROVIDERS_KV_KEY: &str = "ai.providers_config";
 /// L4 密钥文件格式版本号。
 const AI_SECRETS_SCHEMA_VERSION: u32 = 1;
-static AI_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// 写入 L2 SQLite 的单条脱敏模型配置元数据（物理上不包含任何 `api_key` 字段）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -234,6 +236,15 @@ impl LayeredAiSecretStore {
         }
     }
 
+    /// 懒加载构造：冷启动主线程绝不触发同步 `keyring.is_available()` 系统钥匙串 IPC，交由首次 `spawn_blocking` 探测刷新。
+    fn new_lazy(keyring: Arc<dyn KeyringBackend>, fallback_path: Option<PathBuf>) -> Self {
+        Self {
+            keyring,
+            fallback_path,
+            active_backend: RwLock::new(AiSecretStorageBackend::IsolatedFile),
+        }
+    }
+
     fn active_backend(&self) -> AiSecretStorageBackend {
         *self
             .active_backend
@@ -342,7 +353,7 @@ impl LayeredAiSecretStore {
         }
 
         let write_result = if let Some(path) = self.fallback_path.as_deref() {
-            write_secrets_bytes_atomic(path, encoded.as_bytes())
+            secrets_io::write_secrets_bytes_atomic(path, AI_SECRETS_FILE_NAME, encoded.as_bytes())
         } else {
             Ok(())
         };
@@ -409,7 +420,10 @@ impl AiRuntimeState {
         keyring: Arc<dyn KeyringBackend>,
         fallback_secrets_path: Option<PathBuf>,
     ) -> Self {
-        let secret_store = Arc::new(LayeredAiSecretStore::new(keyring, fallback_secrets_path));
+        let secret_store = Arc::new(LayeredAiSecretStore::new_lazy(
+            keyring,
+            fallback_secrets_path,
+        ));
         Self {
             orchestrator: AiOrchestrator::new(AiConfig::default()),
             storage,
@@ -425,12 +439,7 @@ impl AiRuntimeState {
         status
     }
 
-    /// 确保 L2 SQLite 与 L4 密钥库已完成异步载入（`spawn_blocking` 卸载，绝不阻塞主线程或 Tokio worker）。
-    pub async fn ensure_loaded_async(&self) {
-        if self.loaded.load(Ordering::Acquire) {
-            return;
-        }
-        let _guard = self.load_lock.lock().await;
+    async fn ensure_loaded_locked(&self) {
         if self.loaded.load(Ordering::Acquire) {
             return;
         }
@@ -460,6 +469,15 @@ impl AiRuntimeState {
         self.loaded.store(true, Ordering::Release);
     }
 
+    /// 确保 L2 SQLite 与 L4 密钥库已完成异步载入（`spawn_blocking` 卸载，绝不阻塞主线程或 Tokio worker）。
+    pub async fn ensure_loaded_async(&self) {
+        if self.loaded.load(Ordering::Acquire) {
+            return;
+        }
+        let _guard = self.load_lock.lock().await;
+        self.ensure_loaded_locked().await;
+    }
+
     /// 供冷启动延迟后台任务预热 OS Keychain 与 L2 AI 配置，避免首帧等待系统钥匙串响应。
     pub async fn warm_up_async(&self) {
         self.ensure_loaded_async().await;
@@ -474,8 +492,9 @@ impl AiRuntimeState {
         self.status()
     }
 
-    /// 整库备份导入后重新从 L2 SQLite 刷新非敏感配置，同时保留 L4 本地密钥映射（异步卸载阻塞 I/O）。
+    /// 整库备份导入后重新从 L2 SQLite 刷新非敏感配置，同时保留 L4 本地密钥映射（与冷启动加载/写入严格串行）。
     pub async fn reload_from_storage_async(&self) -> Result<AiStatusDto, CommandError> {
+        let _guard = self.load_lock.lock().await;
         let storage = Arc::clone(&self.storage);
         let secret_store = Arc::clone(&self.secret_store);
         let io_lock = Arc::clone(&self.io_lock);
@@ -496,56 +515,60 @@ impl AiRuntimeState {
         Ok(self.decorate_status(status))
     }
 
+    /// 串行化 AI 配置变更与持久化：若落盘/Keyring 写入失败则立即回滚内存快照，保证顺序一致且无脏状态泄漏。
+    async fn mutate_and_persist_async<T, F>(&self, mutate: F) -> Result<T, CommandError>
+    where
+        F: FnOnce(&AiOrchestrator) -> Result<T, AiError>,
+    {
+        let _guard = self.load_lock.lock().await;
+        self.ensure_loaded_locked().await;
+        let prev_cfg = self.orchestrator.config();
+        let out = mutate(&self.orchestrator).map_err(ai_error_to_command_error)?;
+        if let Err(err) = self.persist_current_async().await {
+            let _ = self.orchestrator.update_config(prev_cfg);
+            return Err(err);
+        }
+        Ok(out)
+    }
+
     pub async fn save_config_async(
         &self,
         req: SaveAiConfigRequest,
     ) -> Result<AiStatusDto, CommandError> {
-        self.ensure_loaded_async().await;
-        let status = self
-            .orchestrator
-            .save_hub_settings(req)
-            .map_err(ai_error_to_command_error)?;
-        self.persist_current_async().await?;
-        Ok(self.decorate_status(status))
+        Ok(self.decorate_status(
+            self.mutate_and_persist_async(|o| o.save_hub_settings(req))
+                .await?,
+        ))
     }
 
     pub async fn upsert_profile_async(
         &self,
         req: UpsertAiProfileRequest,
     ) -> Result<AiStatusDto, CommandError> {
-        self.ensure_loaded_async().await;
-        let status = self
-            .orchestrator
-            .upsert_profile(req)
-            .map_err(ai_error_to_command_error)?;
-        self.persist_current_async().await?;
-        Ok(self.decorate_status(status))
+        Ok(self.decorate_status(
+            self.mutate_and_persist_async(|o| o.upsert_profile(req))
+                .await?,
+        ))
     }
 
     pub async fn delete_profile_async(
         &self,
         profile_id: &str,
     ) -> Result<AiStatusDto, CommandError> {
-        self.ensure_loaded_async().await;
-        let status = self
-            .orchestrator
-            .delete_profile(profile_id)
-            .map_err(ai_error_to_command_error)?;
-        self.persist_current_async().await?;
-        Ok(self.decorate_status(status))
+        Ok(self.decorate_status(
+            self.mutate_and_persist_async(|o| o.delete_profile(profile_id))
+                .await?,
+        ))
     }
 
     pub async fn duplicate_profile_async(
         &self,
         profile_id: &str,
     ) -> Result<AiStatusDto, CommandError> {
-        self.ensure_loaded_async().await;
-        let status = self
-            .orchestrator
-            .duplicate_profile(profile_id)
-            .map_err(ai_error_to_command_error)?;
-        self.persist_current_async().await?;
-        Ok(self.decorate_status(status))
+        Ok(self.decorate_status(
+            self.mutate_and_persist_async(|o| o.duplicate_profile(profile_id))
+                .await?,
+        ))
     }
 
     pub async fn activate_profile_async(
@@ -553,13 +576,10 @@ impl AiRuntimeState {
         profile_id: Option<&str>,
         model: Option<&str>,
     ) -> Result<AiStatusDto, CommandError> {
-        self.ensure_loaded_async().await;
-        let status = self
-            .orchestrator
-            .activate_profile(profile_id, model)
-            .map_err(ai_error_to_command_error)?;
-        self.persist_current_async().await?;
-        Ok(self.decorate_status(status))
+        Ok(self.decorate_status(
+            self.mutate_and_persist_async(|o| o.activate_profile(profile_id, model))
+                .await?,
+        ))
     }
 
     pub async fn export_profiles_json_async(&self) -> Result<String, CommandError> {
@@ -573,54 +593,48 @@ impl AiRuntimeState {
         &self,
         json_text: &str,
     ) -> Result<AiImportProfilesResult, CommandError> {
-        self.ensure_loaded_async().await;
         let mut result = self
-            .orchestrator
-            .import_profiles_json(json_text)
-            .map_err(ai_error_to_command_error)?;
-        self.persist_current_async().await?;
+            .mutate_and_persist_async(|orch| orch.import_profiles_json(json_text))
+            .await?;
         result.status = self.decorate_status(result.status);
         Ok(result)
     }
 
     #[cfg(test)]
+    fn mutate_and_persist_blocking<T, F>(&self, mutate: F) -> Result<T, CommandError>
+    where
+        F: FnOnce(&AiOrchestrator) -> Result<T, AiError>,
+    {
+        let prev_cfg = self.orchestrator.config();
+        let out = mutate(&self.orchestrator).map_err(ai_error_to_command_error)?;
+        if let Err(err) = self.persist_current_blocking() {
+            let _ = self.orchestrator.update_config(prev_cfg);
+            return Err(err);
+        }
+        Ok(out)
+    }
+
+    #[cfg(test)]
     pub fn save_config(&self, req: SaveAiConfigRequest) -> Result<AiStatusDto, CommandError> {
-        let status = self
-            .orchestrator
-            .save_hub_settings(req)
-            .map_err(ai_error_to_command_error)?;
-        self.persist_current_blocking()?;
-        Ok(self.decorate_status(status))
+        Ok(self.decorate_status(self.mutate_and_persist_blocking(|o| o.save_hub_settings(req))?))
     }
 
     #[cfg(test)]
     pub fn upsert_profile(&self, req: UpsertAiProfileRequest) -> Result<AiStatusDto, CommandError> {
-        let status = self
-            .orchestrator
-            .upsert_profile(req)
-            .map_err(ai_error_to_command_error)?;
-        self.persist_current_blocking()?;
-        Ok(self.decorate_status(status))
+        Ok(self.decorate_status(self.mutate_and_persist_blocking(|o| o.upsert_profile(req))?))
     }
 
     #[cfg(test)]
     pub fn delete_profile(&self, profile_id: &str) -> Result<AiStatusDto, CommandError> {
-        let status = self
-            .orchestrator
-            .delete_profile(profile_id)
-            .map_err(ai_error_to_command_error)?;
-        self.persist_current_blocking()?;
-        Ok(self.decorate_status(status))
+        Ok(self
+            .decorate_status(self.mutate_and_persist_blocking(|o| o.delete_profile(profile_id))?))
     }
 
     #[cfg(test)]
     pub fn duplicate_profile(&self, profile_id: &str) -> Result<AiStatusDto, CommandError> {
-        let status = self
-            .orchestrator
-            .duplicate_profile(profile_id)
-            .map_err(ai_error_to_command_error)?;
-        self.persist_current_blocking()?;
-        Ok(self.decorate_status(status))
+        Ok(self.decorate_status(
+            self.mutate_and_persist_blocking(|o| o.duplicate_profile(profile_id))?,
+        ))
     }
 
     #[cfg(test)]
@@ -629,12 +643,9 @@ impl AiRuntimeState {
         profile_id: Option<&str>,
         model: Option<&str>,
     ) -> Result<AiStatusDto, CommandError> {
-        let status = self
-            .orchestrator
-            .activate_profile(profile_id, model)
-            .map_err(ai_error_to_command_error)?;
-        self.persist_current_blocking()?;
-        Ok(self.decorate_status(status))
+        Ok(self.decorate_status(
+            self.mutate_and_persist_blocking(|o| o.activate_profile(profile_id, model))?,
+        ))
     }
 
     #[cfg(test)]
@@ -649,11 +660,7 @@ impl AiRuntimeState {
         &self,
         json_text: &str,
     ) -> Result<AiImportProfilesResult, CommandError> {
-        let mut result = self
-            .orchestrator
-            .import_profiles_json(json_text)
-            .map_err(ai_error_to_command_error)?;
-        self.persist_current_blocking()?;
+        let mut result = self.mutate_and_persist_blocking(|o| o.import_profiles_json(json_text))?;
         result.status = self.decorate_status(result.status);
         Ok(result)
     }
@@ -666,12 +673,14 @@ impl AiRuntimeState {
         match self.orchestrator.test_connection_with(req).await {
             Ok((res, updated_status)) => {
                 if updated_status.is_some() {
+                    let _guard = self.load_lock.lock().await;
                     self.persist_current_async().await?;
                 }
                 Ok((res, updated_status.map(|s| self.decorate_status(s))))
             }
             Err(err) => {
                 if req.and_then(|r| r.draft.as_ref()).is_none() {
+                    let _guard = self.load_lock.lock().await;
                     let _ = self.persist_current_async().await;
                 }
                 Err(ai_error_to_command_error(err))
@@ -885,90 +894,4 @@ fn remove_file_if_exists(path: &Path) -> Result<(), CommandError> {
             "清理 AI 回退密钥文件失败：{err}"
         ))),
     }
-}
-
-fn write_secrets_bytes_atomic(path: &Path, encoded: &[u8]) -> Result<(), CommandError> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|err| CommandError::internal(format!("创建 AI 密钥目录失败：{err}")))?;
-        enforce_dir_permissions_0700(parent)?;
-    }
-
-    let seq = AI_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp_name = format!(
-        ".{}.{}.{seq}.tmp",
-        path.file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or(AI_SECRETS_FILE_NAME),
-        std::process::id(),
-    );
-    let tmp_path = path.with_file_name(tmp_name);
-
-    let write_res = (|| -> std::io::Result<()> {
-        let mut file = open_restricted_temp_file(&tmp_path)?;
-        file.write_all(encoded)?;
-        file.sync_all()?;
-        enforce_file_permissions_0600(&tmp_path)?;
-        Ok(())
-    })();
-
-    if let Err(err) = write_res {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(CommandError::internal(format!(
-            "写入 AI 密钥临时文件失败：{err}"
-        )));
-    }
-
-    if let Err(err) = fs::rename(&tmp_path, path) {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(CommandError::internal(format!(
-            "原子替换 AI 密钥文件失败：{err}"
-        )));
-    }
-    enforce_file_permissions_0600(path)
-        .map_err(|err| CommandError::internal(format!("收紧 AI 密钥文件权限失败：{err}")))?;
-    Ok(())
-}
-
-#[cfg(unix)]
-fn open_restricted_temp_file(path: &Path) -> std::io::Result<fs::File> {
-    use std::os::unix::fs::OpenOptionsExt;
-
-    OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .mode(0o600)
-        .open(path)
-}
-
-#[cfg(not(unix))]
-fn open_restricted_temp_file(path: &Path) -> std::io::Result<fs::File> {
-    OpenOptions::new().create_new(true).write(true).open(path)
-}
-
-#[cfg(unix)]
-fn enforce_dir_permissions_0700(dir: &Path) -> Result<(), CommandError> {
-    use std::os::unix::fs::PermissionsExt;
-
-    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
-        .map_err(|err| CommandError::internal(format!("收紧 AI 密钥目录权限失败：{err}")))
-}
-
-#[cfg(not(unix))]
-#[allow(clippy::unnecessary_wraps)]
-fn enforce_dir_permissions_0700(_dir: &Path) -> Result<(), CommandError> {
-    Ok(())
-}
-
-#[cfg(unix)]
-fn enforce_file_permissions_0600(path: &Path) -> std::io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-
-    fs::set_permissions(path, fs::Permissions::from_mode(0o600))
-}
-
-#[cfg(not(unix))]
-#[allow(clippy::unnecessary_wraps)]
-fn enforce_file_permissions_0600(_path: &Path) -> std::io::Result<()> {
-    Ok(())
 }

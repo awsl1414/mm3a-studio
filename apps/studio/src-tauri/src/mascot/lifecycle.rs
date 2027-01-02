@@ -202,8 +202,12 @@ fn begin_visible_summon_flight(
     };
     let _ = window.set_position(LogicalPosition::new(init_pos.0, init_pos.1));
     let _ = window.set_ignore_cursor_events(false);
-    let _ = window.set_always_on_top(true);
-    let _ = window.show();
+    if let Err(err) = window.set_always_on_top(true) {
+        tracing::warn!(error = %err, "设置桌面桌宠窗口置顶失败");
+    }
+    if let Err(err) = window.show() {
+        tracing::warn!(error = %err, "显示桌面桌宠窗口失败");
+    }
 
     emit_mascot_state(app, state);
     emit_transition_phase(app, "flying_out", None, plan.reduced_motion);

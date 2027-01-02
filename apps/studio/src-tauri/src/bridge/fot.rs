@@ -1,7 +1,7 @@
 //! 离线 `.fot` 全量 E-10 门禁校验、原子落盘与补丁构建（委托 `mm3a-fot`）。
 
 use std::fs::{self, File};
-use std::io::Write as _;
+use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -118,6 +118,71 @@ pub(crate) fn write_bytes_atomically(path: &Path, data: &[u8]) -> Result<(), Com
     Ok(())
 }
 
+/// 有界 `.fot` 文件读取上限（2 MiB：覆盖合法 857 KB 镜像与 1.7 MB E-10 高通误标镜像，阻断超大文件 OOM 或设备节点挂死）。
+pub(crate) const MAX_FOT_READ_BYTES: u64 = 2 * 1024 * 1024;
+
+/// 安全读取磁盘 `.fot` 字节：先确认常规文件与大小上限，再通过 `Read::take` 防止读取期间文件膨胀。
+pub(crate) fn read_bounded_fot_bytes(
+    path: &Path,
+    context_label: &str,
+) -> Result<Vec<u8>, CommandError> {
+    let file = File::open(path).map_err(|err| {
+        CommandError::fot_validation_failed(
+            format!("无法读取{context_label} `{}`：{err}", path.display()),
+            Some(json!({ "reason": "fot_io_error" })),
+        )
+    })?;
+    let meta = file.metadata().map_err(|err| {
+        CommandError::fot_validation_failed(
+            format!("无法获取{context_label}元数据 `{}`：{err}", path.display()),
+            Some(json!({ "reason": "fot_io_error" })),
+        )
+    })?;
+    if !meta.is_file() {
+        return Err(CommandError::fot_validation_failed(
+            format!(
+                "{context_label}必须是普通文件，已拒绝非常规路径 `{}`",
+                path.display()
+            ),
+            Some(json!({ "reason": "fot_io_error" })),
+        ));
+    }
+    if meta.len() > MAX_FOT_READ_BYTES {
+        return Err(CommandError::fot_validation_failed(
+            format!(
+                "{context_label}大小 {} 字节超出安全读取上限（最大 {} 字节，合法 .fot 为 {FOT_SIZE} 字节）",
+                meta.len(),
+                MAX_FOT_READ_BYTES
+            ),
+            Some(json!({
+                "reason": "invalid_size",
+                "actualBytes": meta.len(),
+                "expectedBytes": FOT_SIZE,
+            })),
+        ));
+    }
+    let mut bytes = Vec::with_capacity(usize::try_from(meta.len()).unwrap_or(FOT_SIZE));
+    file.take(MAX_FOT_READ_BYTES.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|err| {
+            CommandError::fot_validation_failed(
+                format!("读取{context_label} `{}` 失败：{err}", path.display()),
+                Some(json!({ "reason": "fot_io_error" })),
+            )
+        })?;
+    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_FOT_READ_BYTES {
+        return Err(CommandError::fot_validation_failed(
+            format!("{context_label}读取字节数超出安全上限，已中止以防内存耗尽"),
+            Some(json!({
+                "reason": "invalid_size",
+                "actualBytes": bytes.len(),
+                "expectedBytes": FOT_SIZE,
+            })),
+        ));
+    }
+    Ok(bytes)
+}
+
 /// 严格按 E-10 与全量 CRC-16/XRES 门禁校验磁盘 `.fot` 文件；任何失败均 Fail-Closed 拒绝。
 pub fn inspect_fot_file_command(path: &str) -> Result<PatchFotInspectDto, CommandError> {
     let trimmed = path.trim();
@@ -127,12 +192,7 @@ pub fn inspect_fot_file_command(path: &str) -> Result<PatchFotInspectDto, Comman
             Some(json!({ "reason": "invalid_size", "actualBytes": 0, "expectedBytes": FOT_SIZE })),
         ));
     }
-    let bytes = fs::read(trimmed).map_err(|err| {
-        CommandError::fot_validation_failed(
-            format!("无法读取固件文件 `{trimmed}`：{err}"),
-            Some(json!({ "reason": "fot_io_error" })),
-        )
-    })?;
+    let bytes = read_bounded_fot_bytes(Path::new(trimmed), "固件文件")?;
     let info = inspect_fot(&bytes)?;
     let (raw_profile, xres_silent_pack) = detect_fot_profile_from_bytes(&bytes)?;
     Ok(PatchFotInspectDto {
@@ -175,12 +235,7 @@ pub fn build_offline_patch_fot_command(
             Some(json!({ "reason": "forbidden_command", "cmd": tok })),
         ));
     }
-    let baseline_bytes = fs::read(baseline_path).map_err(|err| {
-        CommandError::fot_validation_failed(
-            format!("无法读取官方基线固件 `{baseline_path}`：{err}"),
-            Some(json!({ "reason": "fot_io_error" })),
-        )
-    })?;
+    let baseline_bytes = read_bounded_fot_bytes(Path::new(baseline_path), "官方基线固件")?;
 
     let baseline_info = inspect_fot(&baseline_bytes)?;
     if baseline_info.known_official_version.as_deref() != Some("1.2.5") {

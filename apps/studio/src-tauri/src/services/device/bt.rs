@@ -215,12 +215,17 @@ impl StudioState {
                 match daemon.clear_bt_pair_and_power_off(true, None).await {
                     Ok(_) => {
                         self.set_daemon_reachable(true);
+                        self.set_peq_bands_hydrated(false);
+                        self.clear_input_switch_grace_window();
                         self.mutate(apply_powered_off)
                     }
                     Err(err) => {
                         if let Some(ctrl) = self.fallback_on_daemon_error(&err).await {
                             ctrl.clear_bt_pair_and_power_off(ClearBtPairConfirmation::Confirmed)
                                 .await?;
+                            self.release_controller_transports().await;
+                            self.set_peq_bands_hydrated(false);
+                            self.clear_input_switch_grace_window();
                             return self.mutate(apply_powered_off);
                         }
                         Err(err.into())
@@ -230,6 +235,9 @@ impl StudioState {
             ActiveBackend::Controller(ctrl) => {
                 ctrl.clear_bt_pair_and_power_off(ClearBtPairConfirmation::Confirmed)
                     .await?;
+                self.release_controller_transports().await;
+                self.set_peq_bands_hydrated(false);
+                self.clear_input_switch_grace_window();
                 self.mutate(apply_powered_off)
             }
             ActiveBackend::Preview | ActiveBackend::None => {
@@ -270,19 +278,7 @@ impl StudioState {
             )
             .await?;
         self.mark_connected_and_mutate(false, |snap| {
-            snap.multipoint_enabled = applied;
-            if applied || ldac_forced_off {
-                snap.ldac_enabled = false;
-            }
-            if let Some(vu) = &mut snap.vu {
-                if applied {
-                    vu.bt_codec = Some(BT_CODEC_AAC_SEID);
-                    vu.bt_link_count = Some(2);
-                } else {
-                    vu.bt_link_count = Some(1);
-                }
-            }
-            snap.refresh_stream();
+            apply_multipoint_snapshot_fields(snap, applied, ldac_forced_off);
         })
     }
 
@@ -316,14 +312,21 @@ impl StudioState {
                     )
                     .await
                 {
-                    Ok(_) => {
+                    Ok((_, val)) => {
                         self.set_daemon_reachable(true);
+                        let applied = crate::services::backend_router::require_daemon_rpc_bool(
+                            &val,
+                            "device.set_multipoint_labs",
+                            "enabled",
+                        )?;
+                        let ldac_forced_off =
+                            crate::services::backend_router::require_daemon_rpc_bool(
+                                &val,
+                                "device.set_multipoint_labs",
+                                "ldacDisabled",
+                            )?;
                         self.mark_connected_and_mutate(true, |snap| {
-                            snap.multipoint_enabled = enabled;
-                            if enabled {
-                                snap.ldac_enabled = false;
-                            }
-                            snap.refresh_stream();
+                            apply_multipoint_snapshot_fields(snap, applied, ldac_forced_off);
                         })
                     }
                     Err(err) => {
@@ -362,19 +365,29 @@ impl StudioState {
                         snap.firmware_track,
                     ));
                 }
-                snap.multipoint_enabled = enabled;
-                if enabled {
-                    snap.ldac_enabled = false;
-                    if let Some(vu) = &mut snap.vu {
-                        vu.bt_codec = Some(BT_CODEC_AAC_SEID);
-                        vu.bt_link_count = Some(2);
-                    }
-                } else if let Some(vu) = &mut snap.vu {
-                    vu.bt_link_count = Some(1);
-                }
-                snap.refresh_stream();
+                apply_multipoint_snapshot_fields(snap, enabled, enabled);
                 Ok(())
             }),
         }
     }
+}
+
+fn apply_multipoint_snapshot_fields(
+    snap: &mut StudioSnapshotDto,
+    applied: bool,
+    ldac_forced_off: bool,
+) {
+    snap.multipoint_enabled = applied;
+    if applied || ldac_forced_off {
+        snap.ldac_enabled = false;
+    }
+    if let Some(vu) = &mut snap.vu {
+        if applied {
+            vu.bt_codec = Some(BT_CODEC_AAC_SEID);
+            vu.bt_link_count = Some(2);
+        } else {
+            vu.bt_link_count = Some(1);
+        }
+    }
+    snap.refresh_stream();
 }

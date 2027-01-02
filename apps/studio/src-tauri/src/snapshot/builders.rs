@@ -151,7 +151,11 @@ impl StudioState {
             popover_window_visible: AtomicBool::new(false),
             auto_reconnect_in_flight: AtomicBool::new(false),
             consecutive_ble_timeouts: AtomicU32::new(0),
-            peq_bands_hydrated: AtomicBool::new(false),
+            peq_bands_hydrated: Arc::new(AtomicBool::new(false)),
+            #[cfg(desktop)]
+            os_audio_sync: Arc::new(
+                crate::services::device::OsAudioSyncQueue::default_for_runtime(),
+            ),
             ota_in_progress: Arc::new(AtomicBool::new(false)),
             control_write_epoch: AtomicU64::new(0),
             monotonic_origin: Instant::now(),
@@ -240,7 +244,11 @@ impl StudioState {
             popover_window_visible: AtomicBool::new(false),
             auto_reconnect_in_flight: AtomicBool::new(false),
             consecutive_ble_timeouts: AtomicU32::new(0),
-            peq_bands_hydrated: AtomicBool::new(false),
+            peq_bands_hydrated: Arc::new(AtomicBool::new(false)),
+            #[cfg(desktop)]
+            os_audio_sync: Arc::new(
+                crate::services::device::OsAudioSyncQueue::default_for_runtime(),
+            ),
             ota_in_progress: Arc::new(AtomicBool::new(false)),
             control_write_epoch: AtomicU64::new(0),
             monotonic_origin: Instant::now(),
@@ -319,7 +327,11 @@ impl StudioState {
             popover_window_visible: AtomicBool::new(false),
             auto_reconnect_in_flight: AtomicBool::new(false),
             consecutive_ble_timeouts: AtomicU32::new(0),
-            peq_bands_hydrated: AtomicBool::new(false),
+            peq_bands_hydrated: Arc::new(AtomicBool::new(false)),
+            #[cfg(desktop)]
+            os_audio_sync: Arc::new(
+                crate::services::device::OsAudioSyncQueue::default_for_runtime(),
+            ),
             ota_in_progress: Arc::new(AtomicBool::new(false)),
             control_write_epoch: AtomicU64::new(0),
             monotonic_origin: Instant::now(),
@@ -369,7 +381,11 @@ impl StudioState {
             popover_window_visible: AtomicBool::new(false),
             auto_reconnect_in_flight: AtomicBool::new(false),
             consecutive_ble_timeouts: AtomicU32::new(0),
-            peq_bands_hydrated: AtomicBool::new(false),
+            peq_bands_hydrated: Arc::new(AtomicBool::new(false)),
+            #[cfg(desktop)]
+            os_audio_sync: Arc::new(
+                crate::services::device::OsAudioSyncQueue::default_for_runtime(),
+            ),
             ota_in_progress: Arc::new(AtomicBool::new(false)),
             control_write_epoch: AtomicU64::new(0),
             monotonic_origin: Instant::now(),

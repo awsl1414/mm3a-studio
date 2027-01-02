@@ -12,7 +12,8 @@ use crate::dto::{SwitchActionPayload, SwitchPersistenceRequest};
 use crate::error::{CommandError, ErrorCode};
 use crate::services::backend_router::ActiveBackend;
 use crate::services::discovery_loop::{
-    request_input_switch_handoff_reattach, schedule_proactive_ble_discovery_after,
+    request_input_switch_handoff_reattach, schedule_input_switch_expiry_check,
+    schedule_proactive_ble_discovery_after,
 };
 use crate::snapshot::{StudioSnapshotDto, StudioState};
 use crate::switch_policy::{
@@ -94,6 +95,9 @@ impl StudioState {
         let remaining = self.extend_input_switch_grace_window(plan.grace_ms);
         if plan.expects_physical_handoff {
             request_input_switch_handoff_reattach(remaining);
+        } else {
+            // 双链切源宽限期结束后仍需执行一次对账刷新，避免守护进程在宽限期内发出的拓扑变化事件被永久吞掉。
+            schedule_input_switch_expiry_check(remaining);
         }
         if plan.needs_proactive_ble_discovery {
             schedule_proactive_ble_discovery_after(INPUT_SWITCH_PROACTIVE_BLE_DELAY_MS);
@@ -202,9 +206,16 @@ impl StudioState {
                 match daemon.set_input_source(input_source, None).await {
                     Ok(_) => {
                         self.set_daemon_reachable(true);
+                        let dual_leaving_usb = snap_has_hid
+                            && snap_has_ble
+                            && !matches!(input_source, InputSource::Usb);
                         self.mark_connected_and_mutate(true, |snap| {
                             let keep = !snap.can_control_off_timer;
                             apply_input_source_to_snapshot(snap, input_source, keep, false);
+                            if dual_leaving_usb {
+                                "ble_gaia".clone_into(&mut snap.transport_mode);
+                                snap.can_control_off_timer = false;
+                            }
                         })
                     }
                     Err(err) => {
