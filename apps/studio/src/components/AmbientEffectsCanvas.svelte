@@ -326,8 +326,8 @@ $effect(() => {
     scheme,
     themeId,
     festival,
-    width: viewportW,
-    height: viewportH,
+    width: untrack(() => viewportW),
+    height: untrack(() => viewportH),
   };
 
   if (!engineState) {

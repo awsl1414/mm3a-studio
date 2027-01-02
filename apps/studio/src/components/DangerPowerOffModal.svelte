@@ -16,6 +16,15 @@ let submitting = $state(false);
 let modalError = $state<string | null>(null);
 
 let m = $derived(i18nStore.m);
+let canConfirmDanger = $derived(deviceStore.canTriggerDangerPowerOff && !deviceStore.isOtaLocked);
+
+// 父组件以编程方式关闭弹窗时同步复位危险勾选态与错误提示，防止下次打开残留勾选状态。
+$effect(() => {
+  if (!open) {
+    riskChecked = false;
+    modalError = null;
+  }
+});
 
 function handleOpenChange(nextOpen: boolean): void {
   if (submitting) return;
@@ -27,7 +36,7 @@ function handleOpenChange(nextOpen: boolean): void {
 }
 
 async function confirmClearBtAndPowerOff(): Promise<void> {
-  if (!riskChecked || submitting) return;
+  if (!riskChecked || submitting || !canConfirmDanger) return;
   submitting = true;
   modalError = null;
   try {
@@ -82,15 +91,16 @@ async function confirmClearBtAndPowerOff(): Promise<void> {
       type="button"
       disabled={submitting}
       onclick={() => handleOpenChange(false)}
-      class="studio-btn-secondary studio-focus-ring studio-disabled-surface rounded-full border border-[var(--studio-card-border)] bg-studio-surface px-4 py-1.5 text-xs font-medium text-studio-muted hover:text-studio-ink"
+      class="studio-btn-secondary studio-focus-ring studio-disabled-surface min-h-[44px] rounded-full border border-[var(--studio-card-border)] bg-studio-surface px-4 py-1.5 text-xs font-medium text-studio-muted hover:text-studio-ink sm:min-h-[32px]"
     >
       {m.lightSleep.sleepAndLabs.multipointCancel}
     </button>
     <button
       type="button"
-      disabled={!riskChecked || submitting}
+      data-testid="danger-poweroff-confirm-btn"
+      disabled={!riskChecked || submitting || !canConfirmDanger}
       onclick={() => void confirmClearBtAndPowerOff()}
-      class="studio-btn-danger studio-focus-ring studio-disabled-accent inline-flex items-center gap-1.5 rounded-full border border-transparent bg-[#e11d48] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#be123c]"
+      class="studio-btn-danger studio-focus-ring studio-disabled-accent inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-full border border-transparent bg-[#e11d48] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#be123c] sm:min-h-[32px]"
     >
       <PowerOff class="h-3.5 w-3.5" />
       <span>{m.lightSleep.sleepAndLabs.btResetConfirmExecute}</span>

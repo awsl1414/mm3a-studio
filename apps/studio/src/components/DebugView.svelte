@@ -169,9 +169,20 @@ function requestWriteI2c(): void {
   };
 }
 
+// 切离 v2-debug、USB 断连或进入 OTA 锁定时立即关闭已打开的原始 I2C 写入确认弹窗，杜绝过时确认触发硬件写入。
+$effect(() => {
+  if (!displayedCanUseUsbDebug && !writeSubmitting && pendingWriteConfirm !== null) {
+    pendingWriteConfirm = null;
+  }
+});
+
 async function confirmWriteI2c(): Promise<void> {
   const req = pendingWriteConfirm;
   if (!req || writeSubmitting) return;
+  if (!displayedCanUseUsbDebug || deviceStore.isOtaLocked) {
+    pendingWriteConfirm = null;
+    return;
+  }
   writeSubmitting = true;
   try {
     await debugStore.writeAcmI2cRegister(req.bus, req.page, req.reg, req.value);
@@ -187,7 +198,11 @@ function handleExportLogs(): void {
     (entry) => `${entry.timestamp} [${entry.level}] [${entry.source}] ${entry.message}`,
   );
   const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
-  downloadTextFile(`mm3a-debug-logs-${stamp}.txt`, `${lines.join('\n')}\n`, 'text/plain');
+  downloadTextFile(
+    `${lines.join('\n')}\n`,
+    `mm3a-debug-logs-${stamp}.txt`,
+    'text/plain;charset=utf-8',
+  );
 }
 
 function levelBadgeClass(level: string): string {
@@ -672,6 +687,7 @@ function ringEventLabel(name: string): string {
 
       <button
         type="button"
+        data-testid="debug-export-logs-btn"
         disabled={filteredLogEntries.length === 0}
         onclick={handleExportLogs}
         class="studio-btn-secondary studio-focus-ring studio-disabled-surface inline-flex items-center gap-1.5 rounded-full border border-[var(--studio-card-border)] bg-studio-surface px-3 py-1 text-xs text-studio-muted hover:border-studio-muted/45 hover:text-studio-ink"
@@ -744,7 +760,7 @@ function ringEventLabel(name: string): string {
     <button
       type="button"
       data-testid="debug-i2c-write-confirm-btn"
-      disabled={writeSubmitting}
+      disabled={writeSubmitting || !displayedCanUseUsbDebug}
       onclick={() => void confirmWriteI2c()}
       class="studio-btn-primary studio-focus-ring studio-disabled-accent rounded-full border border-transparent bg-accent-amber px-4 py-1.5 text-xs font-semibold text-studio-on-accent"
     >

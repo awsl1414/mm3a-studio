@@ -50,7 +50,7 @@ let {
   maxWidth = 'md',
   closeDisabled = false,
   closeAriaLabel,
-  dragHandleAriaLabel,
+  dragHandleAriaLabel: _dragHandleAriaLabel,
   testId = 'mobile-bottom-sheet',
   heightClass,
   icon,
@@ -87,10 +87,6 @@ let overlayOpacity = $derived(dragOffsetY > 0 ? Math.max(0.18, 1 - dragOffsetY /
 
 let resolvedCloseLabel = $derived(
   closeAriaLabel ?? i18nStore.m.common.actions.closeDialogAriaLabel,
-);
-
-let resolvedDragLabel = $derived(
-  dragHandleAriaLabel ?? i18nStore.m.common.mobile.swipeDownCloseAriaLabel,
 );
 
 const reboundScheduler = createDualClockScheduler({
@@ -307,8 +303,7 @@ function finishDragGesture(event: PointerEvent, cancelled: boolean): void {
       >
         <div
           data-testid={`${testId}-drag-handle`}
-          aria-label={resolvedDragLabel}
-          role="presentation"
+          aria-hidden="true"
           class="flex items-center justify-center pt-2.5 pb-1 sm:hidden"
         >
           <span

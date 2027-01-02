@@ -116,11 +116,12 @@ let sheetSubtitle = $derived.by(() => {
           ariaLabel={m.common.firmwareBadge.previewGroupAriaLabel}
           slotName="mobile-status-preview-tracks"
           accent="cyan"
+          disabled={isOtaNavLocked}
           class="w-full [--lg-seg-track-radius:9999px] [--lg-seg-thumb-radius:9999px]"
           trackClass="p-1"
           itemClass="flex min-h-[40px] items-center justify-center rounded-full px-2 text-xs font-semibold"
           onChange={(track) => {
-            if (!deviceStore.hydrated) return;
+            if (isOtaNavLocked || !deviceStore.hydrated) return;
             void deviceStore.switchFirmwareTrackPreview(track);
           }}
         >
@@ -152,8 +153,12 @@ let sheetSubtitle = $derived.by(() => {
         <button
           type="button"
           data-testid="mobile-status-retry"
-          onclick={() => void deviceStore.refreshSnapshot()}
-          class="studio-btn-secondary studio-focus-ring flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-full border border-[var(--studio-card-border)] bg-studio-surface px-4 text-xs font-medium text-studio-ink"
+          disabled={isOtaNavLocked}
+          onclick={() => {
+            if (isOtaNavLocked) return;
+            void deviceStore.refreshSnapshot();
+          }}
+          class="studio-btn-secondary studio-focus-ring studio-disabled-surface flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-full border border-[var(--studio-card-border)] bg-studio-surface px-4 text-xs font-medium text-studio-ink"
         >
           <RefreshCw class="h-3.5 w-3.5 text-accent-cyan" aria-hidden="true" />
           <span>{m.common.connectionSheet.retry}</span>

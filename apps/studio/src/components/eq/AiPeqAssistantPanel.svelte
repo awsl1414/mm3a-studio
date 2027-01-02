@@ -113,7 +113,7 @@ function handleOpenSettings(): void {
   if (onOpenSettings) {
     onOpenSettings();
   } else {
-    deviceStore.activeSection = 'settings';
+    deviceStore.navigateSection('settings');
   }
 }
 

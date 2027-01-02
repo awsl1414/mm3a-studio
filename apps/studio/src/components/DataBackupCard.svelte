@@ -5,6 +5,7 @@ import {
   Download,
   FileUp,
   RefreshCw,
+  ShieldAlert,
   Sparkles,
   Upload,
 } from '@lucide/svelte';
@@ -13,7 +14,7 @@ import { formatCommandError } from '../lib/i18n';
 import { storageBackupStore } from '../lib/stores';
 import type { CommandError, StorageImportMode, StorageImportReportDto } from '../lib/types';
 import { useViewI18n } from '../lib/view-active-context';
-import { KeyValueRow, LiquidGlassSegment, SectionCard, SettingRow } from './ui';
+import { AppModal, KeyValueRow, LiquidGlassSegment, SectionCard, SettingRow } from './ui';
 
 const IMPORT_MODE_ITEMS: ReadonlyArray<{ id: StorageImportMode }> = [
   { id: 'merge_keep_newer' },
@@ -25,6 +26,7 @@ let pasteOpen = $state(false);
 let pasteText = $state('');
 let fileInput: HTMLInputElement | null = null;
 let localFileError = $state<CommandError | null>(null);
+let pendingReplaceImport = $state<{ fileName: string; rawJson: string } | null>(null);
 
 const viewI18n = useViewI18n();
 let m = $derived(viewI18n.m);
@@ -169,6 +171,10 @@ async function handleBackupFileChange(event: Event): Promise<void> {
   try {
     if (!file) return;
     const text = await file.text();
+    if (importMode === 'replace_all') {
+      pendingReplaceImport = { fileName: file.name, rawJson: text };
+      return;
+    }
     await runImport(text);
   } catch (err) {
     localFileError = {
@@ -181,6 +187,13 @@ async function handleBackupFileChange(event: Event): Promise<void> {
       input.value = '';
     }
   }
+}
+
+async function confirmPendingReplaceImport(): Promise<void> {
+  const pending = pendingReplaceImport;
+  if (!pending || busyImport) return;
+  await runImport(pending.rawJson);
+  pendingReplaceImport = null;
 }
 </script>
 
@@ -351,6 +364,7 @@ async function handleBackupFileChange(event: Event): Promise<void> {
         itemClass="flex items-center justify-center rounded-full px-3 py-1.5 text-center text-xs font-medium"
         onChange={(mode) => {
           importMode = mode;
+          if (mode !== 'replace_all') pendingReplaceImport = null;
         }}
       >
         {#snippet item({ item: entry, active })}
@@ -425,3 +439,46 @@ async function handleBackupFileChange(event: Event): Promise<void> {
     </p>
   {/if}
 </SectionCard>
+
+<AppModal
+  open={pendingReplaceImport !== null}
+  onOpenChange={(next) => {
+    if (!next && !busyImport) pendingReplaceImport = null;
+  }}
+  title={copy.modes.replace_all.label}
+  subtitle={copy.replaceAllWarning}
+  tone="danger"
+  closeDisabled={busyImport}
+  testId="backup-replace-confirm-modal"
+>
+  {#snippet icon()}
+    <ShieldAlert class="h-5 w-5 text-accent-amber" />
+  {/snippet}
+
+  {#if pendingReplaceImport}
+    <div class="rounded-[var(--studio-radius-inner)] border border-accent-amber/40 bg-accent-amber/8 px-3 py-2 font-mono text-xs text-studio-ink">
+      {pendingReplaceImport.fileName}
+    </div>
+  {/if}
+
+  {#snippet footer()}
+    <button
+      type="button"
+      data-testid="backup-replace-cancel-btn"
+      disabled={busyImport}
+      onclick={() => (pendingReplaceImport = null)}
+      class="studio-btn-secondary studio-focus-ring studio-disabled-surface min-h-[44px] rounded-full border border-[var(--studio-card-border)] bg-studio-surface px-4 py-1.5 text-xs font-medium text-studio-muted hover:text-studio-ink sm:min-h-[32px]"
+    >
+      {copy.cancelButton}
+    </button>
+    <button
+      type="button"
+      data-testid="backup-replace-confirm-btn"
+      disabled={busyImport}
+      onclick={() => void confirmPendingReplaceImport()}
+      class="studio-btn-primary studio-focus-ring studio-disabled-accent min-h-[44px] rounded-full bg-accent-amber px-4 py-1.5 text-xs font-semibold text-studio-on-accent sm:min-h-[32px]"
+    >
+      {busyImport ? copy.importingButton : copy.importConfirmButton}
+    </button>
+  {/snippet}
+</AppModal>

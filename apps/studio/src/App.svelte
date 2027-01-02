@@ -78,7 +78,68 @@ function handleAcceptFestivalInvite(): void {
   ambientStore.acceptFestivalInvite();
 }
 
-onMount(() => shell.mount());
+function dismissTopmostDismissibleDialog(): boolean {
+  if (typeof document === 'undefined') return false;
+  const openDialogs = Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"]')).filter(
+    (el) =>
+      el.getAttribute('data-state') !== 'closed' &&
+      !el.hasAttribute('hidden') &&
+      el.getAttribute('aria-hidden') !== 'true',
+  );
+  const topDialog = openDialogs.at(-1);
+  if (!topDialog || topDialog.getAttribute('data-close-disabled') === '1') return false;
+  const closeTrigger = topDialog.querySelector<HTMLButtonElement>(
+    '[data-dialog-close]:not(:disabled), [data-testid$="-close"]:not(:disabled)',
+  );
+  if (closeTrigger) {
+    closeTrigger.click();
+    return true;
+  }
+  topDialog.dispatchEvent(
+    new KeyboardEvent('keydown', {
+      key: 'Escape',
+      code: 'Escape',
+      bubbles: true,
+      cancelable: true,
+    }),
+  );
+  return true;
+}
+
+onMount(() => {
+  const disposeShell = shell.mount();
+  const baseAndroidBack =
+    typeof window !== 'undefined' ? window.__mm3aHandleAndroidBack : undefined;
+  const wrappedAndroidBack = () => {
+    // 非阻断只读浮层（术语百科、状态详情 Sheet、可关闭弹窗）在 OTA 锁定态仍应可被返回手势关闭，
+    // 仅阻断离开固件页的导航切换与退后台行为。
+    if (glossaryStore.open) {
+      glossaryStore.close();
+      return 'consumed' as const;
+    }
+    if (shell.mobileStatusSheetOpen) {
+      shell.mobileStatusSheetOpen = false;
+      return 'consumed' as const;
+    }
+    if (shell.isOtaNavLocked && dismissTopmostDismissibleDialog()) {
+      return 'consumed' as const;
+    }
+    return baseAndroidBack ? baseAndroidBack() : shell.handleAndroidBack();
+  };
+  if (typeof window !== 'undefined') {
+    window.__mm3aHandleAndroidBack = wrappedAndroidBack;
+  }
+  return () => {
+    if (typeof window !== 'undefined' && window.__mm3aHandleAndroidBack === wrappedAndroidBack) {
+      if (baseAndroidBack) {
+        window.__mm3aHandleAndroidBack = baseAndroidBack;
+      } else {
+        delete window.__mm3aHandleAndroidBack;
+      }
+    }
+    disposeShell();
+  };
+});
 
 $effect(() => {
   if (shell.isMobileShell && !shell.LazyMobileShell) {

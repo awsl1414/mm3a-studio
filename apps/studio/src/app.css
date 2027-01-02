@@ -70,12 +70,12 @@
 }
 
 @media (max-width: 767px) {
-  :root:not([data-form-factor="desktop"]) {
+  :root:not([data-form-factor="desktop"]):not([data-form-factor="mobile"]) {
     --studio-radius-sheet: 32px;
     --studio-radius-card: 24px;
     --studio-radius-inner: 16px;
-    --studio-radius-segment: 16px;
-    --studio-radius-segment-inner: 12px;
+    --studio-radius-segment: 20px;
+    --studio-radius-segment-inner: 16px;
     --studio-radius-control: 12px;
     --studio-radius-pill: 9999px;
   }

@@ -2,13 +2,11 @@
 import {
   ArrowLeftRight,
   AudioLines,
-  RefreshCw,
   ShieldAlert,
   SlidersHorizontal,
   Volume2,
   VolumeX,
   Waves,
-  WifiOff,
 } from '@lucide/svelte';
 import type { Component } from 'svelte';
 import {
@@ -23,6 +21,7 @@ import { deviceStore, eqWorkbenchStore, quickPeqStore } from '../lib/stores';
 import type { QuickPeqProfile } from '../lib/stores/quick-peq.svelte';
 import { isQuickPeqProfileActive } from '../lib/stores/quick-peq.svelte';
 import { createActiveGate, useViewActive, useViewI18n } from '../lib/view-active-context';
+import ConsoleMobileOfflineBanner from './console/ConsoleMobileOfflineBanner.svelte';
 import ConsoleQuickPeqSection from './console/ConsoleQuickPeqSection.svelte';
 import PersistencePolicyControl from './PersistencePolicyControl.svelte';
 import QuickPeqManagerModal from './QuickPeqManagerModal.svelte';
@@ -95,11 +94,13 @@ function openQuickPeqManager(tab: 'workbench' | 'curated' | 'favorites' = 'workb
 }
 
 function editQuickPeqInWorkbench(profile: QuickPeqProfile): void {
+  if (deviceStore.isOtaLocked) return;
   eqWorkbenchStore.loadExternalPreset(profile.bands, profile.preGainDb, profile.name);
   deviceStore.navigateSection('eq_community');
 }
 
 async function applyQuickPeqProfile(profile: QuickPeqProfile): Promise<void> {
+  if (deviceStore.isOtaLocked) return;
   await quickPeqStore.applyProfile(profile, editQuickPeqInWorkbench);
 }
 
@@ -171,6 +172,9 @@ let linuxUsbStatus = $derived.by(gate(() => deviceStore.linuxUsbPermission));
 let linuxUsbDenied = $derived(
   Boolean(linuxUsbStatus?.supported && linuxUsbStatus.state === 'permission_denied'),
 );
+let isAndroidTransportPending = $derived(
+  resolvedPlatform.os === 'android' && !consoleState.isOnline && !deviceStore.isPreviewMode,
+);
 
 let inputSourceItems = $derived(
   INPUT_SOURCES.map((source) => ({
@@ -231,30 +235,13 @@ let formattedVolumeDeltaNotice = $derived.by<string | null>(() => {
   {#if consoleState.hydrated && !consoleState.isOnline && !__MM3A_MOBILE_BUILD__ && linuxUsbDenied && LazyLinuxUsbAuthCard}
     <LazyLinuxUsbAuthCard variant="inline" onRetry={() => void deviceStore.refreshSnapshot()} />
   {:else if isMobileFormFactor && consoleState.hydrated && !consoleState.isOnline}
-    <div
-      data-testid="console-mobile-offline-guide"
-      class="flex items-center justify-between gap-2.5 rounded-[var(--studio-radius-card)] border border-[var(--studio-card-border)] bg-studio-panel px-3.5 py-2.5 text-xs shadow-[var(--studio-card-shadow)]"
-    >
-      <div class="flex min-w-0 items-center gap-2">
-        <WifiOff class="h-4 w-4 shrink-0 text-studio-subtle" aria-hidden="true" />
-        <div class="min-w-0">
-          <p class="font-semibold text-studio-ink">{m.console.offlineGuide.mobileOfflineTitle}</p>
-          <p class="truncate text-[11px] text-studio-muted">
-            {resolvedPlatform.supportsUsbHid
-              ? m.common.firmwareBadge.offlineSummary
-              : m.common.firmwareBadge.offlineSummaryBleOnly}
-          </p>
-        </div>
-      </div>
-      <button
-        type="button"
-        onclick={() => void deviceStore.refreshSnapshot()}
-        class="studio-btn-secondary studio-focus-ring inline-flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-full border border-[var(--studio-card-border)] bg-studio-surface px-3 text-xs font-medium text-studio-ink"
-      >
-        <RefreshCw class="h-3.5 w-3.5 text-accent-cyan" aria-hidden="true" />
-        <span>{m.console.offlineGuide.mobileOfflineRetry}</span>
-      </button>
-    </div>
+    <ConsoleMobileOfflineBanner
+      {isAndroidTransportPending}
+      supportsUsbHid={resolvedPlatform.supportsUsbHid}
+      isOtaLocked={consoleState.isOtaLocked}
+      onOpenEqWorkbench={() => deviceStore.navigateSection('eq_community')}
+      onRetryConnect={() => void deviceStore.refreshSnapshot()}
+    />
   {/if}
 
   <SectionCard headingLevel="h2" title={m.console.inputMatrix.title}>
@@ -772,6 +759,7 @@ let formattedVolumeDeltaNotice = $derived.by<string | null>(() => {
             quickPeqCount={consoleState.quickPeqCount}
             quickPeqEmpty={consoleState.quickPeqEmpty}
             canWritePeqHardware={consoleState.canWritePeqHardware}
+            isOtaLocked={consoleState.isOtaLocked}
             {isMobileFormFactor}
             onOpenManager={openQuickPeqManager}
             onApplyProfile={(profile) => void applyQuickPeqProfile(profile)}

@@ -14,6 +14,7 @@ interface Props {
   quickPeqCount: number;
   quickPeqEmpty: boolean;
   canWritePeqHardware: boolean;
+  isOtaLocked?: boolean;
   isMobileFormFactor: boolean;
   onOpenManager: (tab: 'workbench' | 'curated' | 'favorites') => void;
   onApplyProfile: (profile: QuickPeqProfile) => void;
@@ -25,6 +26,7 @@ let {
   quickPeqCount,
   quickPeqEmpty,
   canWritePeqHardware,
+  isOtaLocked = false,
   isMobileFormFactor,
   onOpenManager,
   onApplyProfile,
@@ -86,12 +88,15 @@ let m = $derived(viewI18n.m);
         >
           <button
             type="button"
-            disabled={pending}
+            data-testid="console-quick-peq-apply-btn"
+            disabled={pending || isOtaLocked}
             title={canWritePeqHardware
               ? m.console.quickPeq.applyTooltip(profile.name)
               : m.console.quickPeq.previewTooltip(profile.name)}
-            onclick={() => onApplyProfile(profile)}
-            class="studio-focus-ring flex min-w-0 flex-1 items-center gap-1.5 rounded-l-full px-2.5 py-1.5 text-left text-[11px] font-medium"
+            onclick={() => {
+              if (!isOtaLocked) onApplyProfile(profile);
+            }}
+            class="studio-focus-ring studio-disabled-surface flex min-w-0 flex-1 items-center gap-1.5 rounded-l-full px-2.5 py-1.5 text-left text-[11px] font-medium"
           >
             <span
               class={`h-1.5 w-1.5 shrink-0 rounded-full ${
@@ -102,10 +107,14 @@ let m = $derived(viewI18n.m);
           </button>
           <button
             type="button"
+            data-testid="console-quick-peq-edit-btn"
+            disabled={isOtaLocked}
             aria-label={`${m.console.quickPeq.editInWorkbenchTooltip} ${profile.name}`}
             title={m.console.quickPeq.editInWorkbenchTooltip}
-            onclick={() => onEditInWorkbench(profile)}
-            class="studio-focus-ring shrink-0 rounded-r-full px-2 py-1.5 text-studio-subtle transition-colors hover:text-accent-amber"
+            onclick={() => {
+              if (!isOtaLocked) onEditInWorkbench(profile);
+            }}
+            class="studio-focus-ring studio-disabled-surface shrink-0 rounded-r-full px-2 py-1.5 text-studio-subtle transition-colors hover:text-accent-amber"
           >
             <SlidersHorizontal class="h-3 w-3" />
           </button>

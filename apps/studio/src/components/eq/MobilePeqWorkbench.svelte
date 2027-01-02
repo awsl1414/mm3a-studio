@@ -674,7 +674,7 @@ function getCuratedPresetName(presetId: string): string {
       </div>
       <StudioSlider
         value={resolvedPreGainDb}
-        min={-24}
+        min={Math.min(-24, resolvedPreGainDb)}
         max={PEQ_LIMITS.PRE_GAIN_MAX}
         step={0.1}
         ariaLabel={copy.headroomAria}
@@ -814,8 +814,8 @@ function getCuratedPresetName(presetId: string): string {
         store={aiStore}
         context={aiAcousticContext}
         currentBands={resolvedBands}
-        defaultExpanded={true}
-        hideCollapseToggle={true}
+        maxBands={resolvedHardwareLimit}
+        defaultExpanded={true} hideCollapseToggle={true}
         onLoadPreview={actions.loadAiPreview}
         onOpenSettings={() => {
           toolsSheetOpen = false;

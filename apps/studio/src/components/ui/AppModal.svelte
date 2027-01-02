@@ -18,6 +18,7 @@ interface Props {
   maxWidth?: ModalMaxWidth;
   closeDisabled?: boolean;
   closeAriaLabel?: string;
+  testId?: string;
   icon?: Snippet;
   children: Snippet;
   footer?: Snippet;
@@ -32,6 +33,7 @@ let {
   maxWidth = 'md',
   closeDisabled = false,
   closeAriaLabel,
+  testId,
   icon,
   children,
   footer,
@@ -79,6 +81,7 @@ function handleOpenChange(nextOpen: boolean): void {
       {maxWidth}
       {closeDisabled}
       closeAriaLabel={resolvedCloseLabel}
+      {testId}
       {icon}
       {children}
       {footer}
@@ -89,6 +92,7 @@ function handleOpenChange(nextOpen: boolean): void {
         <Dialog.Overlay class="studio-modal-overlay fixed inset-0 z-50 bg-black/55 backdrop-blur-sm" />
         <Dialog.Content
           data-ui-primitive="app-modal"
+          data-testid={testId}
           tabindex={-1}
           onOpenAutoFocus={(e) => {
             e.preventDefault();

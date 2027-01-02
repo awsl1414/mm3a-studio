@@ -82,6 +82,11 @@ let parsedMeasurementCount = $state(0);
 let frParseRequestSeq = 0;
 
 const FR_PARSE_DEBOUNCE_MS = 180;
+const toInternalError = (err: unknown, fallback?: string): CommandError => ({
+  code: 'INTERNAL_ERROR',
+  message: err instanceof Error ? err.message : (fallback ?? String(err)),
+  recoverable: true,
+});
 
 // Equalizer APO / REW 状态
 let apoText = $state('');
@@ -137,8 +142,10 @@ $effect(() => {
       .then((res) => {
         if (seq === frParseRequestSeq) parsedMeasurementCount = res.count;
       })
-      .catch(() => {
-        // 过期请求被新输入主动取消时忽略
+      .catch((err) => {
+        if (controller.signal.aborted || seq !== frParseRequestSeq) return;
+        parsedMeasurementCount = 0;
+        modalError = toInternalError(err);
       });
   }, FR_PARSE_DEBOUNCE_MS);
   return () => {
@@ -177,11 +184,7 @@ async function handleFrFileSelected(event: Event): Promise<void> {
   try {
     autoEqMeasurementText = await file.text();
   } catch (err) {
-    modalError = {
-      code: 'INTERNAL_ERROR',
-      message: err instanceof Error ? err.message : 'Failed to read measurement file',
-      recoverable: true,
-    };
+    modalError = toInternalError(err, 'Failed to read measurement file');
   }
   input.value = '';
 }
@@ -235,11 +238,7 @@ async function applyToHardwareAndClose(
   modalError = null;
   try {
     if (!(await op())) {
-      modalError = deviceStore.lastError ?? {
-        code: 'INTERNAL_ERROR',
-        message: fallbackMessage,
-        recoverable: true,
-      };
+      modalError = deviceStore.lastError ?? toInternalError(null, fallbackMessage);
       return;
     }
     eqWorkbenchStore.syncFromDevice(
@@ -313,11 +312,7 @@ async function handleCopyApoText(): Promise<void> {
       apoCopyTimer = null;
     }, 1_500);
   } catch (err) {
-    modalError = {
-      code: 'INTERNAL_ERROR',
-      message: err instanceof Error ? err.message : 'Clipboard write failed',
-      recoverable: true,
-    };
+    modalError = toInternalError(err, 'Clipboard write failed');
   }
 }
 </script>

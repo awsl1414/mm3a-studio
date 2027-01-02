@@ -376,10 +376,11 @@ async function handleCopyCommand(): Promise<void> {
             <button
               type="button"
               data-testid="app-update-download-apk-btn"
+              disabled={isOtaBlocked}
               onclick={() => {
-                if (result.androidApkUrl) handleOpenUrl(result.androidApkUrl);
+                if (!isOtaBlocked && result.androidApkUrl) handleOpenUrl(result.androidApkUrl);
               }}
-              class="studio-btn-primary studio-focus-ring inline-flex items-center gap-1.5 rounded-full bg-accent-amber px-4 py-1.5 text-xs font-semibold text-studio-on-accent"
+              class="studio-btn-primary studio-focus-ring studio-disabled-accent inline-flex items-center gap-1.5 rounded-full bg-accent-amber px-4 py-1.5 text-xs font-semibold text-studio-on-accent"
             >
               <Download class="h-3.5 w-3.5" />
               <span>{copy.downloadApkButton}</span>

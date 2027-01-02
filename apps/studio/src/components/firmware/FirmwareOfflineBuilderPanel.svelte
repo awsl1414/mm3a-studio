@@ -1,5 +1,6 @@
 <script lang="ts">
 import { ChevronDown, FileCheck2, FolderOpen, Hammer, VolumeX } from '@lucide/svelte';
+import { formatOtaDetectedProfileLabel } from '../../lib/i18n/ota-formatter';
 import { otaStore } from '../../lib/stores';
 import { useViewI18n } from '../../lib/view-active-context';
 
@@ -117,7 +118,12 @@ async function handleBuildOfflinePatch(): Promise<void> {
   {#if otaStore.inspectedPatch}
     <p class="font-mono text-[11px] text-accent-cyan tabular-nums">
       {m.firmware.builder.verifiedMeta(
-        otaStore.inspectedPatch.detectedProfile,
+        formatOtaDetectedProfileLabel(
+          otaStore.inspectedPatch.detectedProfile,
+          otaStore.selectedTarget,
+          otaStore.preparedBaselineVersion,
+          m,
+        ),
         viewI18n.formatNumber(otaStore.inspectedPatch.sizeBytes),
         otaStore.inspectedPatch.romProductId,
         otaStore.inspectedPatch.bootTag,

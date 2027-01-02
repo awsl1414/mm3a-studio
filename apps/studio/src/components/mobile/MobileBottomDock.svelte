@@ -189,6 +189,18 @@ $effect(() => {
         <Lock class="h-3 w-3 shrink-0" aria-hidden="true" />
         <span class="truncate">{resolvedLockedNotice}</span>
       </div>
+      <!-- Chromium / WebKit 会吞掉 disabled <button> 上的指针与点击事件；在整枚胶囊上铺设透明捕获取代层以稳定触发锁定提示。 -->
+      <button
+        type="button"
+        data-testid="mobile-bottom-nav-lock-overlay"
+        aria-label={resolvedLockedNotice}
+        onpointerdown={(e) => e.stopPropagation()}
+        onclick={(e) => {
+          e.stopPropagation();
+          onLockedAttempt?.();
+        }}
+        class="absolute inset-0 z-30 cursor-not-allowed rounded-full border-0 bg-transparent p-0"
+      ></button>
     {/if}
 
     <LiquidGlassSegment

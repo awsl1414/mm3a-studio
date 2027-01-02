@@ -4,6 +4,7 @@ import { deviceStore } from '../../lib/stores';
 import type { AiStore } from '../../lib/stores/ai.svelte';
 import type { AiProviderKind } from '../../lib/types';
 import { useViewI18n } from '../../lib/view-active-context';
+import MobileBottomSheet from '../ui/MobileBottomSheet.svelte';
 
 interface Props {
   store: AiStore;
@@ -36,7 +37,7 @@ let currentDisplayLabel = $derived(
 );
 
 function handleWindowClick(event: MouseEvent): void {
-  if (!open || !rootEl) return;
+  if (!open || isMobileFormFactor || !rootEl) return;
   const target = event.target;
   if (target instanceof Node && !rootEl.contains(target)) {
     open = false;
@@ -44,7 +45,7 @@ function handleWindowClick(event: MouseEvent): void {
 }
 
 function handleWindowKeydown(event: KeyboardEvent): void {
-  if (open && event.key === 'Escape') {
+  if (open && !isMobileFormFactor && event.key === 'Escape') {
     open = false;
   }
 }
@@ -99,132 +100,137 @@ function handleManageClick(): void {
     <ChevronDown class="h-3 w-3 shrink-0 text-studio-muted" />
   </button>
 
-  {#if open}
-    {#if isMobileFormFactor}
-      <button
-        type="button"
-        aria-label={viewI18n.m.common.actions.closeDialogAriaLabel}
-        onclick={() => (open = false)}
-        class="fixed inset-0 z-[55] bg-black/40 backdrop-blur-[2px]"
-      ></button>
+  {#snippet switcherContent()}
+    {#if pinnedProfile}
+      <div
+        class="rounded-[var(--studio-radius-inner)] border border-accent-cyan/35 bg-accent-cyan/10 px-2.5 py-1.5 text-[11px] text-accent-cyan"
+      >
+        {m.switcherPinnedHint(pinnedProfile.name)}
+      </div>
     {/if}
+
+    <button
+      type="button"
+      role="menuitem"
+      disabled={store.saving}
+      onclick={() => void selectOffline()}
+      class={`studio-disabled-surface flex w-full items-start justify-between gap-2 rounded-[var(--studio-radius-inner)] border px-2.5 py-2 text-left transition-colors ${
+        !store.isRemoteActive
+          ? 'border-accent-amber/60 bg-accent-amber/12 text-studio-ink'
+          : 'border-studio-border-soft bg-studio-surface text-studio-muted hover:border-studio-border hover:text-studio-ink'
+      }`}
+    >
+      <span class="min-w-0">
+        <span class="flex items-center gap-1.5 text-xs font-semibold text-studio-ink">
+          <Cpu class="h-3.5 w-3.5 text-accent-amber" />
+          {m.switcherOfflineOptionTitle}
+        </span>
+        <span class="mt-0.5 block text-[10px] leading-snug text-studio-muted">
+          {m.switcherOfflineOptionDesc}
+        </span>
+      </span>
+      {#if !store.isRemoteActive}
+        <Check class="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent-amber" />
+      {/if}
+    </button>
+
+    <div class="space-y-1.5 border-t border-studio-border-soft pt-2">
+      <p class="px-1 text-[10px] font-medium text-studio-muted">{m.switcherProfilesHeading}</p>
+
+      {#if store.status.profiles.length === 0}
+        <p class="px-1 text-[11px] leading-relaxed text-studio-muted">
+          {m.switcherNoProfilesHint}
+        </p>
+      {:else}
+        <div class="max-h-56 space-y-1.5 overflow-x-hidden overflow-y-auto pr-0.5">
+          {#each store.status.profiles as profile (profile.id)}
+            <div
+              class={`rounded-[var(--studio-radius-inner)] border p-2 ${
+                store.isRemoteActive && store.status.activeProfileId === profile.id
+                  ? 'border-accent-cyan/60 bg-accent-cyan/10'
+                  : 'border-studio-border-soft bg-studio-surface'
+              }`}
+            >
+              <div class="flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={store.saving}
+                  onclick={() => void selectProfileModel(profile.id, profile.model)}
+                  class="flex min-w-0 flex-1 items-center gap-1.5 text-left disabled:cursor-not-allowed disabled:text-studio-disabled"
+                >
+                  <Sparkles class="h-3 w-3 shrink-0 text-accent-cyan" />
+                  <span class="truncate text-xs font-semibold text-studio-ink">
+                    {profile.name}
+                  </span>
+                </button>
+                <span
+                  class="shrink-0 rounded-full bg-studio-elevated px-1.5 py-0.5 text-[9px] text-studio-muted"
+                >
+                  {protocols[profile.providerKind]}
+                </span>
+              </div>
+
+              {#if profile.availableModels.length > 0}
+                <div class="mt-1.5 flex flex-wrap gap-1">
+                  {#each profile.availableModels as candidateModel (candidateModel)}
+                    <button
+                      type="button"
+                      role="menuitem"
+                      disabled={store.saving}
+                      onclick={() => void selectProfileModel(profile.id, candidateModel)}
+                      class={`studio-disabled-surface rounded-full border px-2 py-0.5 font-mono text-[10px] transition-colors ${
+                        store.isRemoteActive &&
+                        store.status.activeProfileId === profile.id &&
+                        profile.model === candidateModel
+                          ? 'border-accent-cyan bg-accent-cyan/20 font-semibold text-studio-ink'
+                          : 'border-studio-border-soft bg-studio-elevated text-studio-muted hover:border-accent-cyan/50 hover:text-studio-ink'
+                      }`}
+                    >
+                      {candidateModel}
+                    </button>
+                  {/each}
+                </div>
+              {/if}
+            </div>
+          {/each}
+        </div>
+      {/if}
+    </div>
+
+    {#if onOpenSettings}
+      <div class="border-t border-studio-border-soft pt-2">
+        <button
+          type="button"
+          role="menuitem"
+          onclick={handleManageClick}
+          class="studio-focus-ring flex w-full items-center justify-center gap-1.5 rounded-[var(--studio-radius-control)] border border-studio-border bg-studio-surface px-2.5 py-1.5 text-xs font-medium text-studio-ink transition-colors hover:border-accent-cyan/60"
+        >
+          <Settings2 class="h-3.5 w-3.5 text-accent-cyan" />
+          {m.switcherManageButton}
+        </button>
+      </div>
+    {/if}
+  {/snippet}
+
+  {#if isMobileFormFactor}
+    <MobileBottomSheet
+      {open}
+      onOpenChange={(next) => (open = next)}
+      title={m.switcherAriaLabel}
+      testId="ai-quick-model-switcher-menu"
+    >
+      <div class="space-y-2">
+        {@render switcherContent()}
+      </div>
+    </MobileBottomSheet>
+  {:else if open}
     <div
       role="menu"
       data-testid="ai-quick-model-switcher-menu"
-      class={isMobileFormFactor
-        ? 'studio-surface-glass studio-glass-floating fixed inset-x-4 bottom-[max(1rem,env(safe-area-inset-bottom))] z-[60] mx-auto max-w-[calc(100vw-2rem)] space-y-2 rounded-[var(--studio-radius-card)] border border-studio-border bg-studio-panel p-3 text-studio-ink shadow-2xl'
-        : 'studio-surface-glass studio-glass-floating absolute right-0 z-30 mt-2 w-72 max-w-[calc(100vw-2rem)] space-y-2 rounded-[var(--studio-radius-card)] border border-studio-border bg-studio-panel p-2.5 text-studio-ink shadow-xl sm:w-80'}
+      class="studio-surface-glass studio-glass-floating absolute right-0 z-30 mt-2 w-72 max-w-[calc(100vw-2rem)] space-y-2 rounded-[var(--studio-radius-card)] border border-studio-border bg-studio-panel p-2.5 text-studio-ink shadow-xl sm:w-80"
     >
-      {#if pinnedProfile}
-        <div
-          class="rounded-[var(--studio-radius-inner)] border border-accent-cyan/35 bg-accent-cyan/10 px-2.5 py-1.5 text-[11px] text-accent-cyan"
-        >
-          {m.switcherPinnedHint(pinnedProfile.name)}
-        </div>
-      {/if}
-
-      <button
-        type="button"
-        role="menuitem"
-        disabled={store.saving}
-        onclick={() => void selectOffline()}
-        class={`studio-disabled-surface flex w-full items-start justify-between gap-2 rounded-[var(--studio-radius-inner)] border px-2.5 py-2 text-left transition-colors ${
-          !store.isRemoteActive
-            ? 'border-accent-amber/60 bg-accent-amber/12 text-studio-ink'
-            : 'border-studio-border-soft bg-studio-surface text-studio-muted hover:border-studio-border hover:text-studio-ink'
-        }`}
-      >
-        <span class="min-w-0">
-          <span class="flex items-center gap-1.5 text-xs font-semibold text-studio-ink">
-            <Cpu class="h-3.5 w-3.5 text-accent-amber" />
-            {m.switcherOfflineOptionTitle}
-          </span>
-          <span class="mt-0.5 block text-[10px] leading-snug text-studio-muted">
-            {m.switcherOfflineOptionDesc}
-          </span>
-        </span>
-        {#if !store.isRemoteActive}
-          <Check class="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent-amber" />
-        {/if}
-      </button>
-
-      <div class="space-y-1.5 border-t border-studio-border-soft pt-2">
-        <p class="px-1 text-[10px] font-medium text-studio-muted">{m.switcherProfilesHeading}</p>
-
-        {#if store.status.profiles.length === 0}
-          <p class="px-1 text-[11px] leading-relaxed text-studio-muted">
-            {m.switcherNoProfilesHint}
-          </p>
-        {:else}
-          <div class="max-h-56 space-y-1.5 overflow-x-hidden overflow-y-auto pr-0.5">
-            {#each store.status.profiles as profile (profile.id)}
-              <div
-                class={`rounded-[var(--studio-radius-inner)] border p-2 ${
-                  store.isRemoteActive && store.status.activeProfileId === profile.id
-                    ? 'border-accent-cyan/60 bg-accent-cyan/10'
-                    : 'border-studio-border-soft bg-studio-surface'
-                }`}
-              >
-                <div class="flex items-center justify-between gap-2">
-                  <button
-                    type="button"
-                    role="menuitem"
-                    disabled={store.saving}
-                    onclick={() => void selectProfileModel(profile.id, profile.model)}
-                    class="flex min-w-0 flex-1 items-center gap-1.5 text-left disabled:cursor-not-allowed disabled:text-studio-disabled"
-                  >
-                    <Sparkles class="h-3 w-3 shrink-0 text-accent-cyan" />
-                    <span class="truncate text-xs font-semibold text-studio-ink">
-                      {profile.name}
-                    </span>
-                  </button>
-                  <span
-                    class="shrink-0 rounded-full bg-studio-elevated px-1.5 py-0.5 text-[9px] text-studio-muted"
-                  >
-                    {protocols[profile.providerKind]}
-                  </span>
-                </div>
-
-                {#if profile.availableModels.length > 0}
-                  <div class="mt-1.5 flex flex-wrap gap-1">
-                    {#each profile.availableModels as candidateModel (candidateModel)}
-                      <button
-                        type="button"
-                        role="menuitem"
-                        disabled={store.saving}
-                        onclick={() => void selectProfileModel(profile.id, candidateModel)}
-                        class={`studio-disabled-surface rounded-full border px-2 py-0.5 font-mono text-[10px] transition-colors ${
-                          store.isRemoteActive &&
-                          store.status.activeProfileId === profile.id &&
-                          profile.model === candidateModel
-                            ? 'border-accent-cyan bg-accent-cyan/20 font-semibold text-studio-ink'
-                            : 'border-studio-border-soft bg-studio-elevated text-studio-muted hover:border-accent-cyan/50 hover:text-studio-ink'
-                        }`}
-                      >
-                        {candidateModel}
-                      </button>
-                    {/each}
-                  </div>
-                {/if}
-              </div>
-            {/each}
-          </div>
-        {/if}
-      </div>
-
-      {#if onOpenSettings}
-        <div class="border-t border-studio-border-soft pt-2">
-          <button
-            type="button"
-            role="menuitem"
-            onclick={handleManageClick}
-            class="studio-focus-ring flex w-full items-center justify-center gap-1.5 rounded-[var(--studio-radius-control)] border border-studio-border bg-studio-surface px-2.5 py-1.5 text-xs font-medium text-studio-ink transition-colors hover:border-accent-cyan/60"
-          >
-            <Settings2 class="h-3.5 w-3.5 text-accent-cyan" />
-            {m.switcherManageButton}
-          </button>
-        </div>
-      {/if}
+      {@render switcherContent()}
     </div>
   {/if}
 </div>

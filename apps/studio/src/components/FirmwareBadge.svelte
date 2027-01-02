@@ -79,7 +79,7 @@ let hardwareDetails = $derived(
 let pillTooltip = $derived(m.common.firmwareBadge.openFirmwareTooltip(hardwareDetails));
 
 async function handleRetryConnect(): Promise<void> {
-  if (retrying) return;
+  if (retrying || isOtaNavLocked) return;
   retrying = true;
   try {
     await deviceStore.refreshSnapshot();
@@ -92,16 +92,17 @@ function handleOpenFirmware(): void {
   if (isOtaNavLocked) return;
   popoverOpen = false;
   if (deviceStore.activeSection !== 'firmware') {
-    deviceStore.activeSection = 'firmware';
+    deviceStore.navigateSection('firmware');
   }
 }
 
 function handleAuthorizeLinuxUsb(): void {
+  if (isOtaNavLocked) return;
   popoverOpen = false;
   if (deviceStore.linuxUsbPermission?.pkexecAvailable) {
     void deviceStore.installLinuxUdevRules();
   } else {
-    deviceStore.activeSection = 'settings';
+    deviceStore.navigateSection('settings');
   }
 }
 </script>
@@ -232,8 +233,10 @@ function handleAuthorizeLinuxUsb(): void {
           {#if linuxUsbDenied}
             <button
               type="button"
+              data-testid="connection-popover-linux-auth-btn"
+              disabled={isOtaNavLocked}
               onclick={handleAuthorizeLinuxUsb}
-              class="studio-btn-primary studio-focus-ring inline-flex flex-1 items-center justify-center gap-1.5 rounded-full bg-accent-amber px-3 py-1.5 text-xs font-semibold text-studio-on-accent"
+              class="studio-btn-primary studio-focus-ring studio-disabled-accent inline-flex flex-1 items-center justify-center gap-1.5 rounded-full bg-accent-amber px-3 py-1.5 text-xs font-semibold text-studio-on-accent"
             >
               <ShieldCheck class="h-3.5 w-3.5" />
               <span>{m.common.connectionSheet.authorizeUsb}</span>
@@ -243,9 +246,9 @@ function handleAuthorizeLinuxUsb(): void {
           <button
             type="button"
             data-testid="connection-popover-retry-btn"
-            disabled={retrying}
+            disabled={retrying || isOtaNavLocked}
             onclick={() => void handleRetryConnect()}
-            class="studio-btn-secondary studio-focus-ring inline-flex flex-1 items-center justify-center gap-1.5 rounded-full border border-[var(--studio-card-border)] bg-studio-surface px-3 py-1.5 text-xs font-medium text-studio-ink hover:bg-studio-elevated"
+            class="studio-btn-secondary studio-focus-ring studio-disabled-surface inline-flex flex-1 items-center justify-center gap-1.5 rounded-full border border-[var(--studio-card-border)] bg-studio-surface px-3 py-1.5 text-xs font-medium text-studio-ink hover:bg-studio-elevated"
           >
             {#if retrying}
               <Loader2 class="h-3.5 w-3.5 animate-spin text-accent-cyan" />
@@ -281,11 +284,12 @@ function handleAuthorizeLinuxUsb(): void {
       ariaLabel={m.common.firmwareBadge.previewGroupAriaLabel}
       slotName="firmware-preview-tracks"
       accent={deviceStore.snapshot.firmwareTrack === 'Stock125' ? 'amber' : 'cyan'}
+      disabled={isOtaNavLocked}
       class="[--lg-seg-thumb-radius:9999px] [--lg-seg-track-padding:0.125rem] [--lg-seg-track-radius:9999px]"
       trackClass="h-8 w-[288px] shrink-0 rounded-full p-0.5 text-[11px]"
       itemClass="flex h-full items-center justify-center rounded-full px-1.5 py-1 font-medium whitespace-nowrap"
       onChange={(track) => {
-        if (!deviceStore.hydrated) return;
+        if (isOtaNavLocked || !deviceStore.hydrated) return;
         void deviceStore.switchFirmwareTrackPreview(track);
       }}
     >

@@ -210,13 +210,20 @@ async function handleColorCommit(event: Event): Promise<void> {
   draftRgbHex = null;
   if (!ok) input.value = lightState.committedRgbHex;
 }
+let sleepCommitSeq = 0;
+let offTimerSeq = 0;
 async function handleSleepTimeoutCommit(minutes: number): Promise<void> {
+  const seq = ++sleepCommitSeq;
   isDraggingSleep = false;
   draftSleepMinutes = minutes;
-  await deviceStore.updateSleep({ timeout_sec: minutes * SLEEP_UI_LIMITS.SECONDS_PER_MINUTE });
-  draftSleepMinutes = null;
+  try {
+    await deviceStore.updateSleep({ timeout_sec: minutes * SLEEP_UI_LIMITS.SECONDS_PER_MINUTE });
+  } finally {
+    if (seq === sleepCommitSeq) draftSleepMinutes = null;
+  }
 }
 async function handleOffTimerToggle(checked: boolean): Promise<void> {
+  const seq = ++offTimerSeq;
   pendingOffTimerEnabled = checked;
   try {
     await deviceStore.updateOffTimer(
@@ -224,7 +231,7 @@ async function handleOffTimerToggle(checked: boolean): Promise<void> {
       checked ? Math.max(15, deviceStore.snapshot.sleep.off_timer_minutes || 30) : 0,
     );
   } finally {
-    pendingOffTimerEnabled = null;
+    if (seq === offTimerSeq) pendingOffTimerEnabled = null;
   }
 }
 </script>

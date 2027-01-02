@@ -124,6 +124,8 @@ async function fetchComments(targetPresetId: string): Promise<void> {
 
 $effect(() => {
   if (!open || !preset) {
+    loadSeq += 1;
+    loading = false;
     return;
   }
   const targetId = preset.id;
