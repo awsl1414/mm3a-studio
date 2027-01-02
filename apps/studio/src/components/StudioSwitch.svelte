@@ -58,7 +58,7 @@ onDestroy(() => {
 />
 
 <Switch.Root
-  {checked}
+  bind:checked={() => checked, handleCheckedChange}
   {disabled}
   aria-label={label}
   data-jelly="0"
@@ -75,7 +75,6 @@ onDestroy(() => {
   onpointerleave={() => {
     pressing = false;
   }}
-  onCheckedChange={handleCheckedChange}
   class="studio-jelly-switch studio-switch-root studio-mobile-hit-slop-icon peer isolate inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border border-studio-border p-0.5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-cyan disabled:cursor-not-allowed disabled:border-studio-border-soft disabled:bg-studio-panel data-[state=checked]:border-accent-amber/65 data-[state=checked]:bg-accent-amber data-[state=unchecked]:border-studio-border data-[state=unchecked]:bg-studio-border/55 disabled:data-[state=checked]:border-studio-border disabled:data-[state=checked]:bg-studio-elevated"
 >
   <Switch.Thumb

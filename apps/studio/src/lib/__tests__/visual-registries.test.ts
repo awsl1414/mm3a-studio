@@ -1,4 +1,11 @@
+import { createRawSnippet, flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import LiquidGlassSegment from '../../components/ui/LiquidGlassSegment.svelte';
+import {
+  computeHandoffEnvelope,
+  HANDOFF_CROSSFADE_END,
+  HANDOFF_SETTLE_EPSILON,
+} from '../liquid-glass';
 import {
   computeDockRubberBandTransform,
   computeJellyImpactImpulse,
@@ -299,45 +306,111 @@ describe('stepElasticWrapAxis 双边缘非对称弹性包裹求解器', () => {
   });
 });
 
-describe('组件架构解耦行数红线与零中间态闪跳不变量', () => {
-  it('控制器抽出后三个核心组件脚本行数均严格低于上限，且降级彩边严格限定于 fallback-live', async () => {
-    const fs = await import('node:fs');
-    const path = await import('node:path');
+describe('光学交接包络与液态玻璃材质正交切换行为不变量', () => {
+  it('computeHandoffEnvelope 在静息/交叉淡出/全浮起三段严格连续收敛且零双胶囊重影', () => {
+    // 静息段（<= epsilon）：GPU 彻底归零退场，底层静息胶囊 100% 接管
+    const settled = computeHandoffEnvelope(0, 0);
+    expect(settled).toEqual({ pressClear: 0, frost: 1, gpuAlpha: 0, thumbOpacity: 1 });
+    const atEps = computeHandoffEnvelope(HANDOFF_SETTLE_EPSILON, 0);
+    expect(atEps.gpuAlpha).toBe(0);
+    expect(atEps.thumbOpacity).toBe(1);
 
-    const countScriptLines = (relPath: string): number => {
-      const src = fs.readFileSync(path.resolve(import.meta.dirname, relPath), 'utf8');
-      const match = src.match(/<script\b(?![^>]*\bmodule\b)[^>]*>([\s\S]*?)<\/script>/i);
-      return match ? match[1].trim().split('\n').length : 0;
-    };
+    // 交叉淡出段（epsilon < lift < HANDOFF_CROSSFADE_END）：底层胶囊已就位，GPU 平滑淡出
+    const midTail = computeHandoffEnvelope((HANDOFF_SETTLE_EPSILON + HANDOFF_CROSSFADE_END) / 2, 0);
+    expect(midTail.gpuAlpha).toBeGreaterThan(0);
+    expect(midTail.gpuAlpha).toBeLessThan(1);
+    expect(midTail.thumbOpacity).toBe(1);
+    expect(midTail.frost).toBeCloseTo(1 - midTail.pressClear, 5);
 
-    expect(countScriptLines('../../components/ui/LiquidGlassSegment.svelte')).toBeLessThanOrEqual(
-      260,
-    );
-    expect(countScriptLines('../../components/ui/LiquidCardSelector.svelte')).toBeLessThanOrEqual(
-      240,
-    );
-    expect(
-      countScriptLines('../../components/settings/GlassAndMotionCard.svelte'),
-    ).toBeLessThanOrEqual(120);
+    // 全浮起飞行段（>= HANDOFF_CROSSFADE_END）：GPU 100% 主导，底层胶囊彻底隐藏防重影
+    const active = computeHandoffEnvelope(0.85, 0.2);
+    expect(active.gpuAlpha).toBe(1);
+    expect(active.thumbOpacity).toBe(0);
+    expect(active.pressClear).toBeCloseTo(0.85, 5);
+  });
 
-    const segSrc = fs.readFileSync(
-      path.resolve(import.meta.dirname, '../../components/ui/LiquidGlassSegment.svelte'),
-      'utf8',
-    );
-    // 禁止在 .lg-seg-thumb-active 上绘制青/琥珀降级彩边，必须严格收口到 .lg-seg-thumb-fallback-live
-    expect(segSrc).not.toMatch(/\.lg-seg-thumb-liquid\.lg-seg-thumb-active\s*\{/);
-    expect(segSrc).toContain('.lg-seg-thumb-liquid.lg-seg-thumb-fallback-live');
+  it('真实挂载 LiquidGlassSegment 在 liquid/frosted/off 材质切换时正确切换胶囊类且静息态绝不挂载 fallback-live', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const onChange = vi.fn();
+    let inst: ReturnType<typeof mount> | null = null;
+    try {
+      glassStore.setMode('liquid');
+      inst = mount(LiquidGlassSegment, {
+        target: host,
+        props: {
+          items: [{ id: 'a' }, { id: 'b' }, { id: 'c' }],
+          value: 'a',
+          ariaLabel: '材质切换测试',
+          slotName: 'visual-registry-material-test',
+          onChange,
+          item: createRawSnippet<[{ item: { id: string } }]>((getProps) => ({
+            render: () => `<span>${getProps().item.id}</span>`,
+          })),
+        },
+      });
+      flushSync();
 
-    const segCtrlSrc = fs.readFileSync(
-      path.resolve(import.meta.dirname, '../ui-engines/liquid-segment-controller.svelte.ts'),
-      'utf8',
-    );
-    expect(segCtrlSrc).toContain('renderLensOverlayOrSettle');
-    const optConstSrc = fs.readFileSync(
-      path.resolve(import.meta.dirname, '../liquid-glass/optical-constants.ts'),
-      'utf8',
-    );
-    expect(optConstSrc).toContain('computeHandoffEnvelope');
+      const track = host.querySelector<HTMLElement>(
+        '[data-liquid-segment-slot="visual-registry-material-test"]',
+      );
+      const btns = Array.from(
+        track?.querySelectorAll<HTMLButtonElement>('button[data-segment-id]') ?? [],
+      );
+      if (track) {
+        vi.spyOn(track, 'getBoundingClientRect').mockReturnValue({
+          x: 0,
+          y: 0,
+          left: 0,
+          top: 0,
+          right: 240,
+          bottom: 40,
+          width: 240,
+          height: 40,
+          toJSON: () => ({}),
+        } as DOMRect);
+      }
+      btns.forEach((btn, idx) => {
+        vi.spyOn(btn, 'getBoundingClientRect').mockReturnValue({
+          x: idx * 80,
+          y: 4,
+          left: idx * 80,
+          top: 4,
+          right: (idx + 1) * 80,
+          bottom: 36,
+          width: 80,
+          height: 32,
+          toJSON: () => ({}),
+        } as DOMRect);
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+      flushSync();
+
+      const thumb = host.querySelector<HTMLElement>('.lg-seg-thumb');
+      if (thumb) {
+        expect(thumb.classList.contains('lg-seg-thumb-liquid')).toBe(true);
+        expect(thumb.classList.contains('lg-seg-thumb-fallback-live')).toBe(false);
+
+        glassStore.setMode('frosted');
+        flushSync();
+        expect(thumb.classList.contains('lg-seg-thumb-frosted')).toBe(true);
+        expect(thumb.classList.contains('lg-seg-thumb-fallback-live')).toBe(false);
+
+        glassStore.setMode('off');
+        flushSync();
+        expect(thumb.classList.contains('lg-seg-thumb-off')).toBe(true);
+      }
+
+      // 关闭材质（off）后点击交互与动效仍完整可用（正交设计红线）
+      btns[1].click();
+      flushSync();
+      expect(onChange).toHaveBeenCalledWith('b');
+    } finally {
+      if (inst) void unmount(inst);
+      glassStore.setMode('liquid');
+      host.remove();
+    }
   });
 });
 

@@ -2,8 +2,10 @@ import { flushSync, mount, unmount } from 'svelte';
 import { SvelteSet } from 'svelte/reactivity';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createFlatPeqBands } from '../../lib/constants';
+import type { TracingStudioTransport } from '../../lib/dev/tracing-transport';
+import type { MockStudioTransport } from '../../lib/mock-transport';
 import { RoomSweepError } from '../../lib/room-sweep';
-import { deviceStore, i18nStore } from '../../lib/stores';
+import { deviceStore, i18nStore, otaStore, unmountStudioStores } from '../../lib/stores';
 import type { StudioSnapshotDto } from '../../lib/types';
 import RoomSweepPanel from '../RoomSweepPanel.svelte';
 
@@ -123,22 +125,77 @@ describe('RoomSweepPanel 生命周期、外设扰动与 ADR-002 守卫', () => {
     expect(pending.aborted()).toBe(true);
   });
 
-  it('扫频途中音箱断连立即中止且断连后不错误调 applyPeqBands 恢复', async () => {
-    setOnlineV2Full({ eqPreset: 'CustomPeq' });
-    const applySpy = vi.spyOn(deviceStore, 'applyPeqBands').mockResolvedValue(true);
+  it('扫频途中音箱断连立即中止且断连后不向真实 Transport 发射 applyPeqBands 恢复写命令', async () => {
+    const tracing = (await deviceStore.init()) as TracingStudioTransport;
+    const mock = tracing.getInnerTransport() as MockStudioTransport;
+    const nonFlat = createFlatPeqBands();
+    nonFlat[0] = { ...nonFlat[0], freq_hz: 120, gain_db: 4, filter_type: 'Peaking' };
+    await deviceStore.applyPeqBands(nonFlat, -2, false);
+    tracing.clearTrace();
     const pending = capturePendingSweep();
 
-    instance = mount(RoomSweepPanel, { target: host, props: { onMeasured: () => {} } });
-    host.querySelector<HTMLButtonElement>('button')?.click();
-    await flushAsync();
-    expect(applySpy).toHaveBeenCalledTimes(1); // 仅平直直通 1 次
+    try {
+      instance = mount(RoomSweepPanel, { target: host, props: { onMeasured: () => {} } });
+      host.querySelector<HTMLButtonElement>('button')?.click();
+      await flushAsync();
+      expect(
+        tracing.getTrace().filter((e) => e.kind === 'ipc' && e.method === 'applyPeqBands'),
+      ).toHaveLength(1); // 仅平直直通 1 次
 
-    deviceStore.snapshot = { ...cloneSnap(deviceStore.snapshot), connected: false };
-    flushSync();
-    await flushAsync();
+      mock.setDisconnected(true);
+      await flushAsync();
 
-    expect(pending.aborted()).toBe(true);
-    expect(applySpy).toHaveBeenCalledTimes(1); // 断连后禁止调 applyPeqBands 恢复
+      expect(pending.aborted()).toBe(true);
+      expect(
+        tracing.getTrace().filter((e) => e.kind === 'ipc' && e.method === 'applyPeqBands'),
+      ).toHaveLength(1); // 断连后禁止调 applyPeqBands 恢复
+    } finally {
+      if (instance) {
+        await unmount(instance);
+        instance = null;
+      }
+      unmountStudioStores();
+      tracing.dispose();
+    }
+  });
+
+  it('扫频途中进入 OTA 刷机锁定态立即中止扫频且禁止恢复写 PEQ（回归 RoomSweepPanel OTA 中断守卫）', async () => {
+    const tracing = (await deviceStore.init()) as TracingStudioTransport;
+    const mock = tracing.getInnerTransport() as MockStudioTransport;
+    otaStore.attachTransport(tracing);
+    const nonFlat = createFlatPeqBands();
+    nonFlat[0] = { ...nonFlat[0], freq_hz: 120, gain_db: 4.5, filter_type: 'Peaking' };
+    await deviceStore.applyPeqBands(nonFlat, -2, false);
+    tracing.clearTrace();
+    const pending = capturePendingSweep();
+
+    try {
+      instance = mount(RoomSweepPanel, { target: host, props: { onMeasured: () => {} } });
+      host.querySelector<HTMLButtonElement>('button')?.click();
+      await flushAsync();
+      expect(pending.aborted()).toBe(false);
+      expect(
+        tracing.getTrace().filter((e) => e.kind === 'ipc' && e.method === 'applyPeqBands'),
+      ).toHaveLength(1);
+
+      // OTA 无线升级突然在扫频中途启动
+      mock.setMockOtaPhase('streaming');
+      await flushAsync();
+
+      expect(pending.aborted()).toBe(true);
+      expect(deviceStore.isOtaLocked).toBe(true);
+      // 严禁在 OTA 锁定态下调用 applyPeqBands 恢复原 PEQ
+      expect(
+        tracing.getTrace().filter((e) => e.kind === 'ipc' && e.method === 'applyPeqBands'),
+      ).toHaveLength(1);
+    } finally {
+      if (instance) {
+        await unmount(instance);
+        instance = null;
+      }
+      unmountStudioStores();
+      tracing.dispose();
+    }
   });
 
   it('扫频途中音箱静音立即中止', async () => {

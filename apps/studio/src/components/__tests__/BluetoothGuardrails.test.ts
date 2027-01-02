@@ -7,8 +7,10 @@ import {
   isBtStandbyInUsbMode,
 } from '../../lib/bluetooth-feature-advisories';
 import { capabilitiesForTrack, V2_FLAG_USB_KEEPALIVE } from '../../lib/constants';
+import type { TracingStudioTransport } from '../../lib/dev/tracing-transport';
 import { enUS, zhCN } from '../../lib/i18n';
-import { deviceStore, i18nStore } from '../../lib/stores';
+import type { MockStudioTransport } from '../../lib/mock-transport';
+import { deviceStore, i18nStore, unmountStudioStores } from '../../lib/stores';
 import type { FirmwareTrack, StudioSnapshotDto } from '../../lib/types';
 import LightSleepConfirmModals from '../LightSleepConfirmModals.svelte';
 import LightSleepView from '../LightSleepView.svelte';
@@ -318,71 +320,221 @@ describe('LightSleepView & LightSleepConfirmModals 蓝牙交互护栏回归', ()
     ).toBe(false);
   });
 
-  it('LightSleepConfirmModals 在低延迟开启时提示组合风险，并显式呈现清空列表失败错误', async () => {
-    deviceStore.snapshot = makeSnapshot('V2Full', { btGameMode: true });
-    let mpOpen = true;
-    let clearOpen = false;
-    instance = mount(LightSleepConfirmModals, {
-      target: host,
-      props: {
-        showMultipointModal: mpOpen,
-        showClearPdlModal: clearOpen,
-        onMultipointOpenChange: (open) => {
-          mpOpen = open;
-        },
-        onClearPdlOpenChange: (open) => {
-          clearOpen = open;
-        },
-      },
-    });
+  it('LightSleepConfirmModals 在低延迟开启时提示组合风险，并经真实 Transport 故障注入验证失败不吞错、重试成功后自动关闭弹窗', async () => {
+    const tracing = (await deviceStore.init()) as TracingStudioTransport;
+    const mock = tracing.getInnerTransport() as MockStudioTransport;
+    mock.state.inputSource = 'Bluetooth';
+    mock.state.transportMode = 'ble_gaia';
+    mock.state.btGameMode = true;
+    mock.state.revision += 1;
+    mock.emitExternalSnapshot(mock.state);
     flushSync();
 
-    const comboWarn = document.querySelector(
-      '[data-testid="multipoint-low-latency-combo-warning"]',
-    );
-    expect(comboWarn).not.toBeNull();
-    expect(comboWarn?.textContent).toContain('+40ms');
+    let mpOpen = true;
+    let clearOpen = false;
+    try {
+      instance = mount(LightSleepConfirmModals, {
+        target: host,
+        props: {
+          showMultipointModal: mpOpen,
+          showClearPdlModal: clearOpen,
+          onMultipointOpenChange: (open) => {
+            mpOpen = open;
+          },
+          onClearPdlOpenChange: (open) => {
+            clearOpen = open;
+          },
+        },
+      });
+      flushSync();
 
-    unmount(instance);
-    instance = null;
+      const comboWarn = document.querySelector(
+        '[data-testid="multipoint-low-latency-combo-warning"]',
+      );
+      expect(comboWarn).not.toBeNull();
+      expect(comboWarn?.textContent).toContain('+40ms');
 
-    // 测试清空列表失败时不再静默吞错
-    vi.spyOn(deviceStore, 'btClearPdl').mockImplementation(async () => {
-      deviceStore.lastError = {
+      await unmount(instance);
+      instance = null;
+
+      // 真实 Transport 注入 ble_timeout 故障：点击清空配对列表失败时弹窗保持打开并渲染格式化错误
+      tracing.injectError('btClearPdl', {
         code: 'TRANSPORT_IO',
         message: 'ble write timeout',
         recoverable: true,
         details: { reason: 'ble_timeout', operation: 'BT_CLEAR_PDL', timeoutMs: 3000 },
-      };
-      return false;
-    });
-    clearOpen = true;
-    instance = mount(LightSleepConfirmModals, {
-      target: host,
-      props: {
-        showMultipointModal: false,
-        showClearPdlModal: clearOpen,
-        onMultipointOpenChange: () => {},
-        onClearPdlOpenChange: (open) => {
-          clearOpen = open;
+      });
+      clearOpen = true;
+      instance = mount(LightSleepConfirmModals, {
+        target: host,
+        props: {
+          showMultipointModal: false,
+          showClearPdlModal: clearOpen,
+          onMultipointOpenChange: () => {},
+          onClearPdlOpenChange: (open) => {
+            clearOpen = open;
+          },
         },
-      },
-    });
+      });
+      flushSync();
+
+      const confirmBtn = document.querySelector<HTMLButtonElement>(
+        '[data-testid="device-bt-clear-pdl-confirm-btn"]',
+      );
+      expect(confirmBtn).not.toBeNull();
+      confirmBtn?.click();
+      await Promise.resolve();
+      await new Promise((r) => setTimeout(r, 0));
+      flushSync();
+
+      expect(clearOpen).toBe(true);
+      const errEl = document.querySelector('[data-testid="bt-clear-pdl-modal-error"]');
+      expect(errEl).not.toBeNull();
+      expect(errEl?.textContent?.trim().length).toBeGreaterThan(0);
+
+      // 故障恢复后再次确认：必须成功发送 btClearPdl 并自动关闭弹窗（回归 LightSleepConfirmModals submitting 阻断关闭缺陷）
+      confirmBtn?.click();
+      await Promise.resolve();
+      await new Promise((r) => setTimeout(r, 0));
+      flushSync();
+
+      expect(clearOpen).toBe(false);
+    } finally {
+      if (instance) {
+        await unmount(instance);
+        instance = null;
+      }
+      unmountStudioStores();
+      tracing.dispose();
+    }
+  });
+
+  it('真实点击 LightSleepView 蓝牙四项高级功能交杂（低延迟 + 多点连接 + USB 保活 + LDAC）与故障回滚及弹窗自动关闭', async () => {
+    const tracing = (await deviceStore.init()) as TracingStudioTransport;
+    const mock = tracing.getInnerTransport() as MockStudioTransport;
+    mock.state.inputSource = 'Bluetooth';
+    mock.state.transportMode = 'usb_hid+ble_gaia';
+    mock.state.btGameMode = false;
+    mock.state.multipointEnabled = false;
+    mock.state.ldacEnabled = false;
+    mock.state.bootConfig = {
+      ...mock.state.bootConfig,
+      v2_flags: mock.state.bootConfig.v2_flags & ~V2_FLAG_USB_KEEPALIVE,
+    };
+    mock.state.revision += 1;
+    mock.emitExternalSnapshot(mock.state);
     flushSync();
 
-    const confirmBtn = document.querySelector<HTMLButtonElement>(
-      '[data-testid="device-bt-clear-pdl-confirm-btn"]',
-    );
-    expect(confirmBtn).not.toBeNull();
-    confirmBtn?.click();
-    await Promise.resolve();
-    await Promise.resolve();
-    flushSync();
+    const flushAll = async () => {
+      await Promise.resolve();
+      await new Promise((r) => setTimeout(r, 0));
+      flushSync();
+    };
 
-    expect(clearOpen).toBe(true);
-    const errEl = document.querySelector('[data-testid="bt-clear-pdl-modal-error"]');
-    expect(errEl).not.toBeNull();
-    expect(errEl?.textContent?.trim().length).toBeGreaterThan(0);
+    try {
+      instance = mount(LightSleepView, { target: host });
+      flushSync();
+
+      const gameSwitch = () =>
+        host.querySelector<HTMLButtonElement>(
+          `button[role="switch"][aria-label="${zhCN.lightSleep.sleepAndLabs.btGameAriaLabel}"]`,
+        );
+      const multipointSwitch = () =>
+        host.querySelector<HTMLButtonElement>(
+          `button[role="switch"][aria-label="${zhCN.lightSleep.sleepAndLabs.multipointAriaLabel}"]`,
+        );
+      const keepaliveSwitch = () =>
+        host.querySelector<HTMLButtonElement>(
+          `button[role="switch"][aria-label="${zhCN.lightSleep.sleepAndLabs.usbKeepBleAriaLabel}"]`,
+        );
+      const ldacSwitch = () =>
+        host.querySelector<HTMLButtonElement>(
+          `button[role="switch"][aria-label="${zhCN.lightSleep.sleepAndLabs.ldacAriaLabel}"]`,
+        );
+
+      // 1. 故障注入：开启低延迟失败时开关 aria-checked 回滚至 false 并呈现错误（回归 StudioSwitch 受控同步）
+      tracing.injectError('setSwitchWithPersistence', {
+        code: 'TRANSPORT_IO',
+        message: 'bt game mode write failed',
+        recoverable: true,
+      });
+      gameSwitch()?.click();
+      await flushAll();
+      expect(gameSwitch()?.getAttribute('aria-checked')).toBe('false');
+      expect(deviceStore.snapshot.btGameMode).toBe(false);
+      expect(deviceStore.lastError).not.toBeNull();
+
+      // 2. 重试开启低延迟成功 -> 呈现单功能提示横幅；再开启 LDAC -> 升级为低延迟+LDAC 组合提示
+      gameSwitch()?.click();
+      await flushAll();
+      expect(gameSwitch()?.getAttribute('aria-checked')).toBe('true');
+      expect(host.querySelector('[data-testid="bt-game-mode-active-notice"]')).not.toBeNull();
+
+      ldacSwitch()?.click();
+      await flushAll();
+      expect(ldacSwitch()?.getAttribute('aria-checked')).toBe('true');
+      expect(host.querySelector('[data-testid="bt-ldac-low-latency-notice"]')).not.toBeNull();
+      expect(host.querySelector('[data-testid="bt-game-mode-active-notice"]')).toBeNull();
+
+      // 3. 点击开启多点连接 -> 弹出确认框，须勾选全部风险确认框后才可确认，确认后弹窗自动关闭、LDAC 关闭且升级为组合告警
+      multipointSwitch()?.click();
+      await flushAll();
+      expect(
+        document.querySelector('[data-testid="multipoint-low-latency-combo-warning"]'),
+      ).not.toBeNull();
+      const mpConfirmBtn = document.querySelector<HTMLButtonElement>(
+        '[data-testid="multipoint-confirm-enable-btn"]',
+      );
+      expect(mpConfirmBtn?.disabled).toBe(true);
+
+      const checkboxes = Array.from(
+        document.querySelectorAll<HTMLInputElement>('[role="dialog"] input[type="checkbox"]'),
+      );
+      expect(checkboxes.length).toBe(2);
+      for (const box of checkboxes) {
+        box.click();
+      }
+      flushSync();
+      expect(mpConfirmBtn?.disabled).toBe(false);
+
+      mpConfirmBtn?.click();
+      await flushAll();
+
+      // 核心回归：确认成功后弹窗遮罩真实自动消失（不再卡在提交态）
+      expect(document.querySelector('[data-testid="multipoint-confirm-enable-btn"]')).toBeNull();
+      expect(deviceStore.snapshot.multipointEnabled).toBe(true);
+      expect(deviceStore.snapshot.ldacEnabled).toBe(false);
+      expect(ldacSwitch()?.getAttribute('aria-checked')).toBe('false');
+      expect(host.querySelector('[data-testid="bt-game-multipoint-warning"]')).not.toBeNull();
+      expect(host.querySelector('[data-testid="bt-game-mode-active-notice"]')).toBeNull();
+
+      // 4. 继续开启 USB 蓝牙保活 -> 双设备保活与多点组合提示同步显现
+      keepaliveSwitch()?.click();
+      await flushAll();
+      expect(keepaliveSwitch()?.getAttribute('aria-checked')).toBe('true');
+      expect(host.querySelector('[data-testid="usb-keepalive-dual-device-notice"]')).not.toBeNull();
+      expect(
+        host.querySelector('[data-testid="bt-multipoint-usb-keepalive-notice"]'),
+      ).not.toBeNull();
+
+      // 5. 触发清空配对列表确认弹窗并成功确认 -> 弹窗同样自动关闭
+      host.querySelector<HTMLButtonElement>('[data-testid="device-bt-clear-pdl-btn"]')?.click();
+      await flushAll();
+      const clearConfirm = document.querySelector<HTMLButtonElement>(
+        '[data-testid="device-bt-clear-pdl-confirm-btn"]',
+      );
+      expect(clearConfirm).not.toBeNull();
+      clearConfirm?.click();
+      await flushAll();
+      expect(document.querySelector('[data-testid="device-bt-clear-pdl-confirm-btn"]')).toBeNull();
+    } finally {
+      if (instance) {
+        await unmount(instance);
+        instance = null;
+      }
+      unmountStudioStores();
+      tracing.dispose();
+    }
   });
 
   it('移动端 LightSleepView 关键按钮与色块满足 >=44px 触控高度', () => {

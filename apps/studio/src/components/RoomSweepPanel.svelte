@@ -47,7 +47,8 @@ $effect(() => {
   const active = isViewActive();
   const online = deviceStore.isOnline;
   const muted = deviceStore.snapshot.muted;
-  if (!active || (startedOnline && (!online || muted))) {
+  const otaLocked = deviceStore.isOtaLocked;
+  if (!active || otaLocked || (startedOnline && (!online || muted))) {
     cancelSweep();
   }
 });

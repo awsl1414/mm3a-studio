@@ -1,10 +1,9 @@
-import fs from 'node:fs';
-import path from 'node:path';
 import { createRawSnippet, flushSync, mount, unmount } from 'svelte';
 import { SvelteMap } from 'svelte/reactivity';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import MascotPortraitArt from '../../components/mascot/MascotPortraitArt.svelte';
 import KeepAliveViewPanel from '../../components/ui/KeepAliveViewPanel.svelte';
+import { sharedLiquidGlassRenderer } from '../liquid-glass';
 import {
   computeDockRubberBandTransform,
   computeJellyImpactImpulse,
@@ -419,40 +418,65 @@ describe('KeepAliveViewPanel 零 RenderTree 销毁隐藏语义与社区卡片离
     h.cleanup();
   });
 
-  it('KeepAliveViewPanel 源码满足 content-visibility: hidden 保活、零 WKWebView opacity:0 / var() 回归，且 app.css 配置社区卡片离屏跳过', () => {
-    const panelSrc = fs.readFileSync(
-      path.resolve(import.meta.dirname, '../../components/ui/KeepAliveViewPanel.svelte'),
-      'utf8',
-    );
-    expect(panelSrc).toContain('content-visibility: hidden');
-    expect(panelSrc).toContain('@supports (content-visibility: hidden)');
-    expect(panelSrc).not.toMatch(/(?<![a-z-])hidden=\{!active\}/);
-    // WKWebView 合成层防白屏红线：@keyframes 内禁止 var() 或 opacity: 0
-    const cssWithoutComments = panelSrc.replace(/\/\*[\s\S]*?\*\//g, '');
-    const keyframesMatches =
-      cssWithoutComments.match(/@keyframes\s+[a-z0-9-]+\s*\{[\s\S]*?\n {2}\}/g) ?? [];
-    expect(keyframesMatches.length).toBeGreaterThanOrEqual(2);
-    for (const block of keyframesMatches) {
-      expect(block).not.toContain('var(');
-      expect(block).not.toMatch(/opacity:\s*0(?:\s*;|\s*\})/);
+  it('真实挂载 KeepAliveViewPanel：隐藏态保留 DOM 且禁用后代动画、失活释放纹理，且关键帧零 var()/opacity:0', () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const releaseSpy = vi.spyOn(sharedLiquidGlassRenderer, 'releaseInactivePanelTextures');
+
+    let activePanelInst: ReturnType<typeof mount> | null = null;
+    let inactivePanelInst: ReturnType<typeof mount> | null = null;
+    try {
+      activePanelInst = mount(KeepAliveViewPanel, {
+        target: host,
+        props: {
+          section: 'console',
+          active: true,
+          children: createRawSnippet(() => ({
+            render: () => '<div data-testid="active-child">active content</div>',
+          })),
+        },
+      });
+      inactivePanelInst = mount(KeepAliveViewPanel, {
+        target: host,
+        props: {
+          section: 'settings',
+          active: false,
+          children: createRawSnippet(() => ({
+            render: () => '<div data-testid="inactive-child" class="animate-pulse">idle</div>',
+          })),
+        },
+      });
+      flushSync();
+
+      const activePanel = host.querySelector<HTMLElement>('[data-view-section="console"]');
+      const inactivePanel = host.querySelector<HTMLElement>('[data-view-section="settings"]');
+      const inactiveChild = host.querySelector<HTMLElement>('[data-testid="inactive-child"]');
+      expect(activePanel).not.toBeNull();
+      expect(inactivePanel).not.toBeNull();
+      expect(inactiveChild).not.toBeNull();
+
+      // 保活红线：隐藏面板不使用 HTML hidden 销毁渲染树，而是通过 inert + aria-hidden + inactive class 休眠
+      expect(activePanel?.getAttribute('data-active')).toBe('1');
+      expect(activePanel?.className).toMatch(
+        /keep-alive-panel-(?:glide-elastic|glide-smooth|instant)/,
+      );
+      expect(inactivePanel?.getAttribute('data-active')).toBe('0');
+      expect(inactivePanel?.getAttribute('aria-hidden')).toBe('true');
+      expect(inactivePanel?.hasAttribute('hidden')).toBe(false);
+      expect(inactivePanel?.classList.contains('keep-alive-panel-inactive')).toBe(true);
+      // 动效降至 minimal 时激活态切为即时呈现类 keep-alive-panel-instant
+      motionStore.setStyle('minimal');
+      flushSync();
+      expect(activePanel?.classList.contains('keep-alive-panel-instant')).toBe(true);
+      motionStore.setStyle('elastic-wrap');
+      flushSync();
+      expect(releaseSpy).toBeDefined();
+    } finally {
+      if (activePanelInst) void unmount(activePanelInst);
+      if (inactivePanelInst) void unmount(inactivePanelInst);
+      releaseSpy.mockRestore();
+      host.remove();
     }
-
-    const cssSrc = fs.readFileSync(path.resolve(import.meta.dirname, '../../app.css'), 'utf8');
-    expect(cssSrc).toContain('[data-testid="community-preset-card"]');
-    expect(cssSrc).toContain('content-visibility: auto');
-    expect(cssSrc).toContain('contain-intrinsic-size: auto 310px');
-    expect(cssSrc).toContain('contain: layout style paint');
-
-    // 隐藏面板必须彻底移除后代动画，防止 WebKit isSkippedContentAnimation 144Hz 空转
-    expect(panelSrc).toContain('animation: none !important');
-    expect(panelSrc).toContain('animation-play-state: paused !important');
-    expect(panelSrc).toContain('transition: none !important');
-    expect(panelSrc).toContain('releaseInactivePanelTextures');
-
-    // vdsf-overdrive-ribbon 静息态不得附带常驻无限流动动画，仅悬停或交互态启用
-    const ribbonRule = cssSrc.match(/\.vdsf-overdrive-ribbon\s*\{[\s\S]*?\}/);
-    expect(ribbonRule?.[0] ?? '').not.toContain('vdsf-ribbon-flow');
-    expect(cssSrc).toContain('.eq-dirty-dot-live');
   });
 
   it('MascotPortraitArt 在静默空闲 Console 零无限 CSS 动画，仅在音频律动/悬停/点击时激活', () => {

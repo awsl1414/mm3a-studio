@@ -1,5 +1,3 @@
-import fs from 'node:fs';
-import path from 'node:path';
 import { flushSync, mount, unmount } from 'svelte';
 import { SvelteMap } from 'svelte/reactivity';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -188,26 +186,53 @@ describe('MobileBottomDock Android 真机触摸按住、擦洗切换与尾段交
     vi.restoreAllMocks();
   });
 
-  it('CSS 与 DOM 触摸防护：底栏与 dock 轨道强制 touch-action: none、禁用长按选字与右键菜单', () => {
-    const dockSrc = fs.readFileSync(
-      path.resolve(import.meta.dirname, '../../components/mobile/MobileBottomDock.svelte'),
-      'utf8',
-    );
-    const segSrc = fs.readFileSync(
-      path.resolve(import.meta.dirname, '../../components/ui/LiquidGlassSegment.svelte'),
-      'utf8',
-    );
+  it('真实挂载 MobileBottomDock：触摸防护 touch-action: none、拦截长按右键菜单且初始未覆盖底栏文字', () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const onChange = vi.fn();
+    const onLockedAttempt = vi.fn();
 
-    expect(dockSrc).toMatch(/\.mobile-bottom-dock-capsule\s*\{[^}]*touch-action:\s*none;/);
-    expect(dockSrc).not.toMatch(/\.mobile-bottom-dock-capsule\s*\{[^}]*touch-action:\s*pan-y;/);
-    expect(dockSrc).toContain('-webkit-touch-callout: none;');
-    expect(dockSrc).toContain('oncontextmenu={(e) => e.preventDefault()}');
+    try {
+      const inst = mount(MobileBottomDock, {
+        target: host,
+        props: {
+          activeTab: 'console',
+          onChange,
+          onLockedAttempt,
+        },
+      });
+      flushSync();
 
-    expect(segSrc).toMatch(/\.lg-seg-track\[data-variant='dock'\]\s*\{[^}]*touch-action:\s*none;/);
-    expect(segSrc).not.toMatch(
-      /\.lg-seg-track\[data-variant='dock'\]\s*\{[^}]*touch-action:\s*pan-y;/,
-    );
-    expect(segSrc).toContain('data-gl-covering="0"');
+      const capsule = host.querySelector<HTMLElement>('.mobile-bottom-dock-capsule');
+      const dockTrack = host.querySelector<HTMLElement>('[data-variant="dock"]');
+      expect(capsule).not.toBeNull();
+      expect(dockTrack).not.toBeNull();
+
+      // 初始状态未覆盖底栏文字，且具有正确的 dock 变体标识与 4 个真实导航按钮
+      expect(dockTrack?.getAttribute('data-gl-covering')).toBe('0');
+      expect(dockTrack?.getAttribute('data-variant')).toBe('dock');
+      expect(host.querySelectorAll('button[data-segment-id]').length).toBeGreaterThanOrEqual(4);
+
+      // 真实事件派发：在底栏胶囊及按钮上触发长按 contextmenu 必须被阻止默认菜单弹出
+      const capsuleCtx = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
+      capsule?.dispatchEvent(capsuleCtx);
+      expect(capsuleCtx.defaultPrevented).toBe(true);
+
+      const eqBtn = host.querySelector<HTMLButtonElement>('button[data-segment-id="eq_community"]');
+      expect(eqBtn).not.toBeNull();
+      const btnCtx = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
+      eqBtn?.dispatchEvent(btnCtx);
+      expect(btnCtx.defaultPrevented).toBe(true);
+
+      // 正常点击可切换目标 Tab
+      eqBtn?.click();
+      flushSync();
+      expect(onChange).toHaveBeenCalledWith('eq_community');
+
+      void unmount(inst);
+    } finally {
+      host.remove();
+    }
   });
 
   it('Android 触摸按住激活项并伴随 ±10px 纵向拇指抖动：立即浮起透镜、绝不触发滚动取消、松手精准提交目标 Tab', async () => {

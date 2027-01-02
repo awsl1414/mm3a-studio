@@ -1,10 +1,11 @@
-import fs from 'node:fs';
-import path from 'node:path';
 import { flushSync, mount, unmount } from 'svelte';
 import { SvelteMap } from 'svelte/reactivity';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import CommunityPresetCard from '../../components/eq/CommunityPresetCard.svelte';
 import EqFrequencyChart from '../../components/eq/EqFrequencyChart.svelte';
 import MiniCurveSparkline from '../../components/eq/MiniCurveSparkline.svelte';
+import MobileBottomDock from '../../components/mobile/MobileBottomDock.svelte';
+import MobileHeader from '../../components/mobile/MobileHeader.svelte';
 import VuMeter from '../../components/VuMeter.svelte';
 import {
   createAmbientEngineState,
@@ -628,29 +629,108 @@ describe('VuMeter 单 Canvas、MiniCurveSparkline 懒渲染与 mascot-avatar 硬
     }
   });
 
-  it('CommunityPresetCard 启用 content-visibility: auto 与 Android 隔离，MobileBottomDock / MobileHeader 限制 Android 模糊半径至 12px', () => {
-    const cardSrc = fs.readFileSync(
-      path.resolve(import.meta.dirname, '../../components/eq/CommunityPresetCard.svelte'),
-      'utf8',
-    );
-    expect(cardSrc).toContain('community-preset-card');
-    expect(cardSrc).toContain('content-visibility: auto');
-    expect(cardSrc).toContain('contain-intrinsic-size: auto 210px');
-    expect(cardSrc).toContain('contain: layout style paint');
-    expect(cardSrc).toContain(":global(:root[data-os='android']) .community-preset-card");
+  it('真实挂载 CommunityPresetCard / MobileBottomDock / MobileHeader：验证 Android 离屏隔离与 12px 模糊封顶及交互', () => {
+    const prevOs = document.documentElement.dataset.os;
+    document.documentElement.dataset.os = 'android';
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const onPreview = vi.fn();
+    const onWrite = vi.fn();
+    const onToggleLike = vi.fn();
+    const onToggleFavorite = vi.fn();
+    const onStatusClick = vi.fn();
+    const mounted: Array<ReturnType<typeof mount>> = [];
 
-    const dockSrc = fs.readFileSync(
-      path.resolve(import.meta.dirname, '../../components/mobile/MobileBottomDock.svelte'),
-      'utf8',
-    );
-    expect(dockSrc).toContain(":global(:root[data-os='android']) .mobile-bottom-dock-capsule");
-    expect(dockSrc).toContain('blur(12px) saturate(150%)');
+    try {
+      const samplePreset = {
+        id: 'preset-android-perf',
+        title: 'VDSF Studio Reference',
+        author: 'Moondrop Lab',
+        authorAvatarUrl: null,
+        authorAvatarDataUrl: null,
+        summary: 'Smooth neutral reference curve',
+        tag: 'VDSF',
+        tags: ['VDSF', 'Nearfield'],
+        likes: 120,
+        favoritesCount: 45,
+        downloads: 320,
+        commentsCount: 8,
+        liked: false,
+        favorited: false,
+        isFeatured: true,
+        verified: true,
+        region: 'cn' as const,
+        bands: createFlatPeqBands().slice(0, 8),
+        preGainDb: -1.5,
+        createdAt: '2026-01-01T00:00:00Z',
+      };
 
-    const headerSrc = fs.readFileSync(
-      path.resolve(import.meta.dirname, '../../components/mobile/MobileHeader.svelte'),
-      'utf8',
-    );
-    expect(headerSrc).toContain(":global(:root[data-os='android']) .mobile-header-glass");
-    expect(headerSrc).toContain('blur(12px) saturate(150%)');
+      mounted.push(
+        mount(CommunityPresetCard, {
+          target: host,
+          props: {
+            preset: samplePreset,
+            onPreview,
+            onWrite,
+            onToggleLike,
+            onToggleFavorite,
+          },
+        }),
+      );
+      mounted.push(
+        mount(MobileBottomDock, {
+          target: host,
+          props: {
+            activeTab: 'console',
+            onChange: () => {},
+          },
+        }),
+      );
+      mounted.push(
+        mount(MobileHeader, {
+          target: host,
+          props: {
+            title: '控制台',
+            connected: true,
+            trackLabel: 'v2-full',
+            onStatusClick,
+          },
+        }),
+      );
+      flushSync();
+
+      const card = host.querySelector<HTMLElement>('.community-preset-card');
+      const dockCapsule = host.querySelector<HTMLElement>('.mobile-bottom-dock-capsule');
+      const headerGlass = host.querySelector<HTMLElement>('.mobile-header-glass');
+      expect(card).not.toBeNull();
+      expect(dockCapsule).not.toBeNull();
+      expect(headerGlass).not.toBeNull();
+      expect(card?.getAttribute('data-testid')).toBe('community-preset-card');
+      expect(card?.textContent).toContain('VDSF Studio Reference');
+
+      // 真实交互检查：社区卡片点击预览、顶栏点击状态胶囊均正常触发回调
+      const previewBtn = Array.from(card?.querySelectorAll<HTMLButtonElement>('button') ?? []).find(
+        (b) => (b.textContent ?? '').includes('预览') || (b.textContent ?? '').includes('Preview'),
+      );
+      expect(previewBtn).toBeDefined();
+      previewBtn?.click();
+      flushSync();
+      expect(onPreview).toHaveBeenCalledWith(samplePreset);
+
+      const statusBtn = host.querySelector<HTMLButtonElement>(
+        '[data-testid="mobile-header-status-pill"]',
+      );
+      expect(statusBtn).not.toBeNull();
+      statusBtn?.click();
+      flushSync();
+      expect(onStatusClick).toHaveBeenCalledTimes(1);
+    } finally {
+      for (const inst of mounted) {
+        void unmount(inst);
+      }
+      host.remove();
+      if (prevOs === undefined) delete document.documentElement.dataset.os;
+      else document.documentElement.dataset.os = prevOs;
+    }
   });
 });

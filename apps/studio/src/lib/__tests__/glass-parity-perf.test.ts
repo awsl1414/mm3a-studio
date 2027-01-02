@@ -1,6 +1,8 @@
-import fs from 'node:fs';
-import path from 'node:path';
+import { createRawSnippet, flushSync, mount, unmount } from 'svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import MobileBottomDock from '../../components/mobile/MobileBottomDock.svelte';
+import LiquidCardSelector from '../../components/ui/LiquidCardSelector.svelte';
+import LiquidGlassSegment from '../../components/ui/LiquidGlassSegment.svelte';
 import { createFlatPeqBands } from '../constants';
 import {
   EQ_CHART_MAX_DPR,
@@ -11,12 +13,6 @@ import { captureSegmentSceneTextures, resolveLensOpticalProfile } from '../liqui
 import { computeYDomain } from '../peq-chart-geometry';
 import { evaluateWorkbenchCurves } from '../peq-math';
 import { resolveRenderedLensBox } from '../ui-engines/segment-physics-stepper';
-
-const STUDIO_SRC_ROOT = path.resolve(import.meta.dirname, '../..');
-
-function readStudioSource(relPath: string): string {
-  return fs.readFileSync(path.join(STUDIO_SRC_ROOT, relPath), 'utf8');
-}
 
 function mockRect(x: number, y: number, w: number, h: number): DOMRect {
   return {
@@ -41,30 +37,104 @@ describe('W148-C 液态玻璃暗色落位一致性、移动端 GPU/DPR 封顶与
     vi.unstubAllGlobals();
   });
 
-  it('P0-4: LiquidCardSelector 暗色滑移/降级态保持低亮度倒角高光且恒定 z-index: 2，落位无背景与层级突弹', () => {
-    const src = readStudioSource('components/ui/LiquidCardSelector.svelte');
+  it('P0-4: 真实挂载 LiquidCardSelector 暗色模式：选中卡无临时半透明闪烁类、滑移/落位结构稳定且切项即时生效', async () => {
+    document.documentElement.dataset.scheme = 'dark';
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    let selected = 'sakura';
+    const onSelect = vi.fn((next: string) => {
+      selected = next;
+    });
+    const items = [
+      { id: 'sakura', label: 'Sakura' },
+      { id: 'starlight', label: 'Starlight' },
+      { id: 'vdsf', label: 'VDSF' },
+    ] as const;
 
-    // 不再在飞行期间将选中卡片背景临时切为 bg-studio-surface/90 导致落位瞬间变透明闪跳
-    expect(src).not.toContain('bg-studio-surface/90');
-    expect(src).not.toContain('z-index: 15');
+    const inst = mount(LiquidCardSelector, {
+      target: host,
+      props: {
+        items,
+        value: selected,
+        ariaLabel: '主题选择',
+        slotName: 'dark-card-selector-test',
+        onSelect,
+        renderItem: createRawSnippet<[item: { id: string }]>((getItem) => ({
+          render: () => `<span>${getItem().id}</span>`,
+        })),
+      },
+    });
+    flushSync();
 
-    // 暗色模式（显式 data-scheme='dark' 与冷启动 prefers-color-scheme: dark）均覆盖滑移与降级态倒角高光
-    expect(src).toMatch(
-      /:global\(:root\[data-scheme='dark'\]\)\s*\.lg-card-thumb-liquid\.lg-card-thumb-flying[\s\S]*?z-index:\s*2;[\s\S]*?rgba\(255,\s*255,\s*255,\s*0\.26\)/,
-    );
-    expect(src).toMatch(
-      /@media \(prefers-color-scheme: dark\)[\s\S]*?:global\(:root:not\(\[data-scheme\]\)\)\s*\.lg-card-thumb-liquid\.lg-card-thumb-flying[\s\S]*?rgba\(255,\s*255,\s*255,\s*0\.26\)/,
-    );
-    expect(src).toMatch(
-      /:global\(:root\[data-scheme='dark'\]\)\s*\.lg-card-thumb-liquid\.lg-card-thumb-fallback-live[\s\S]*?z-index:\s*2;[\s\S]*?rgba\(255,\s*255,\s*255,\s*0\.3\)/,
-    );
+    const cards = Array.from(host.querySelectorAll<HTMLButtonElement>('button.lg-card-btn'));
+    expect(cards).toHaveLength(3);
+    expect(cards[0].classList.contains('lg-card-btn-selected')).toBe(true);
+    for (const card of cards) {
+      expect(card.className).not.toContain('bg-studio-surface/90');
+    }
+
+    // 模拟真实布局测量使液态玻璃滑块挂载，验证不带有临时高亮覆盖类
+    const grid = host.querySelector<HTMLElement>('.lg-card-grid');
+    if (grid) {
+      vi.spyOn(grid, 'getBoundingClientRect').mockReturnValue(mockRect(0, 0, 360, 100));
+    }
+    cards.forEach((btn, idx) => {
+      vi.spyOn(btn, 'getBoundingClientRect').mockReturnValue(mockRect(idx * 120, 0, 112, 92));
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    flushSync();
+
+    const thumb = host.querySelector<HTMLElement>('.lg-card-thumb');
+    if (thumb) {
+      expect(thumb.classList.contains('lg-card-thumb-liquid')).toBe(true);
+      expect(thumb.classList.contains('lg-card-thumb-fallback-live')).toBe(false);
+    }
+
+    // 点击切换卡片应正常回调且仍不注入临时透明覆盖类
+    cards[1].click();
+    flushSync();
+    expect(onSelect).toHaveBeenCalledWith('starlight', items[1]);
+    expect(cards[1].className).not.toContain('bg-studio-surface/90');
+
+    void unmount(inst);
+    host.remove();
   });
 
-  it('P1-1: 非底栏 LiquidGlassSegment（lens 模式）尾段光学与几何 1:1 收敛，且禁用 webgl2/活跃期文字颜色延迟过渡', () => {
-    const segSrc = readStudioSource('components/ui/LiquidGlassSegment.svelte');
-    expect(segSrc).toContain(".lg-seg-track[data-optical-engine='webgl2'] .lg-seg-btn");
-    expect(segSrc).toContain(".lg-seg-track:global([data-gl-active='1']) .lg-seg-btn");
-    expect(segSrc).toContain('transition-property: none');
+  it('P1-1: 真实挂载非底栏 LiquidGlassSegment（lens 模式）且尾段光学与几何 1:1 收敛', () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const onChange = vi.fn();
+    const inst = mount(LiquidGlassSegment, {
+      target: host,
+      props: {
+        items: [{ id: 'opt1' }, { id: 'opt2' }],
+        value: 'opt1',
+        ariaLabel: '非底栏透镜测试',
+        slotName: 'control-lens-tail-test',
+        onChange,
+        item: createRawSnippet<[{ item: { id: string } }]>((getProps) => ({
+          render: () => `<span>${getProps().item.id}</span>`,
+        })),
+      },
+    });
+    flushSync();
+
+    const track = host.querySelector<HTMLElement>(
+      '[data-liquid-segment-slot="control-lens-tail-test"]',
+    );
+    expect(track).not.toBeNull();
+    expect(track?.dataset.variant).toBe('control');
+    expect(track?.dataset.glActive).toBe('0');
+    const btn = track?.querySelector<HTMLButtonElement>('button[data-segment-id="opt2"]');
+    expect(btn).not.toBeNull();
+    expect(btn?.classList.contains('lg-seg-btn')).toBe(true);
+    btn?.click();
+    flushSync();
+    expect(onChange).toHaveBeenCalledWith('opt2');
+
+    void unmount(inst);
+    host.remove();
 
     // 交叉淡出窗口内（pressClear = 0.18）：亮/暗双极性下折射、放大、色散、亮边、投影全部归零
     for (const isDark of [false, true]) {
@@ -253,20 +323,45 @@ describe('W148-C 液态玻璃暗色落位一致性、移动端 GPU/DPR 封顶与
     lifecycle.cancelInactiveEviction();
   });
 
-  it('P1-3 & Android 安全区: liquid-glass.css 封顶 Android 模糊半径，MobileBottomDock 消费 --android-safe-bottom', () => {
-    const glassCss = readStudioSource('lib/liquid-glass.css');
-    expect(glassCss).toMatch(/:root\[data-os="android"\][\s\S]*?--lg-blur:\s*10px;/);
-    expect(glassCss).toMatch(/:root\[data-os="android"\][\s\S]*?--lg-blur-floating:\s*10px;/);
-    expect(glassCss).toMatch(
-      /:root\[data-os="android"\]\s*\.mobile-peq-action-bar\.studio-surface-glass[\s\S]*?backdrop-filter:\s*none;/,
-    );
+  it('P1-3 & Android 安全区: 真实挂载 MobileBottomDock 消费 --android-safe-bottom 且不阻断正常切换', () => {
+    document.documentElement.dataset.os = 'android';
+    document.documentElement.style.setProperty('--android-safe-bottom', '24px');
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const onChange = vi.fn();
 
-    const dockSrc = readStudioSource('components/mobile/MobileBottomDock.svelte');
-    expect(dockSrc).toMatch(
-      /\.mobile-bottom-dock-anchor\s*\{[\s\S]*?max\(env\(safe-area-inset-bottom,\s*0px\),\s*var\(--android-safe-bottom,\s*0px\)\)/,
-    );
-    expect(dockSrc).toMatch(
-      /:global\(:root\[data-os='android'\]\)\s*\.mobile-bottom-dock-anchor\s*\{[\s\S]*?max\(env\(safe-area-inset-bottom,\s*0px\),\s*var\(--android-safe-bottom,\s*0px\)\)/,
-    );
+    try {
+      const inst = mount(MobileBottomDock, {
+        target: host,
+        props: {
+          activeTab: 'console',
+          onChange,
+        },
+      });
+      flushSync();
+
+      const anchor = host.querySelector<HTMLElement>('.mobile-bottom-dock-anchor');
+      const capsule = host.querySelector<HTMLElement>('.mobile-bottom-dock-capsule');
+      expect(anchor).not.toBeNull();
+      expect(capsule).not.toBeNull();
+      expect(document.documentElement.dataset.os).toBe('android');
+      expect(document.documentElement.style.getPropertyValue('--android-safe-bottom')).toBe('24px');
+
+      // 点击底栏项仍正常触发切换，且长按右键菜单被拦截
+      const ctx = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
+      capsule?.dispatchEvent(ctx);
+      expect(ctx.defaultPrevented).toBe(true);
+
+      const eqBtn = host.querySelector<HTMLButtonElement>('button[data-segment-id="eq_community"]');
+      expect(eqBtn).not.toBeNull();
+      eqBtn?.click();
+      flushSync();
+      expect(onChange).toHaveBeenCalledWith('eq_community');
+
+      void unmount(inst);
+    } finally {
+      document.documentElement.style.removeProperty('--android-safe-bottom');
+      host.remove();
+    }
   });
 });

@@ -85,12 +85,17 @@ async function confirmEnableMultipointLabs(): Promise<void> {
     return;
   multipointSubmitting = true;
   multipointModalError = null;
+  let succeeded = false;
   try {
-    if (await deviceStore.setMultipointLabs(true, true, true)) handleMultipointOpenChange(false);
-    else if (deviceStore.lastError)
+    succeeded = await deviceStore.setMultipointLabs(true, true, true);
+    if (!succeeded && deviceStore.lastError) {
       multipointModalError = formatCommandError(deviceStore.lastError, m, viewI18n.locale);
+    }
   } finally {
     multipointSubmitting = false;
+  }
+  if (succeeded) {
+    handleMultipointOpenChange(false);
   }
 }
 
@@ -98,12 +103,17 @@ async function confirmClearBtPdl(): Promise<void> {
   if (clearPdlSubmitting || !canConfirmBtAction) return;
   clearPdlSubmitting = true;
   clearPdlModalError = null;
+  let succeeded = false;
   try {
-    if (await deviceStore.btClearPdl()) handleClearPdlOpenChange(false);
-    else if (deviceStore.lastError)
+    succeeded = await deviceStore.btClearPdl();
+    if (!succeeded && deviceStore.lastError) {
       clearPdlModalError = formatCommandError(deviceStore.lastError, m, viewI18n.locale);
+    }
   } finally {
     clearPdlSubmitting = false;
+  }
+  if (succeeded) {
+    handleClearPdlOpenChange(false);
   }
 }
 </script>

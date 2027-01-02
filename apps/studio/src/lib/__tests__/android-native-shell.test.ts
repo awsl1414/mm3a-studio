@@ -1,7 +1,7 @@
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
-import { flushSync, mount, unmount } from 'svelte';
+import { createRawSnippet, flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import MobileHeader from '../../components/mobile/MobileHeader.svelte';
+import MobileShell from '../../components/mobile/MobileShell.svelte';
 import MobileStatusSheet from '../../components/mobile/MobileStatusSheet.svelte';
 import { createDisconnectedSnapshot } from '../constants';
 import { AppShellController } from '../controllers/app-shell-controller.svelte';
@@ -277,14 +277,74 @@ describe('Android 原生返回手势栈、状态栏极性与安全区/离线诚�
     unmount(instance);
   });
 
-  it('MobileHeader 与 MobileShell 消费原生 WindowInsets CSS 变量兜底', () => {
-    const mobileDir = resolve(import.meta.dirname, '../../components/mobile');
-    const headerSrc = readFileSync(resolve(mobileDir, 'MobileHeader.svelte'), 'utf8');
-    const shellSrc = readFileSync(resolve(mobileDir, 'MobileShell.svelte'), 'utf8');
+  it('真实挂载 MobileHeader 与 MobileShell 消费原生 WindowInsets CSS 变量兜底并保持状态胶囊可交互', () => {
+    const prevOs = document.documentElement.dataset.os;
+    document.documentElement.dataset.os = 'android';
+    document.documentElement.style.setProperty('--android-safe-top', '36px');
+    document.documentElement.style.setProperty('--android-safe-bottom', '24px');
 
-    expect(headerSrc).toContain('var(--android-safe-top, 0px)');
-    expect(headerSrc).toContain('env(safe-area-inset-top, 0px)');
-    expect(shellSrc).toContain('var(--android-safe-bottom, 0px)');
-    expect(shellSrc).toContain('env(safe-area-inset-bottom, 0px)');
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const onStatusClick = vi.fn();
+    const onTabChange = vi.fn();
+
+    let headerInst: ReturnType<typeof mount> | null = null;
+    let shellInst: ReturnType<typeof mount> | null = null;
+    try {
+      headerInst = mount(MobileHeader, {
+        target: host,
+        props: {
+          title: '控制台',
+          connected: true,
+          trackLabel: 'v2-full',
+          onStatusClick,
+        },
+      });
+      shellInst = mount(MobileShell, {
+        target: host,
+        props: {
+          activeTab: 'console',
+          onTabChange,
+          title: '控制台',
+          connected: true,
+          trackLabel: 'v2-full',
+          children: createRawSnippet(() => ({ render: () => '<div>body</div>' })),
+        },
+      });
+      flushSync();
+
+      const headerBar = host.querySelector<HTMLElement>('.mobile-header-bar');
+      const shellContent = host.querySelector<HTMLElement>('.mobile-shell-content');
+      const dockAnchor = host.querySelector<HTMLElement>('.mobile-bottom-dock-anchor');
+      expect(headerBar).not.toBeNull();
+      expect(shellContent).not.toBeNull();
+      expect(dockAnchor).not.toBeNull();
+      expect(headerBar?.textContent).toContain('控制台');
+      expect(headerBar?.textContent).toContain('v2-full');
+
+      const statusPill = host.querySelector<HTMLButtonElement>(
+        '[data-testid="mobile-header-status-pill"]',
+      );
+      expect(statusPill).not.toBeNull();
+      statusPill?.click();
+      flushSync();
+      expect(onStatusClick).toHaveBeenCalledTimes(1);
+
+      const settingsBtn = host.querySelector<HTMLButtonElement>(
+        '[data-testid="mobile-bottom-nav"] button[data-segment-id="settings"]',
+      );
+      expect(settingsBtn).not.toBeNull();
+      settingsBtn?.click();
+      flushSync();
+      expect(onTabChange).toHaveBeenCalledWith('settings');
+    } finally {
+      if (headerInst) void unmount(headerInst);
+      if (shellInst) void unmount(shellInst);
+      host.remove();
+      document.documentElement.style.removeProperty('--android-safe-top');
+      document.documentElement.style.removeProperty('--android-safe-bottom');
+      if (prevOs === undefined) delete document.documentElement.dataset.os;
+      else document.documentElement.dataset.os = prevOs;
+    }
   });
 });

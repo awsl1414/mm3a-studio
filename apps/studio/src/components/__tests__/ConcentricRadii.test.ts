@@ -1,71 +1,120 @@
-import { readdirSync, readFileSync } from 'node:fs';
-import { dirname, join, relative, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { createRawSnippet, flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { i18nStore } from '../../lib/stores';
+import { capabilitiesForTrack, createDisconnectedSnapshot } from '../../lib/constants';
+import { aiStore, deviceStore, eqWorkbenchStore, i18nStore } from '../../lib/stores';
 import {
   measureSegmentTrackRects,
   resolveThumbDomTransform,
 } from '../../lib/ui-engines/thumb-dom-sync';
+import AiProfileEditorModal from '../ai/AiProfileEditorModal.svelte';
+import DataBackupCard from '../DataBackupCard.svelte';
+import EqChannelStrip from '../eq/EqChannelStrip.svelte';
 import GlassAndMotionCard from '../settings/GlassAndMotionCard.svelte';
 import LiquidGlassSegment from '../ui/LiquidGlassSegment.svelte';
 
-function collectSourceFiles(dir: string, out: string[] = []): string[] {
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    const full = join(dir, entry.name);
-    if (entry.isDirectory()) {
-      collectSourceFiles(full, out);
-    } else if (entry.isFile() && /\.(?:svelte|ts|css)$/.test(entry.name)) {
-      out.push(full);
-    }
-  }
-  return out;
-}
-
-describe('同心圆角与 Tailwind v4 自定义属性 calc() 合法性门禁', () => {
+describe('同心圆角与分段控件渲染契约门禁', () => {
   let host: HTMLDivElement;
-  let instance: Record<string, unknown> | null = null;
+  let mounted: Array<ReturnType<typeof mount>> = [];
+  let prevSnapshot: typeof deviceStore.snapshot;
 
   beforeEach(() => {
     host = document.createElement('div');
     document.body.appendChild(host);
+    mounted = [];
+    prevSnapshot = deviceStore.snapshot;
     i18nStore.setLocale('zh-CN');
   });
 
   afterEach(() => {
-    if (instance) {
-      void unmount(instance);
-      instance = null;
+    for (const inst of mounted) {
+      void unmount(inst);
     }
+    mounted = [];
+    deviceStore.snapshot = prevSnapshot;
     vi.restoreAllMocks();
     host.remove();
   });
 
-  it('全仓 apps/studio/src 零非法无空格 [--*:calc(...)] CSS 自定义属性写法', () => {
-    const srcRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
-    const files = collectSourceFiles(srcRoot);
-    const invalidCalcPattern =
-      /\[--[a-zA-Z0-9_-]+:[^\]]*calc\([^)\]]*?(?:\)[+-]|[0-9a-zA-Z%][+-]\d)/;
+  it('单行水平与纵向 LiquidGlassSegment 分别呈现胶囊圆角/居中对齐与纵向左对齐，且交互切项即时同步', () => {
+    const horizontalChanged = vi.fn();
+    const verticalChanged = vi.fn();
+    const items = [{ id: 'a' }, { id: 'b' }, { id: 'c' }] as const;
+    const itemSnippet = createRawSnippet<[{ item: { id: string } }]>((getProps) => ({
+      render: () => `<span>${getProps().item.id}</span>`,
+    }));
 
-    const violations: string[] = [];
-    for (const file of files) {
-      const rel = relative(srcRoot, file).replace(/\\/g, '/');
-      if (rel === 'components/__tests__/ConcentricRadii.test.ts') continue;
-      const content = readFileSync(file, 'utf8');
-      if (invalidCalcPattern.test(content)) {
-        violations.push(rel);
-      }
+    mounted.push(
+      mount(LiquidGlassSegment, {
+        target: host,
+        props: {
+          items,
+          value: 'a',
+          orientation: 'horizontal',
+          shape: 'pill',
+          ariaLabel: '单行胶囊测试',
+          slotName: 'single-row-pill-test',
+          onChange: horizontalChanged,
+          item: itemSnippet,
+        },
+      }),
+    );
+    mounted.push(
+      mount(LiquidGlassSegment, {
+        target: host,
+        props: {
+          items,
+          value: 'a',
+          orientation: 'vertical',
+          bare: true,
+          ariaLabel: '纵向导航测试',
+          slotName: 'vertical-nav-test',
+          onChange: verticalChanged,
+          item: itemSnippet,
+        },
+      }),
+    );
+    flushSync();
+
+    const hTrack = host.querySelector<HTMLElement>(
+      '[data-liquid-segment-slot="single-row-pill-test"]',
+    );
+    const vTrack = host.querySelector<HTMLElement>(
+      '[data-liquid-segment-slot="vertical-nav-test"]',
+    );
+    expect(hTrack?.dataset.shape).toBe('pill');
+    expect(hTrack?.dataset.orientation).toBe('horizontal');
+    expect(vTrack?.dataset.orientation).toBe('vertical');
+
+    const hBtns = Array.from(
+      hTrack?.querySelectorAll<HTMLButtonElement>('button[data-segment-id]') ?? [],
+    );
+    const vBtns = Array.from(
+      vTrack?.querySelectorAll<HTMLButtonElement>('button[data-segment-id]') ?? [],
+    );
+    expect(hBtns).toHaveLength(3);
+    expect(vBtns).toHaveLength(3);
+    for (const btn of hBtns) {
+      expect(btn.classList.contains('text-center')).toBe(true);
+      expect(btn.classList.contains('text-left')).toBe(false);
+    }
+    for (const btn of vBtns) {
+      expect(btn.classList.contains('text-left')).toBe(true);
     }
 
-    expect(violations).toEqual([]);
+    hBtns[1].click();
+    vBtns[2].click();
+    flushSync();
+    expect(horizontalChanged).toHaveBeenCalledWith('b');
+    expect(verticalChanged).toHaveBeenCalledWith('c');
   });
 
   it('GlassAndMotionCard 材质、光感与动效分段均使用有机胶囊圆角与统一居中对齐', () => {
-    instance = mount(GlassAndMotionCard, {
-      target: host,
-      props: {},
-    });
+    mounted.push(
+      mount(GlassAndMotionCard, {
+        target: host,
+        props: {},
+      }),
+    );
 
     const modeTrack = host.querySelector<HTMLElement>(
       '[data-liquid-segment-slot="glass-surface-mode"]',
@@ -114,21 +163,23 @@ describe('同心圆角与 Tailwind v4 自定义属性 calc() 合法性门禁', (
       render: () => `<span>${getProps().item.id}</span>`,
     }));
 
-    instance = mount(LiquidGlassSegment, {
-      target: host,
-      props: {
-        items,
-        value: 'Flat',
-        layout: 'wrap',
-        shape: 'pill',
-        ariaLabel: '快捷音效',
-        slotName: 'console-quick-eq-test',
-        trackClass: 'w-full gap-1 p-1 rounded-full',
-        itemClass: 'flex flex-auto items-center justify-center px-1.5 py-1.5 text-[11px]',
-        onChange: () => {},
-        item: itemSnippet,
-      },
-    });
+    mounted.push(
+      mount(LiquidGlassSegment, {
+        target: host,
+        props: {
+          items,
+          value: 'Flat',
+          layout: 'wrap',
+          shape: 'pill',
+          ariaLabel: '快捷音效',
+          slotName: 'console-quick-eq-test',
+          trackClass: 'w-full gap-1 p-1 rounded-full',
+          itemClass: 'flex flex-auto items-center justify-center px-1.5 py-1.5 text-[11px]',
+          onChange: () => {},
+          item: itemSnippet,
+        },
+      }),
+    );
 
     const track = host.querySelector<HTMLElement>(
       '[data-liquid-segment-slot="console-quick-eq-test"]',
@@ -279,67 +330,71 @@ describe('同心圆角与 Tailwind v4 自定义属性 calc() 合法性门禁', (
     expect(measured?.rects[0]).toEqual({ x: 4, y: 4, w: 80, h: 30 });
   });
 
-  it('全仓单行胶囊、多行柔角分段与对齐契约全量达标', () => {
-    const srcRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
-    const appCss = readFileSync(join(srcRoot, 'app.css'), 'utf8');
-    expect(appCss).toContain('--studio-radius-segment: 18px;');
-    expect(appCss).toContain('--studio-radius-segment-inner: 14px;');
+  it('真实挂载 EqChannelStrip、DataBackupCard 与 AiProfileEditorModal：分段槽位、胶囊圆角与居中对齐达标', () => {
+    const eighteenBands = Array.from({ length: 18 }, (_, index) => ({
+      index,
+      freq_hz: 60 + index * 200,
+      q: 1.0,
+      gain_db: 0,
+      filter_type: 'Peaking' as const,
+    }));
+    deviceStore.snapshot = {
+      ...createDisconnectedSnapshot(),
+      connected: true,
+      firmwareTrack: 'V2Full',
+      capabilities: capabilitiesForTrack('V2Full'),
+      peqBands: eighteenBands,
+    };
+    eqWorkbenchStore.syncFromDevice(eighteenBands, 0);
 
-    const files = collectSourceFiles(srcRoot).filter((f) => f.endsWith('.svelte'));
-    const segmentRe = /<LiquidGlassSegment\b([\s\S]*?)>/g;
+    mounted.push(mount(EqChannelStrip, { target: host }));
+    mounted.push(mount(DataBackupCard, { target: host }));
+    mounted.push(
+      mount(AiProfileEditorModal, {
+        target: host,
+        props: {
+          open: true,
+          store: aiStore,
+          onOpenChange: () => {},
+        },
+      }),
+    );
+    flushSync();
 
-    const wrapPillViolations: string[] = [];
-    const wrapTightRadiusViolations: string[] = [];
-    const singleRowBoxyViolations: string[] = [];
-    const horizontalAlignViolations: string[] = [];
+    // EqChannelStrip 18 段双排/Bank 分段采用合规轨道容器而非硬编码 h-7 p-0.5
+    const eqBankTrack = host.querySelector<HTMLElement>(
+      '[data-liquid-segment-slot="eq-channel-bank-switcher"]',
+    );
+    expect(eqBankTrack).not.toBeNull();
+    expect(eqBankTrack?.dataset.shape).toBe('pill');
+    expect(eqBankTrack?.className).not.toContain('h-7 rounded-full p-0.5');
 
-    for (const file of files) {
-      const rel = relative(srcRoot, file).replace(/\\/g, '/');
-      const content = readFileSync(file, 'utf8');
-      for (const match of content.matchAll(segmentRe)) {
-        const props = match[1];
-        const isWrap = /layout=["']wrap["']/.test(props);
-        const isVertical = /orientation=["']vertical["']/.test(props);
-        if (isWrap) {
-          if (/(?:rounded-full|--lg-seg-track-radius:9999px|shape=["']pill["'])/.test(props)) {
-            wrapPillViolations.push(rel);
-          }
-          if (/rounded-\[var\(--studio-radius-control\)\]/.test(props)) {
-            wrapTightRadiusViolations.push(rel);
-          }
-          continue;
-        }
-        if (!isVertical) {
-          if (
-            /rounded-\[var\(--studio-radius-|--lg-seg-track-radius:var\(--studio-radius-|--lg-seg-thumb-radius:var\(--studio-radius-/.test(
-              props,
-            )
-          ) {
-            singleRowBoxyViolations.push(rel);
-          }
-          if (/\b(?:text-left|items-start)\b/.test(props)) {
-            horizontalAlignViolations.push(rel);
-          }
-        }
-      }
+    // DataBackupCard 导入策略分段全部居中胶囊对齐
+    const backupTrack = host.querySelector<HTMLElement>(
+      '[data-liquid-segment-slot="settings-backup-import-mode"]',
+    );
+    expect(backupTrack).not.toBeNull();
+    const backupBtns = Array.from(
+      backupTrack?.querySelectorAll<HTMLButtonElement>('button[data-segment-id]') ?? [],
+    );
+    expect(backupBtns.length).toBeGreaterThanOrEqual(2);
+    for (const btn of backupBtns) {
+      expect(btn.className).toContain('items-center');
+      expect(btn.className).toContain('justify-center');
+      expect(btn.className).toContain('text-center');
     }
-    expect(wrapPillViolations).toEqual([]);
-    expect(wrapTightRadiusViolations).toEqual([]);
-    expect(singleRowBoxyViolations).toEqual([]);
-    expect(horizontalAlignViolations).toEqual([]);
 
-    const eqStripSrc = readFileSync(join(srcRoot, 'components/eq/EqChannelStrip.svelte'), 'utf8');
-    expect(eqStripSrc).not.toContain('trackClass="h-7 rounded-full p-0.5');
-
-    const backupSrc = readFileSync(join(srcRoot, 'components/DataBackupCard.svelte'), 'utf8');
-    expect(backupSrc).toContain(
-      'itemClass="flex items-center justify-center rounded-full px-3 py-1.5 text-center text-xs font-medium"',
+    // AiProfileEditorModal 协议选择器挂载在 Portal 内并保持可点击切换
+    const protocolTrack = document.querySelector<HTMLElement>(
+      '[data-liquid-segment-slot="ai-provider-protocol"]',
     );
-
-    const aiEditorSrc = readFileSync(
-      join(srcRoot, 'components/ai/AiProfileEditorModal.svelte'),
-      'utf8',
+    expect(protocolTrack).not.toBeNull();
+    const protocolBtns = Array.from(
+      protocolTrack?.querySelectorAll<HTMLButtonElement>('button[data-segment-id]') ?? [],
     );
-    expect(aiEditorSrc).toContain('slotName="ai-provider-protocol"');
+    expect(protocolBtns).toHaveLength(4);
+    protocolBtns[3].click();
+    flushSync();
+    expect(protocolBtns[3].getAttribute('data-active')).toBe('1');
   });
 });

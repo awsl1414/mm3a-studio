@@ -1,5 +1,3 @@
-import fs from 'node:fs';
-import path from 'node:path';
 import { flushSync, mount, unmount } from 'svelte';
 import { SvelteMap } from 'svelte/reactivity';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -312,14 +310,19 @@ describe('分段与卡片控件状态机完备性与零重排/零分配不变量
     // 3. StudioSwitch
     const switchHost = document.createElement('div');
     document.body.appendChild(switchHost);
+    const onChange = vi.fn();
     const swInstance = mount(StudioSwitch, {
       target: switchHost,
-      props: { checked: false, label: 'Test Switch', onChange: vi.fn() },
+      props: { checked: false, label: 'Test Switch', onChange },
     });
     flushSync();
 
-    const rootBtn = switchHost.querySelector<HTMLElement>('.studio-switch-root');
+    const rootBtn = switchHost.querySelector<HTMLButtonElement>('.studio-switch-root');
+    const knobEl = switchHost.querySelector<HTMLElement>('.studio-switch-knob');
     expect(rootBtn).not.toBeNull();
+    expect(knobEl).not.toBeNull();
+    expect(knobEl?.getAttribute('data-state')).toBe('unchecked');
+
     rootBtn?.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true }));
     flushSync();
     expect(rootBtn?.dataset.elongate).toBe('1');
@@ -328,15 +331,28 @@ describe('分段与卡片控件状态机完备性与零重排/零分配不变量
     flushSync();
     expect(rootBtn?.dataset.elongate).toBe('0');
 
-    void unmount(swInstance);
-    switchHost.remove();
+    // 点击真实切换开关回调
+    rootBtn?.click();
+    flushSync();
+    expect(onChange).toHaveBeenCalledWith(true);
 
-    const switchSrc = fs.readFileSync(
-      path.resolve(import.meta.dirname, '../../components/StudioSwitch.svelte'),
-      'utf8',
-    );
-    expect(switchSrc).not.toContain('transition-property: transform, width');
-    expect(switchSrc).toContain('scaleX(1.2143)');
+    void unmount(swInstance);
+
+    // 禁用态开关拦截点击且不触发按压延展
+    const disabledChange = vi.fn();
+    const disabledInst = mount(StudioSwitch, {
+      target: switchHost,
+      props: { checked: false, disabled: true, label: 'Disabled Switch', onChange: disabledChange },
+    });
+    flushSync();
+    const disabledBtn = switchHost.querySelector<HTMLButtonElement>('.studio-switch-root');
+    disabledBtn?.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true }));
+    disabledBtn?.click();
+    flushSync();
+    expect(disabledChange).not.toHaveBeenCalled();
+
+    void unmount(disabledInst);
+    switchHost.remove();
   });
 
   it('拖拽期间若外部真值改变，松手回到原项时不覆盖外部真值且平滑对齐新真值，取消拖拽同样对齐新真值', async () => {
