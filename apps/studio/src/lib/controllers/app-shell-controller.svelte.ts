@@ -3,7 +3,7 @@ import type { MobileBottomDockTab } from '../../components/mobile/MobileBottomDo
 import type { MobileTrackTone } from '../../components/mobile/MobileHeader.svelte';
 import type MobileShellComponent from '../../components/mobile/MobileShell.svelte';
 import type MobileStatusSheetComponent from '../../components/mobile/MobileStatusSheet.svelte';
-import { MASCOT_SLOT_HEIGHTS, VU_METER_CONFIG } from '../constants';
+import { MASCOT_SLOT_HEIGHTS } from '../constants';
 import { desktopSettingsChunks } from '../desktop-chunks.svelte';
 import {
   type MobileDeviceHubSubpage,
@@ -34,6 +34,7 @@ import {
 } from '../stores/native-ios-tabbar.svelte';
 import { isTauriRuntime, normalizeCommandError } from '../transport';
 import type { NavSection, ThemeBaseScheme } from '../types';
+import { rawPeakToNormalized } from '../vu-meter-math';
 
 export type AndroidBackResult = 'consumed' | 'root';
 
@@ -249,7 +250,7 @@ export class AppShellController {
       return 0;
     }
     const raw = Math.max(vu.left_peak, vu.right_peak, vu.average_peak);
-    return Math.max(0, Math.min(1, raw / VU_METER_CONFIG.PEAK_SCALE));
+    return rawPeakToNormalized(raw);
   });
 
   ensureMobileShellLoaded(): Promise<void> {

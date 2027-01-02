@@ -641,18 +641,22 @@ export const MASCOT_LIMITS = {
   FLOATING_SIZE_PX: 76,
 } as const;
 
+/** 硬件实时 VU 峰峰值标尺（0..0xFFFF，削波 >= 0xFE00）与时间弹道常量。 */
 export const VU_METER_CONFIG = {
   SEGMENTS: 24,
-  PEAK_SCALE: 32_768,
+  PEAK_SCALE: 65_535,
+  CLIPPING_RAW_THRESHOLD: 0xfe00,
   FLOOR_DB: -48,
+  CEILING_DB: 0,
+  AMBER_DB: -9,
+  ROSE_DB: -3,
   POLL_INTERVAL_MS: 100,
-  AMBER_THRESHOLD_INDEX: 15,
-  ROSE_THRESHOLD_INDEX: 20,
-  PEAK_DECAY_LIVE: 0.03,
-  PEAK_DECAY_PREVIEW: 0.025,
-  PEAK_DECAY_SILENT: 0.06,
-  PEAK_MIN_VISIBLE: 0.08,
-  SILENCE_LEVEL_EPSILON: 0.01,
+  BAR_RELEASE_DB_PER_SEC: 36,
+  PEAK_HOLD_MS: 700,
+  PEAK_FALL_DB_PER_SEC: 20,
+  CLIP_HOLD_MS: 1_500,
+  SETTLE_EPSILON_DB: 0.05,
+  MAX_DT_MS: 100,
 } as const;
 
 export const DEFAULT_PEQ_FREQS_HZ = [62, 125, 250, 500, 1_000, 2_500, 6_000, 12_000] as const;
@@ -1112,7 +1116,7 @@ export function createDisconnectedSnapshot(): StudioSnapshotDto {
       minimizeToTray: true,
       launchAtLogin: false,
       autoReconnectOnWake: true,
-      popoverPinned: true,
+      popoverPinned: false,
       popoverAutoHideOnBlur: false,
       notifications: createDefaultNotificationPreferences(),
       ambientEffect: 'off',

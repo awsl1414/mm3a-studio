@@ -1,4 +1,3 @@
-import { VU_METER_CONFIG } from '../constants';
 import type { Messages } from '../i18n';
 import {
   type MascotDepartureReason,
@@ -15,6 +14,7 @@ import { motionStore } from '../stores/motion.svelte';
 import type { OtaStore } from '../stores/ota.svelte';
 import type { ThemeStore } from '../stores/theme.svelte';
 import type { MascotExpression, StudioLocale } from '../types';
+import { rawPeakToNormalized } from '../vu-meter-math';
 
 export const ASSISTANT_EQ_BAR_WEIGHTS = [0.48, 0.78, 1.0, 0.86, 0.68, 0.92, 0.54] as const;
 export const MAIN_EQ_WIDTH_PX = 46;
@@ -298,7 +298,7 @@ export class AssistantSlotController {
     }
     if (vu) {
       const raw = Math.max(vu.left_peak, vu.right_peak, vu.average_peak);
-      this.liveVuLevel = Math.max(0, Math.min(1, raw / VU_METER_CONFIG.PEAK_SCALE));
+      this.liveVuLevel = rawPeakToNormalized(raw);
     } else if (!this.deps.deviceStore.isPreviewMode) {
       this.liveVuLevel = 0;
     }

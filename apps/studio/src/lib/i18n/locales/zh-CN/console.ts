@@ -123,6 +123,7 @@ export const consoleMessages = {
   },
   vuMeter: {
     title: '实时电平',
+    clipping: '削波',
     telemetryCodec: (codec: string) => `编解码 ${codec}`,
     telemetryLatency: (ms: number) => `${ms} ms`,
     telemetryGameModeOn: '60ms 低延迟',

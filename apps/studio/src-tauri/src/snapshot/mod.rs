@@ -299,6 +299,10 @@ impl StudioState {
     pub fn set_main_window_visible(&self, visible: bool) -> (bool, bool) {
         let was_any = self.is_any_window_visible();
         let was_main = self.main_window_visible.swap(visible, Ordering::AcqRel);
+        #[cfg(desktop)]
+        if visible && !was_main {
+            crate::services::vu_poller::notify_vu_poller_wake();
+        }
         (was_main, was_any)
     }
 

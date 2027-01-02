@@ -4,7 +4,7 @@ import {
   loadPersonaPetSprites,
   MIA_ENTRANCE_SPRITES,
 } from '../../components/mascot/persona-sprites';
-import { INPUT_SOURCE_MAP, VU_METER_CONFIG } from '../constants';
+import { INPUT_SOURCE_MAP } from '../constants';
 import {
   type MascotEntranceStage,
   preloadCriticalMascotSprites,
@@ -42,6 +42,7 @@ import {
 import { buildAcousticContextFromSnapshot } from '../stores/ai.svelte';
 import { isTauriRuntime } from '../transport';
 import type { MascotHitRectDto, MascotPersonaId, StudioSnapshotDto } from '../types';
+import { rawPeakToNormalized } from '../vu-meter-math';
 import {
   BUBBLE_AUTO_HIDE_MS,
   DRAG_THRESHOLD_PX,
@@ -498,17 +499,30 @@ export class MascotPetController {
     this.scheduleDeferredSpritePredecode();
   }
 
+  syncVuTelemetry(
+    snap: StudioSnapshotDto,
+    vu: StudioSnapshotDto['vu'],
+    visible: boolean,
+    audioReactive: boolean,
+  ): void {
+    if (!visible || !snap.connected || snap.muted || snap.masterVolume === 0 || !audioReactive) {
+      this.liveVuLevel = 0;
+      return;
+    }
+    if (vu) {
+      const raw = Math.max(vu.left_peak, vu.right_peak, vu.average_peak);
+      this.liveVuLevel = rawPeakToNormalized(raw);
+    } else {
+      this.liveVuLevel = 0;
+    }
+  }
+
   /**
    * 仅订阅 `snapshot` 与 `stageVisible` 变化；内部读写 `machine` 与上下文全部包裹于 `untrack()`，
    * 杜绝 100 ms 节拍推进 `machine` 时触发本副作用重入。
    */
   syncSnapshotReaction(snap: StudioSnapshotDto, visible: boolean, audioReactive: boolean): void {
-    if (!visible || !snap.connected || snap.muted || snap.masterVolume === 0 || !audioReactive) {
-      this.liveVuLevel = 0;
-    } else if (snap.vu) {
-      const raw = Math.max(snap.vu.left_peak, snap.vu.right_peak, snap.vu.average_peak);
-      this.liveVuLevel = Math.max(0, Math.min(1, raw / VU_METER_CONFIG.PEAK_SCALE));
-    }
+    this.syncVuTelemetry(snap, deviceStore.vuTelemetry ?? snap.vu, visible, audioReactive);
 
     // 忽略冷启动首帧占位快照（revision=0）向首次权威快照的初始化过渡，避免启动时误弹硬件变更气泡。
     const prev = this.prevSnapshot;

@@ -28,6 +28,15 @@ $effect(() => {
 });
 
 $effect(() => {
+  pet.syncVuTelemetry(
+    deviceStore.snapshot,
+    deviceStore.vuTelemetry,
+    pet.stageVisible,
+    mascotStore.audioReactive,
+  );
+});
+
+$effect(() => {
   // 监听气泡、菜单以及停靠状态/姿态/停靠边变化，仅在可见态按帧合并刷新透明穿透命中区
   void pet.bubbleText;
   void pet.menuOpen;

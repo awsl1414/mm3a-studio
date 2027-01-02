@@ -479,6 +479,7 @@ fn init_desktop_shell(
     if let Some(daemon_backend) = daemon_for_events {
         spawn_host_connection_monitor(app.handle().clone(), daemon_backend);
     }
+    services::vu_poller::spawn_usb_vu_telemetry_poller(app.handle().clone());
     app.manage(tray::MainWindowReadyState::default());
     app.manage(mascot::MascotWindowManager::default());
     app.manage(power_events::desktop::spawn_desktop_power_monitor(

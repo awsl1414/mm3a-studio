@@ -129,6 +129,7 @@ export const consoleMessages = {
   },
   vuMeter: {
     title: 'Level Meter',
+    clipping: 'CLIP',
     telemetryCodec: (codec: string) => `Codec ${codec}`,
     telemetryLatency: (ms: number) => `${ms} ms`,
     telemetryGameModeOn: '60ms Low Latency',

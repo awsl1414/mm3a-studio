@@ -9,6 +9,7 @@ pub mod official_firmware;
 pub mod ota_service;
 pub mod preferences_service;
 pub mod storage_service;
+pub mod vu_poller;
 
 #[cfg(all(unix, desktop, test))]
 pub use discovery_loop::run_daemon_event_loop;
