@@ -79,6 +79,12 @@ pub struct PatchBundleSpec {
     pub profile_id: String,
     #[serde(alias = "v2ProfileId")]
     pub v2_profile_id: u8,
+    #[serde(default, alias = "buildRevision")]
+    pub build_revision: u16,
+    #[serde(default, alias = "releaseTag")]
+    pub release_tag: String,
+    #[serde(default, alias = "releasedAt")]
+    pub released_at: String,
     #[serde(alias = "baselineSha256")]
     pub baseline_sha256: String,
     #[serde(alias = "requiredCaves")]
@@ -650,6 +656,23 @@ pub fn builtin_patch_bundle(
         return Err(FotError::PatchRejected {
             reason: format!(
                 "内嵌补丁包 `{profile_id}` baseline_sha256 与 manifest.json 1.2.5 不一致"
+            ),
+        });
+    }
+    let rel = &manifest.v2_firmware_release;
+    if spec.build_revision != rel.build_revision
+        || spec.release_tag != rel.release_tag
+        || spec.released_at != rel.released_at
+    {
+        return Err(FotError::PatchRejected {
+            reason: format!(
+                "内嵌补丁包 `{profile_id}` 发布元数据 ({}, {:?}, {:?}) 与 manifest.json ({}, {:?}, {:?}) 不一致",
+                spec.build_revision,
+                spec.release_tag,
+                spec.released_at,
+                rel.build_revision,
+                rel.release_tag,
+                rel.released_at,
             ),
         });
     }

@@ -5,7 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 
-pub use crate::capabilities::{DeviceCapabilities, FirmwareTrack};
+pub use crate::capabilities::{DeviceCapabilities, FirmwareBuildInfo, FirmwareTrack};
 use crate::constants::{
     HID_DEBUG_AGENT_RING_LOG_LEN, HID_MASTER_VOL_MUTE_TOGGLE, HID_MASTER_VOL_MUTE_UNCHANGED,
     INTERNAL_MODE_AUX, INTERNAL_MODE_BT, INTERNAL_MODE_COAX, INTERNAL_MODE_OPTICAL,

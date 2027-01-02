@@ -2,7 +2,10 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::constants::MASTER_VOL_MAX_LEGACY;
+use crate::constants::{
+    MASTER_VOL_MAX_LEGACY, V2_COMPAT_FLAG_DEBUG_AGENT, V2_COMPAT_FLAG_FINE_VOL_100,
+    V2_COMPAT_FLAG_PEQ_18BAND,
+};
 
 const fn default_master_vol_max() -> u8 {
     MASTER_VOL_MAX_LEGACY
@@ -20,6 +23,31 @@ pub enum FirmwareTrack {
     V2Full,
     /// 统一自定义固件 `v2-debug`（`v2_profile_id == 3`，仅只读诊断扩展，永久禁用 `HID 0x3A`）。
     V2Debug,
+}
+
+/// 自定义固件 `v2` 在线自报的构建修订与能力摘要（来自 USB `HID 0x26 page=1 p[14..17]` 或 BLE/SPP `GAIA F23 op 0x03`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+pub struct FirmwareBuildInfo {
+    pub track: FirmwareTrack,
+    /// 单调递增的自定义固件构建修订号（`manifest.json` `v2FirmwareRelease.buildRevision`；旧版未上报固件由探测层归一化为 `0`）。
+    pub build_revision: u16,
+    /// 固件自报兼容能力位图（`bit0 = 18 段 PEQ`，`bit1 = 0..100 精细主音量`，`bit2 = v2-debug 诊断代理`）。
+    pub compat_flags: u8,
+}
+
+impl FirmwareBuildInfo {
+    pub const fn supports_peq_18band(&self) -> bool {
+        (self.compat_flags & V2_COMPAT_FLAG_PEQ_18BAND) != 0
+    }
+
+    pub const fn supports_fine_vol_100(&self) -> bool {
+        (self.compat_flags & V2_COMPAT_FLAG_FINE_VOL_100) != 0
+    }
+
+    pub const fn supports_debug_agent(&self) -> bool {
+        (self.compat_flags & V2_COMPAT_FLAG_DEBUG_AGENT) != 0
+    }
 }
 
 /// 根据已连接 MM3A 设备探测结果派生的能力矩阵。

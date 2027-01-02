@@ -107,7 +107,8 @@ def check_7_peq_18band_end_to_end(xcod_125: bytes, fot_125: bytes) -> dict:
         f"v2-lite 0x10026918 目标 {lite_safe_target:#x} 必须落入共享洞位 C24"
     )
 
-    # 校验 v2-lite 绝不上报 18 段 PEQ 能力（HID 0x26 无回复，F31 0x07 无回复，F5 0x0A05 page=1 仍仅回 60 B 原厂表）
+    # 校验 v2-lite 绝不上报 18 段 PEQ 能力（HID 0x26 page=0 严格无回复，page=1 仅报 FINE_VOL_100 + build_rev 且 bit0=0、p[11]=0，
+    # F31 0x07 无回复，F5 0x0A05 page=1 仍仅回 60 B 原厂表）
     emu_lite = RV32Emulator(lite_img.xcod)
     emu_lite.write_u(0x40428, 1, 1)
     emu_lite.write_u(0x14281, 14, 1)
@@ -123,9 +124,26 @@ def check_7_peq_18band_end_to_end(xcod_125: bytes, fot_125: bytes) -> dict:
         True,
     )[2]
     emu_lite.custom_hooks[0x2B0D8] = lambda e, _a: (e.ret(1), True)[1]
+    for bad_26 in (
+        bytes([HID_REPORT_ID, HID_OP_READ, 0x26, 0x00]),
+        bytes([HID_REPORT_ID, HID_OP_READ, 0x26, 0x01, 0x00]),
+        bytes([HID_REPORT_ID, HID_OP_READ, 0x26, 0x01, 0x02]),
+    ):
+        emu_lite.hid_replies.clear()
+        emu_lite.u.mem_write(0x64000, bad_26.ljust(64, b"\x00"))
+        emu_lite.run(FLASH + 0x0C048, stop=DONE, args=(0x64000, 64), seed_sentinels=True)
+        assert emu_lite.hid_replies == [], f"v2-lite 不得响应 HID 0x26 非 page=1 请求：{bad_26.hex()}"
+    emu_lite.hid_replies.clear()
     emu_lite.u.mem_write(0x64000, bytes([HID_REPORT_ID, HID_OP_READ, 0x26, 0x01, 0x01]).ljust(64, b"\x00"))
     emu_lite.run(FLASH + 0x0C048, stop=DONE, args=(0x64000, 64), seed_sentinels=True)
-    assert emu_lite.hid_replies == [], "v2-lite 不得响应 HID 0x26 page=1"
+    assert len(emu_lite.hid_replies) == 1, "v2-lite 应响应 HID 0x26 page=1 构建修订与精细音量能力帧"
+    lite_p1 = emu_lite.hid_replies[0]
+    exp_rev_le = struct.pack("<H", MANIFEST.v2_firmware_release.build_revision)
+    assert lite_p1[:6] == bytes([0x4B, 0x80, 0x26, 24, 0x21, 0x01])
+    assert lite_p1[4 + 11] == 0, "v2-lite p[11] 不得上报 18 段 PEQ"
+    assert lite_p1[4 + 12] == 0x02 and lite_p1[4 + 13] == 100
+    assert lite_p1[4 + 14 : 4 + 16] == exp_rev_le and lite_p1[4 + 16] == 1
+    assert lite_p1[4 + 17 : 4 + 24] == bytes(7)
     emu_lite.u.mem_write(0x38004, bytes([0x00, 0x1D, 0x3E, 0x07]))
     emu_lite.run(FLASH + 0x28176, stop=DONE, args=(0x38004, 4, 1), seed_sentinels=True)
     assert emu_lite.ble_notifications == [], "v2-lite 不得响应 F31 op 0x07"

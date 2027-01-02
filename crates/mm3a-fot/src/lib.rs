@@ -35,8 +35,9 @@ pub use layout::{
 };
 pub use manifest::{
     BaselineManifest, CodeCaveSpec, FirmwareVersionEntry, ForbiddenCommandSpec, NvramLayoutSpec,
-    NvramPeqExtLayoutSpec, RejectedFirmwareEntry, baseline_manifest, known_official_version,
-    match_rejected_firmware,
+    NvramPeqExtLayoutSpec, RejectedFirmwareEntry, V2FirmwareReleaseSpec, baseline_manifest,
+    bundled_v2_build_revision, bundled_v2_release_tag, bundled_v2_released_at,
+    known_official_version, match_rejected_firmware,
 };
 pub use ota::{
     BleFf15OtaMachine, OtaAction, OtaDeviceErrorCode, OtaMachineConfig, OtaMachineError,
@@ -106,6 +107,31 @@ mod tests {
             )
             .is_some()
         );
+    }
+
+    #[test]
+    fn builtin_bundles_share_manifest_v2_release_revision_and_tag() {
+        let manifest = baseline_manifest().unwrap();
+        let rev = bundled_v2_build_revision();
+        let tag = bundled_v2_release_tag();
+        let released_at = bundled_v2_released_at();
+
+        assert!(rev >= 1);
+        assert_eq!(rev, manifest.v2_firmware_release.build_revision);
+        assert_eq!(tag, manifest.v2_firmware_release.release_tag);
+        assert_eq!(released_at, manifest.v2_firmware_release.released_at);
+        assert_ne!(tag, "");
+        assert_ne!(released_at, "");
+
+        for profile in ["v2-lite", "v2-full", "v2-debug"] {
+            let bundle = builtin_patch_bundle(profile, false).unwrap();
+            assert_eq!(bundle.build_revision, rev, "{profile} build_revision 漂移");
+            assert_eq!(bundle.release_tag, tag, "{profile} release_tag 漂移");
+            assert_eq!(
+                bundle.released_at, released_at,
+                "{profile} released_at 漂移"
+            );
+        }
     }
 
     #[test]
@@ -492,6 +518,9 @@ mod tests {
         let spec = PatchBundleSpec {
             profile_id: "v2-lite".to_owned(),
             v2_profile_id: 1,
+            build_revision: 0,
+            release_tag: String::new(),
+            released_at: String::new(),
             baseline_sha256: baseline_sha.clone(),
             required_caves: vec!["C3".to_owned()],
             patches: v2_lite_module_a_chunks(),
@@ -548,6 +577,9 @@ mod tests {
         let valid_spec = PatchBundleSpec {
             profile_id: "v2-lite".to_owned(),
             v2_profile_id: 1,
+            build_revision: 0,
+            release_tag: String::new(),
+            released_at: String::new(),
             baseline_sha256: baseline_sha.clone(),
             required_caves: vec!["C3".to_owned()],
             patches: v2_lite_module_a_chunks(),

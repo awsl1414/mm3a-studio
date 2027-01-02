@@ -185,7 +185,9 @@ source_packet_f23_check:
     jr   t1
 .Lf23_get_chk:
     addi t4, t4, -1
-    snez t3, t4
+    beqz t4, .Lsp_len4                 /* op 0x01 (GET_INPUT_SOURCE), a5 == 4 */
+    addi t4, t4, -2
+    snez t3, t4                        /* op 0x03 (GET_BUILD_INFO), a5 == 4 */
     jr   t1
 .Lsp_f0:
     /* 1.2.5 反汇编实证（0x100278D0）：仅 op 0x01(特性表)/0x04(型号)/0x05(版本) 100% 纯只读 */

@@ -60,6 +60,7 @@ sources = [
 
 [anchors]
 planned = [
+  "hid_jt_26_status_snapshot",
   "pop_audio_i2s_reset_sr",
   "pop_spdif_prompt_exit",
   "pop_global_unmute_sync",

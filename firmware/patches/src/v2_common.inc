@@ -52,6 +52,22 @@
 .equ V2_COMPACT_CAP_PEQ_18,   0x10     /* GAIA F31 op 0x07 p[15] bit4 */
 .equ V2_COMPACT_CAP_FINE_VOL_100, 0x20 /* GAIA F31 op 0x07 p[15] bit5 */
 
+/* 单调构建修订号（由 build_patch.py 从 manifest.json v2FirmwareRelease.buildRevision 注入）与 F23 op 0x03 能力位 */
+#ifndef V2_BUILD_REV
+#error "V2_BUILD_REV must be injected by build_patch.py from firmware/baselines/manifest.json"
+#endif
+.equ V2_COMPAT_PEQ_18BAND,    0x01
+.equ V2_COMPAT_FINE_VOL_100,  0x02
+.equ V2_COMPAT_DEBUG_AGENT,   0x04
+#ifdef V2_ENABLE_DEBUG
+.equ V2_BUILD_COMPAT_FLAGS,   (V2_COMPAT_PEQ_18BAND | V2_COMPAT_FINE_VOL_100 | V2_COMPAT_DEBUG_AGENT)
+#elif defined(V2_ENABLE_FULL)
+.equ V2_BUILD_COMPAT_FLAGS,   (V2_COMPAT_PEQ_18BAND | V2_COMPAT_FINE_VOL_100)
+#else
+.equ V2_BUILD_COMPAT_FLAGS,   (V2_COMPAT_FINE_VOL_100)
+#endif
+.equ V2_BUILD_INFO_WORD,      (((V2_BUILD_COMPAT_FLAGS) << 24) | (((V2_BUILD_REV) & 0xFFFF) << 8) | ((V2_PROFILE_ID) & 0xFF))
+
 /* 0..100 精细主音量常量（0.50 dB/步，回滚安全双 NVRAM） */
 .equ V2_VOL_FINE_MAX,         100
 .equ V2_VOL_FINE_NVRAM_KEY,   0xE0     /* Page 0 0xE0..0xE1: [vol_100, vol_100 ^ 0xA5] */

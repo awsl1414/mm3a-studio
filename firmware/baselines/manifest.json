@@ -29,6 +29,11 @@
     }
   },
   "currentPatchBaseline": "1.2.5",
+  "v2FirmwareRelease": {
+    "buildRevision": 2,
+    "releaseTag": "v2-r2",
+    "releasedAt": "2027-01-02"
+  },
   "firmwareVersions": [
     {
       "version": "1.2.3",

@@ -25,7 +25,7 @@ pub use autoeq::{
     AutoEqOptions, AutoEqSolution, FrPoint, TargetCurveProfile, solve_autoeq,
     solve_autoeq_with_target_points,
 };
-pub use capabilities::{DeviceCapabilities, FirmwareTrack};
+pub use capabilities::{DeviceCapabilities, FirmwareBuildInfo, FirmwareTrack};
 pub use constants::{ProtocolInfo, master_volume_range_db, master_volume_step_to_db};
 pub use dsp::{BiquadCoeffs, cascade_magnitude_db, recommended_pre_gain_db};
 pub use error::ProtocolError;

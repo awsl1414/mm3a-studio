@@ -185,6 +185,29 @@ class TestManifestLoader(unittest.TestCase):
         self.assertIn(0x3A, mf.forbidden_bytes())
         self.assertIn(0xF0, mf.forbidden_bytes())
         self.assertEqual(mf.nvram_layout.profile_ids, {1: "v2-lite", 2: "v2-full", 3: "v2-debug"})
+        self.assertGreaterEqual(mf.v2_firmware_release.build_revision, 1)
+        self.assertLessEqual(mf.v2_firmware_release.build_revision, 0xFFFF)
+        self.assertTrue(mf.v2_firmware_release.release_tag)
+        self.assertTrue(mf.v2_firmware_release.released_at)
+
+    def test_v2_firmware_release_validation(self) -> None:
+        raw_missing = copy.deepcopy(manifest_loader.load_manifest_raw())
+        raw_missing.pop("v2FirmwareRelease", None)
+        self.assertTrue(any("v2FirmwareRelease" in e for e in manifest_loader.validate_manifest_dict(raw_missing)))
+
+        for bad_rev in (0, -1, 65536, True, "2"):
+            raw = copy.deepcopy(manifest_loader.load_manifest_raw())
+            raw["v2FirmwareRelease"]["buildRevision"] = bad_rev
+            errors = manifest_loader.validate_manifest_dict(raw)
+            self.assertTrue(any("buildRevision" in e for e in errors), (bad_rev, errors))
+
+        raw_tag = copy.deepcopy(manifest_loader.load_manifest_raw())
+        raw_tag["v2FirmwareRelease"]["releaseTag"] = "   "
+        self.assertTrue(any("releaseTag" in e for e in manifest_loader.validate_manifest_dict(raw_tag)))
+
+        raw_date = copy.deepcopy(manifest_loader.load_manifest_raw())
+        raw_date["v2FirmwareRelease"]["releasedAt"] = ""
+        self.assertTrue(any("releasedAt" in e for e in manifest_loader.validate_manifest_dict(raw_date)))
 
     def test_overlapping_cave_rejected(self) -> None:
         raw = copy.deepcopy(manifest_loader.load_manifest_raw())
@@ -611,7 +634,13 @@ Idx Name              Size     VMA      Type
             prof = build_patch.load_profile(self.profiles_dir / f"{pname}.toml", self.manifest)
             with tempfile.TemporaryDirectory(prefix=f"mm3a_elf_ab_{pname}_") as td:
                 td_path = Path(td)
-                elf_path = build_patch._compile_asm_to_elf(prof, td_path, clang_bin, lld_bin)
+                elf_path = build_patch._compile_asm_to_elf(
+                    prof,
+                    td_path,
+                    clang_bin,
+                    lld_bin,
+                    build_revision=self.manifest.v2_firmware_release.build_revision,
+                )
                 direct_secs = build_patch._extract_elf32_alloc_sections(elf_path.read_bytes())
                 objcopy_secs = build_patch._extract_elf32_sections_via_objcopy(elf_path, td_path)
             return pname, direct_secs, objcopy_secs
@@ -656,6 +685,9 @@ Idx Name              Size     VMA      Type
             self.assertEqual(b1, b2, f"{pname} PatchBundleSpec 导出必须确定性一致")
             self.assertEqual(b1["profileId"], pname)
             self.assertEqual(b1["v2ProfileId"], expected_id)
+            self.assertEqual(b1["buildRevision"], self.manifest.v2_firmware_release.build_revision)
+            self.assertEqual(b1["releaseTag"], self.manifest.v2_firmware_release.release_tag)
+            self.assertEqual(b1["releasedAt"], self.manifest.v2_firmware_release.released_at)
             self.assertEqual(b1["baselineSha256"], self.manifest.baseline_version().sha256)
             self.assertFalse(b1["enableXresSilentPack"])
             self.assertGreaterEqual(len(b1["patches"]), 41)

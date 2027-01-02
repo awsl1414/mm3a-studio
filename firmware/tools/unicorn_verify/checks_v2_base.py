@@ -17,6 +17,7 @@ from .rom_stubs import (
     HID_OP_READ,
     HID_OP_WRITE,
     HID_REPORT_ID,
+    MANIFEST,
     S0,
     S1,
     T1,
@@ -237,7 +238,29 @@ def _case_u02_module_b_hid_and_flash(xcod: bytes, is_full: bool, profile_id: int
         f"MODE=6 下重复下发 HID 0x2D USB 必须保持幂等：{emu.read_u(0x4E4C0)}"
     )
 
+    expected_build_rev = MANIFEST.v2_firmware_release.build_revision
+    expected_build_rev_le = struct.pack("<H", expected_build_rev)
     extra: dict[str, object] = {}
+    if not is_full:
+        # v2-lite 向后兼容不变量：严格拒收 HID 0x26 page=0 / page>=2 / len!=1 / SET，避免旧版 Studio 误判为 v2-full
+        for bad_26 in (
+            bytes([HID_REPORT_ID, HID_OP_READ, 0x26, 0x00]),
+            bytes([HID_REPORT_ID, HID_OP_READ, 0x26, 0x01, 0x00]),
+            bytes([HID_REPORT_ID, HID_OP_READ, 0x26, 0x01, 0x02]),
+            bytes([HID_REPORT_ID, HID_OP_READ, 0x26, 0x02, 0x01, 0x00]),
+            bytes([HID_REPORT_ID, HID_OP_WRITE, 0x26, 0x01, 0x01]),
+        ):
+            r_bad_26, _ = send_hid(bad_26)
+            assert r_bad_26 is None, f"v2-lite 必须忽略非 page=1 的 HID 0x26：{bad_26.hex()}"
+        # v2-lite HID 0x26 page=1 返回精确的 24 B 载荷：p[12]=0x02, p[13]=100, p[14..16]=V2_BUILD_REV, p[16]=1
+        r26_lite_p1, _ = send_hid(bytes([HID_REPORT_ID, HID_OP_READ, 0x26, 0x01, 0x01]))
+        assert r26_lite_p1 is not None and r26_lite_p1[:6] == bytes([0x4B, 0x80, 0x26, 24, 0x21, 0x01])
+        assert r26_lite_p1[4 + 2 : 4 + 12] == bytes(10)
+        assert r26_lite_p1[4 + 12] == 0x02 and r26_lite_p1[4 + 13] == 100
+        assert r26_lite_p1[4 + 14 : 4 + 16] == expected_build_rev_le
+        assert r26_lite_p1[4 + 16] == profile_id == 1
+        assert r26_lite_p1[4 + 17 : 4 + 24] == bytes(7)
+        extra["hid_26_lite_p1_rev"] = expected_build_rev
     if is_full:
         # HID 0x39 AUTO_SLEEP（SET 1 -> GET 4B 80 39 01 01）
         emu.calls.clear()
@@ -288,6 +311,11 @@ def _case_u02_module_b_hid_and_flash(xcod: bytes, is_full: bool, profile_id: int
         assert struct.unpack_from("<HHHBB", r26_p1, 6) == (0x1234, 0xFE10, 0x5678, 10, 0x02)
         assert r26_p1[14] == 1  # bt_conn_state (非桩化 0x1005D9BE 真值: 0=未连, 1=已连)
         assert r26_p1[15] == 18 and r26_p1[16] == 0x03 and r26_p1[17] == 100  # max_peq_bands=18, CAP_PEQ_18BAND|CAP_FINE_VOL_100, vol_max=100
+        assert r26_p1[18:20] == expected_build_rev_le, (
+            f"HID 0x26 page=1 p[14..16] build_rev 异常：{r26_p1[18:20].hex()}"
+        )
+        assert r26_p1[20] == profile_id, f"HID 0x26 page=1 p[16] profile_id 异常：{r26_p1[20]}"
+        assert r26_p1[21:28] == bytes(7), f"HID 0x26 page=1 p[17..24] 应全零：{r26_p1[21:28].hex()}"
         extra = {
             "hid_39_get": r39[:5].hex(),
             "hid_2e_off": r2e_off[:6].hex(),
@@ -649,6 +677,12 @@ def _case_u04_guard_v2_and_gaia_f31(xcod: bytes, is_full: bool, profile_id: int)
     assert emu.run(FLASH + 0x22648, stop=DONE) == 0, "AUX 下 Classic classic_guard 必须拦截"
     assert att_write(0x11, b"\x01\x00") == 0, "TX CCCD 订阅必须放行"
     assert att_write(0x12, bytes.fromhex("001d2e01")) == 0, "F23 GET 必须放行"
+    assert att_write(0x12, bytes.fromhex("001d2e03")) == 0, "F23 op 0x03 (GET_BUILD_INFO) 背景态必须放行"
+    assert att_write(0x12, bytes.fromhex("001d2e0300")) == 8, "F23 op 0x03 带尾随载荷必须在背景态拦截"
+    if is_full:
+        assert source_pkt_check(bytes.fromhex("001d2e03")) == 0
+        assert source_pkt_check(bytes.fromhex("001d2e0300")) == 1
+        assert source_pkt_check(bytes.fromhex("001d3c03")) == 1, "F30 不得放行 op 0x03"
     # 严格 4 字节只读 GAIA F0 CORE：op ∈ {0x01, 0x04, 0x05} 放行（v2-lite 与 v2-full+ 一致）
     f0_allowed = (
         bytes.fromhex("001d0001"),  # GET_SUPPORTED_FEATURES (ROM 23 B)
@@ -714,6 +748,44 @@ def _case_u04_guard_v2_and_gaia_f31(xcod: bytes, is_full: bool, profile_id: int)
         assert len(emu_g.ble_notifications) == 1, f"GAIA {pdu.hex()} 未返回单帧通知：{emu_g.ble_notifications}"
         return emu_g.ble_notifications[0]
 
+    # 1b) 全三档共享 F23 op 0x03 (GET_BUILD_INFO)：BLE(s2=1) + Classic SPP(s2=0)，BT 态 + 非 BT 背景态 + 拒尾随字节
+    emu_spp = RV32Emulator(xcod)
+    spp_replies: list[bytes] = []
+    emu_spp.custom_hooks[FLASH + 0x27850] = lambda e, _a: (
+        spp_replies.append(bytes(e.u.mem_read(e.u.reg_read(A0), e.u.reg_read(A1)))),
+        e.ret(0),
+        True,
+    )[2]
+
+    def send_gaia_spp(pdu: bytes) -> bytes:
+        spp_replies.clear()
+        emu_spp.u.mem_write(0x38004, pdu)
+        emu_spp.run(FLASH + 0x28176, stop=DONE, args=(0x38004, len(pdu) - 4, 0), seed_sentinels=True)
+        assert len(spp_replies) == 1, f"SPP GAIA {pdu.hex()} 未返回单帧通知：{spp_replies}"
+        return spp_replies[0]
+
+    expected_build_rev = MANIFEST.v2_firmware_release.build_revision
+    expected_compat = {1: 0x02, 2: 0x03, 3: 0x07}[profile_id]
+    expected_bi_payload = bytes([profile_id]) + struct.pack("<H", expected_build_rev) + bytes([expected_compat])
+    for mode_v, src_v in ((4, 0), (7, 2), (19, 0)):
+        emu_g.write_u(0x4E4C0, mode_v, 1)
+        emu_g.write_u(0x4E557, src_v, 1)
+        emu_g.calls.clear()
+        rsp_ble_bi = send_gaia_raw(bytes.fromhex("001d2e03"))
+        assert rsp_ble_bi == bytes.fromhex("001d2f03") + expected_bi_payload, (
+            f"BLE F23 op 0x03 (mode={mode_v}, src={src_v}) 异常：{rsp_ble_bi.hex()}"
+        )
+        emu_spp.write_u(0x4E4C0, mode_v, 1)
+        emu_spp.write_u(0x4E557, src_v, 1)
+        rsp_spp_bi = send_gaia_spp(bytes.fromhex("001d2e03"))
+        assert rsp_spp_bi == bytes.fromhex("ff040004001d2f03") + expected_bi_payload, (
+            f"SPP F23 op 0x03 (mode={mode_v}, src={src_v}) 异常：{rsp_spp_bi.hex()}"
+        )
+        assert not emu_g.calls.get("cm_write") and not emu_g.calls.get("cm_sync")
+        assert emu_g.read_u(0x4E4C0) == mode_v and emu_g.read_u(0x4E557) == src_v
+    assert send_gaia_raw(bytes.fromhex("001d2e0300")) == bytes.fromhex("001d2f8305"), "BLE F23 op 0x03 必须拒绝尾随载荷"
+    assert send_gaia_spp(bytes.fromhex("001d2e0300")) == bytes.fromhex("ff040001001d2f8305"), "SPP F23 op 0x03 必须拒绝尾随载荷"
+
     # 1) 实证 F0 op 0x01 / 0x04 / 0x05 在非 BT MODE=19 下 100% 纯只读、零 Flash 写、零 MODE/SOURCE 篡改
     emu_g.write_u(0x4E4C0, 19, 1)
     emu_g.write_u(0x4E557, 1, 1)
@@ -759,6 +831,7 @@ def _case_u04_guard_v2_and_gaia_f31(xcod: bytes, is_full: bool, profile_id: int)
             emu.write_u(0x4E4C0, usb_mode, 1)
             emu.write_u(0x4E557, 1, 1)
             assert att_write(0x12, bytes.fromhex("001d2e01")) == 8, f"v2-lite USB MODE {usb_mode} 必须拦截 F23"
+            assert att_write(0x12, bytes.fromhex("001d2e03")) == 8, f"v2-lite USB MODE {usb_mode} 必须拦截 F23 op 0x03"
             for pdu in f0_allowed:
                 assert att_write(0x12, pdu) == 8, f"v2-lite USB MODE {usb_mode} 必须拦截 F0 {pdu.hex()}"
         return {
@@ -781,10 +854,13 @@ def _case_u04_guard_v2_and_gaia_f31(xcod: bytes, is_full: bool, profile_id: int)
         emu.write_u(0x4E557, 1, 1)
         emu.u.mem_write(0x2BBE0, fot_tool.encode_v2_cfg(fot_tool.V2Cfg(flags=0x00)))
         assert att_write(0x12, bytes.fromhex("001d3e07")) == 8, f"usb_keepalive_en=0 时 MODE {usb_mode} 应拒 F31"
+        assert att_write(0x12, bytes.fromhex("001d2e03")) == 8, f"usb_keepalive_en=0 时 MODE {usb_mode} 应拒 F23 op 0x03"
         for pdu in f0_allowed:
             assert att_write(0x12, pdu) == 8, f"usb_keepalive_en=0 时 MODE {usb_mode} 应拒 F0 {pdu.hex()}"
         emu.u.mem_write(0x2BBE0, fot_tool.encode_v2_cfg(fot_tool.V2Cfg(flags=0x20)))
         assert att_write(0x12, bytes.fromhex("001d3e07")) == 0, f"usb_keepalive_en=1 时 MODE {usb_mode} 应放行 F31"
+        assert att_write(0x12, bytes.fromhex("001d2e03")) == 0, f"usb_keepalive_en=1 时 MODE {usb_mode} 应放行 F23 op 0x03"
+        assert att_write(0x12, bytes.fromhex("001d2e0300")) == 8, f"usb_keepalive_en=1 时 MODE {usb_mode} 仍应拒带尾字节的 F23 op 0x03"
         for pdu in f0_allowed:
             assert att_write(0x12, pdu) == 0, f"usb_keepalive_en=1 时 MODE {usb_mode} 应放行 F0 {pdu.hex()}"
         for pdu in f0_denied:

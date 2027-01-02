@@ -8,18 +8,19 @@ use crate::constants::{
     BLE_GAIA_MAX_RX_LEN, BOOT_SOURCE_FOLLOW_LAST, COMPACT_CAP_PEQ_18BAND, COMPACT_LDAC_HIRES_BIT,
     COMPACT_SR_CODE_MASK, GAIA_ERR_IN_PROGRESS, GAIA_F5_ALL_BANDS_PAYLOAD_LEN,
     GAIA_F5_EXT_BANDS_PAYLOAD_LEN, GAIA_F5_INTERNAL_BAND_LEN,
-    GAIA_F5_SINGLE_BAND_APPLY_PAYLOAD_LEN, GAIA_F5_SINGLE_BAND_PAYLOAD_LEN, GAIA_F30_STATUS_TAG,
-    GAIA_F31_COMPACT_SNAPSHOT_PAYLOAD_LEN, GAIA_OP_CODE_MASK, GAIA_OP_ERROR_BIT,
-    GAIA_PDU_HEADER_LEN, GAIA_VENDOR_ID, HID_ACOUSTIC_SUBOP_LR_BALANCE,
-    HID_ACOUSTIC_SUBOP_MONO_DOWNMIX, HID_BOOT_CONFIG_RSP_LEN, HID_BT_CTRL_ACTION_CONFIRM,
-    HID_LED_CTRL_RSP_LEN, HID_LR_BALANCE_RSP_LEN, HID_MONO_DOWNMIX_RSP_LEN,
-    HID_SLEEP_TIMEOUT_RSP_LEN, HID_VU_TELEMETRY_V21_RSP_LEN, MASTER_VOL_MAX_FINE, PEQ_BAND_COUNT,
-    PEQ_BAND_COUNT_MAX, PEQ_BAND_EXT_COUNT, PEQ_BAND_MAX_INDEX, PEQ_BAND_MAX_INDEX_EXT,
-    PEQ_FREQ_MAX_HZ, PEQ_FREQ_MIN_HZ, PEQ_GAIN_MAX_DB, PEQ_GAIN_MIN_DB, PEQ_Q_MAX, PEQ_Q_MIN,
-    PROMPT_TONE_VOLUME_MAX, Q12_SCALE_F32, Q12_SCALE_F64, RFCOMM_GAIA_FLAGS_ZERO,
-    RFCOMM_GAIA_MAX_LEN, RFCOMM_GAIA_MIN_FRAME_LEN, RFCOMM_GAIA_SOF, RFCOMM_GAIA_VER_3,
-    RFCOMM_GAIA_VER_4, SIXTIETH_DB_SCALE_F64, SLEEP_TIMEOUT_MAX_SEC, SLEEP_TIMEOUT_MIN_SEC,
-    V2_PROFILE_ID_DEBUG, V2_PROFILE_ID_FULL, V2_PROFILE_ID_LITE, V2_SNAPSHOT_PAGE0_MAGIC,
+    GAIA_F5_SINGLE_BAND_APPLY_PAYLOAD_LEN, GAIA_F5_SINGLE_BAND_PAYLOAD_LEN,
+    GAIA_F23_BUILD_INFO_RSP_LEN, GAIA_F30_STATUS_TAG, GAIA_F31_COMPACT_SNAPSHOT_PAYLOAD_LEN,
+    GAIA_OP_CODE_MASK, GAIA_OP_ERROR_BIT, GAIA_PDU_HEADER_LEN, GAIA_VENDOR_ID,
+    HID_ACOUSTIC_SUBOP_LR_BALANCE, HID_ACOUSTIC_SUBOP_MONO_DOWNMIX, HID_BOOT_CONFIG_RSP_LEN,
+    HID_BT_CTRL_ACTION_CONFIRM, HID_LED_CTRL_RSP_LEN, HID_LR_BALANCE_RSP_LEN,
+    HID_MONO_DOWNMIX_RSP_LEN, HID_SLEEP_TIMEOUT_RSP_LEN, HID_VU_TELEMETRY_V21_RSP_LEN,
+    MASTER_VOL_MAX_FINE, PEQ_BAND_COUNT, PEQ_BAND_COUNT_MAX, PEQ_BAND_EXT_COUNT,
+    PEQ_BAND_MAX_INDEX, PEQ_BAND_MAX_INDEX_EXT, PEQ_FREQ_MAX_HZ, PEQ_FREQ_MIN_HZ, PEQ_GAIN_MAX_DB,
+    PEQ_GAIN_MIN_DB, PEQ_Q_MAX, PEQ_Q_MIN, PROMPT_TONE_VOLUME_MAX, Q12_SCALE_F32, Q12_SCALE_F64,
+    RFCOMM_GAIA_FLAGS_ZERO, RFCOMM_GAIA_MAX_LEN, RFCOMM_GAIA_MIN_FRAME_LEN, RFCOMM_GAIA_SOF,
+    RFCOMM_GAIA_VER_3, RFCOMM_GAIA_VER_4, SIXTIETH_DB_SCALE_F64, SLEEP_TIMEOUT_MAX_SEC,
+    SLEEP_TIMEOUT_MIN_SEC, V2_PROFILE_ID_DEBUG, V2_PROFILE_ID_FULL, V2_PROFILE_ID_LITE,
+    V2_SNAPSHOT_PAGE0_MAGIC,
 };
 use crate::error::ProtocolError;
 use crate::hid::{
@@ -32,9 +33,9 @@ use crate::nvram::{
 };
 use crate::pregain::{encode_pre_gain_sixtieth_strict, sixtieth_db_to_db};
 use crate::types::{
-    BootConfig, DeviceSnapshot, EqPreset, FilterType, FirmwareTrack, InputSource, LedConfig,
-    LedMode, PeqBand, PersistenceMode, SleepConfig, StereoVuTelemetry, VolumeCommand,
-    sample_rate_from_sys52,
+    BootConfig, DeviceSnapshot, EqPreset, FilterType, FirmwareBuildInfo, FirmwareTrack,
+    InputSource, LedConfig, LedMode, PeqBand, PersistenceMode, SleepConfig, StereoVuTelemetry,
+    VolumeCommand, sample_rate_from_sys52,
 };
 use crate::volume_wire::{
     encode_volume_command_payload, validate_compact_snapshot_vol, validate_master_vol_get_triplet,
@@ -63,6 +64,7 @@ pub mod gaia_ops {
 
     pub const F23_GET_INPUT_SOURCE: u8 = 0x01;
     pub const F23_SET_INPUT_SOURCE: u8 = 0x02;
+    pub const F23_GET_BUILD_INFO: u8 = 0x03;
 
     pub const F24_POWER_OFF: u8 = 0x01;
     pub const F24_POWER_OFF_CONFIRM_ARG: u8 = 0x01;
@@ -788,6 +790,11 @@ pub fn f23_set_input_source(source: InputSource) -> Vec<u8> {
     )
 }
 
+/// 编码 `BLE/SPP GAIA F23 op 0x03`（`GET_BUILD_INFO`，`00 1D 2E 03`，4 B）只读固件构建信息查询请求。
+pub fn f23_get_build_info() -> Vec<u8> {
+    fixed_request(GaiaFeature::AudioResource, gaia_ops::F23_GET_BUILD_INFO)
+}
+
 fn check_f23_error_and_header(pdu: &GaiaPdu) -> Result<(), ProtocolError> {
     if pdu.feature_byte != GaiaFeature::AudioResource.response_byte() {
         return Err(ProtocolError::InvalidGaiaPdu {
@@ -859,6 +866,49 @@ pub fn decode_f23_set_input_source_response(
             ),
         }),
     }
+}
+
+/// 解码 `BLE/SPP GAIA F23 op 0x03`（`GET_BUILD_INFO`）4 字节响应：
+/// `[profile_id(1=lite,2=full,3=debug), build_rev_lo, build_rev_hi, compat_flags]`。
+pub fn decode_f23_build_info_response(bytes: &[u8]) -> Result<FirmwareBuildInfo, ProtocolError> {
+    let pdu = GaiaPdu::decode_ble(bytes)?;
+    check_f23_error_and_header(&pdu)?;
+    if pdu.op != gaia_ops::F23_GET_BUILD_INFO {
+        return Err(ProtocolError::InvalidGaiaPdu {
+            reason: format!("非预期的 F23 GET_BUILD_INFO 操作码 0x{:02X}", pdu.op),
+        });
+    }
+    if pdu.payload.len() != GAIA_F23_BUILD_INFO_RSP_LEN {
+        return Err(ProtocolError::InvalidGaiaPdu {
+            reason: format!(
+                "F23 GET_BUILD_INFO 响应载荷长度非法（期望 {GAIA_F23_BUILD_INFO_RSP_LEN} 字节，实际 {} 字节）",
+                pdu.payload.len()
+            ),
+        });
+    }
+    let track = match pdu.payload[0] {
+        V2_PROFILE_ID_LITE => FirmwareTrack::V2Lite,
+        V2_PROFILE_ID_FULL => FirmwareTrack::V2Full,
+        V2_PROFILE_ID_DEBUG => FirmwareTrack::V2Debug,
+        other => {
+            return Err(ProtocolError::InvalidEnumValue {
+                kind: "v2_profile_id",
+                value: other,
+            });
+        }
+    };
+    let build_revision = u16::from_le_bytes([pdu.payload[1], pdu.payload[2]]);
+    if build_revision == 0 {
+        return Err(ProtocolError::InvalidParameter {
+            field: "build_revision",
+            reason: "F23 GET_BUILD_INFO 返回了非法的 build_revision=0".to_owned(),
+        });
+    }
+    Ok(FirmwareBuildInfo {
+        track,
+        build_revision,
+        compat_flags: pdu.payload[3],
+    })
 }
 
 pub fn f24_power_off() -> Vec<u8> {

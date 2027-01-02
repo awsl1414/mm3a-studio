@@ -112,9 +112,18 @@ pub struct NvramPeqExtLayoutSpec {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct V2FirmwareReleaseSpec {
+    pub build_revision: u16,
+    pub release_tag: String,
+    pub released_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct BaselineManifest {
     pub schema_version: u32,
     pub current_patch_baseline: String,
+    pub v2_firmware_release: V2FirmwareReleaseSpec,
     pub product: BaselineProduct,
     pub firmware_versions: Vec<FirmwareVersionEntry>,
     pub rejected_firmware_entries: Vec<RejectedFirmwareEntry>,
@@ -201,6 +210,20 @@ fn load_and_verify_manifest() -> Result<BaselineManifest, FotError> {
         });
     }
 
+    if manifest.v2_firmware_release.build_revision == 0
+        || manifest.v2_firmware_release.release_tag.trim().is_empty()
+        || manifest.v2_firmware_release.released_at.trim().is_empty()
+    {
+        return Err(FotError::ManifestError {
+            reason: format!(
+                "v2FirmwareRelease 字段非法：buildRevision={} releaseTag={:?} releasedAt={:?}",
+                manifest.v2_firmware_release.build_revision,
+                manifest.v2_firmware_release.release_tag,
+                manifest.v2_firmware_release.released_at,
+            ),
+        });
+    }
+
     if manifest.code_caves.len() != EXPECTED_CODE_CAVE_COUNT {
         return Err(FotError::ManifestError {
             reason: format!(
@@ -271,4 +294,19 @@ pub fn match_rejected_firmware(sha256: &str) -> Option<&'static RejectedFirmware
         .rejected_firmware_entries
         .iter()
         .find(|entry| entry.sha256.eq_ignore_ascii_case(sha256))
+}
+
+/// 返回随 `mm3a-fot` 内嵌的统一自定义固件 `v2` 单调构建修订号（`manifest.json` SSOT）。
+pub fn bundled_v2_build_revision() -> u16 {
+    baseline_manifest().map_or(0, |m| m.v2_firmware_release.build_revision)
+}
+
+/// 返回随 `mm3a-fot` 内嵌的统一自定义固件 `v2` 发布标签（如 `"v2-r2"`）。
+pub fn bundled_v2_release_tag() -> &'static str {
+    baseline_manifest().map_or("", |m| m.v2_firmware_release.release_tag.as_str())
+}
+
+/// 返回随 `mm3a-fot` 内嵌的统一自定义固件 `v2` 发布日期（如 `"2027-01-02"`）。
+pub fn bundled_v2_released_at() -> &'static str {
+    baseline_manifest().map_or("", |m| m.v2_firmware_release.released_at.as_str())
 }

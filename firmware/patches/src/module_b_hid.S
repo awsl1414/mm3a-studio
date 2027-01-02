@@ -4,6 +4,13 @@
 .section .hook_00c094, "ax"
     j    v2_hid_low_dispatch
 
+.section .hook_00c0cc, "a"
+#ifdef V2_ENABLE_FULL
+    .word v2_hid_26_status_snap
+#else
+    .word v2_hid_26_lite_p1
+#endif
+
 #ifdef V2_ENABLE_FULL
 .section .hook_00c076, "ax"
     j    v2_hid_hi_dispatch
@@ -13,9 +20,6 @@
 
 .section .hook_00c0c8, "a"
     .word v2_hid_25_led_ctrl
-
-.section .hook_00c0cc, "a"
-    .word v2_hid_26_status_snap
 
 .section .hook_00c0d8, "a"
     .word v2_hid_29_boot_cfg
@@ -256,4 +260,31 @@ v2_hid_2e_off_timer_fix:
     divu a5, a5, a4
     sb   a5, 5(sp)
     c.j  .Lhid_snd
+#else
+/* v2-lite 专属 HID 0x26 page=1 只读能力与构建修订号上报：
+ * 严格拒收 page=0 / len!=1 / page>=2 / SET，保证旧版 Studio 不会将 v2-lite 误识别为 v2-full。
+ */
+.globl v2_hid_26_lite_p1
+v2_hid_26_lite_p1:
+    c.jal v2_hid_chk_s2
+    lbu  a5, 1(s0)
+    li   a4, 0x80
+    bne  a5, a4, .Lhid_ret
+    lbu  a4, 3(s0)
+    c.addi a4, -1
+    c.bnez a4, .Lhid_ret
+    lbu  a4, 4(s0)
+    c.addi a4, -1
+    c.bnez a4, .Lhid_ret
+    li   a4, 0x1826804B                /* sp[0..3] = {0x4B, 0x80, 0x26, 24} */
+    c.swsp a4, 0(sp)
+    li   a4, (1 << 8) | V2_SNAPSHOT_MAGIC_P1
+    sh   a4, 4(sp)                     /* p[0]=0x21, p[1]=0x01 */
+    li   a4, (V2_VOL_FINE_MAX << 8) | V2_CAP_FINE_VOL_100
+    sh   a4, 16(sp)                    /* p[12]=0x02 (FINE_VOL_100), p[13]=100 */
+    li   a4, V2_BUILD_REV
+    sh   a4, 18(sp)                    /* p[14..15]=V2_BUILD_REV (u16 LE) */
+    c.li a4, V2_PROFILE_ID
+    sb   a4, 20(sp)                    /* p[16]=1 (v2-lite) */
+    j    stock_hid_send
 #endif

@@ -277,13 +277,17 @@ v2_usb_exit_vol_sync:
 
 #ifdef V2_ENABLE_FULL
 .section .cave_c23_helpers, "ax"
-/* 6. HID 0x26 page=1 能力位与动态 VOL_MAX 填充助手（移入 C23 释放 C5 20 B 余量） */
+/* 6. HID 0x26 page=1 能力位、动态 VOL_MAX 与单调构建修订号填充助手（移入 C23 释放 C5 余量） */
 .globl v2_hid26_p1_caps
 v2_hid26_p1_caps:
     c.li a4, V2_PEQ_MAX_BANDS
     sb   a4, 15(sp)
     c.li a4, V2_CAP_PEQ_18BAND | V2_CAP_FINE_VOL_100
     sb   a4, 16(sp)
+    li   a4, V2_BUILD_REV
+    sh   a4, 18(sp)                    /* p[14..15] = V2_BUILD_REV (u16 LE) */
+    c.li a4, V2_PROFILE_ID
+    sb   a4, 20(sp)                    /* p[16] = V2_PROFILE_ID (2=full, 3=debug) */
     addi a0, sp, 15
     j    v2_read_vol_max_at_a0_plus_2
 #endif

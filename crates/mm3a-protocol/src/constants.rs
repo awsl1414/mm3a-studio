@@ -227,6 +227,14 @@ pub const COMPACT_LDAC_HIRES_BIT: u8 = 0x80;
 pub const HID_CAP_PEQ_18BAND: u16 = 0x0001;
 /// `HID 0x26 page=1` 扩展能力位图低字节 `p[12]` 中 `0..=100` 精细主音量能力位（bit 1，精确上限位于 `p[13]`）。
 pub const HID_CAP_FINE_VOL_100: u8 = 0x02;
+/// `BLE GAIA F23 op 0x03`（`GET_BUILD_INFO`）响应载荷长度（`[profile_id, rev_lo, rev_hi, compat_flags]`）。
+pub const GAIA_F23_BUILD_INFO_RSP_LEN: usize = 4;
+/// `FirmwareBuildInfo.compat_flags` 位 0：支持对称 18 段硬件 PEQ（`v2-full` / `v2-debug`）。
+pub const V2_COMPAT_FLAG_PEQ_18BAND: u8 = 0x01;
+/// `FirmwareBuildInfo.compat_flags` 位 1：支持 `0..=100` 精细主音量（`v2-lite` / `v2-full` / `v2-debug`）。
+pub const V2_COMPAT_FLAG_FINE_VOL_100: u8 = 0x02;
+/// `FirmwareBuildInfo.compat_flags` 位 2：支持按需只读诊断代理（`v2-debug`）。
+pub const V2_COMPAT_FLAG_DEBUG_AGENT: u8 = 0x04;
 
 /// BLE FOTA GATT 服务 UUID（`0000FF12-...`）。
 pub const OTA_SERVICE_UUID: &str = "0000FF12-0000-1000-8000-00805F9B34FB";

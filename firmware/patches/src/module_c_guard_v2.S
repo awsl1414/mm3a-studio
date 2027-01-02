@@ -20,11 +20,11 @@ v2_bg_packet_allowlist:
 
     lbu  t3, 2(a4)
     lbu  t4, 3(a4)
-    beqz t3, .Lf0                      /* F0 CORE (0x00): 仅放行 4 B op ∈ {0x01, 0x04, 0x05} */
+    beqz t3, .Lto_f0                   /* F0 CORE (0x00) -> 转发至 C6 尾部校验 */
     addi t3, t3, -0x0A                 /* F5 (0x0A) -> 转发至 C3 尾部的 F5 校验 */
     beqz t3, .Lto_f5
-    addi t3, t3, -0x24                 /* F23 (0x2E) */
-    beqz t3, .Lf23
+    addi t3, t3, -0x24                 /* F23 (0x2E) -> 转发至 C19 尾部校验 (op 1/2/3) */
+    beqz t3, .Lto_f23
     addi t3, t3, -0x0E                 /* F30 (0x3C) */
     beqz t3, .Lf30
     addi t3, t3, -0x02                 /* F31 (0x3E) */
@@ -42,25 +42,25 @@ v2_bg_packet_allowlist:
     xori t3, t3, 1
     jr   t1
 
-.Lf0:
-    /* 1.2.5 反汇编实证（0x100278D0）：仅 op 0x01(特性表)/0x04(型号)/0x05(版本) 100% 纯只读 */
-    addi t4, t4, -1
-    beqz t4, .Llen4
-    addi t4, t4, -3
-    sltiu t3, t4, 2
-    bnez t3, .Llen4
-.Ldeny:
-    li   t3, 1
-    jr   t1
+.Lto_f0:
+    j    v2_bg_allowlist_f0
 
 .Lto_f5:
     j    v2_bg_allowlist_f5
 
-.Lf23:
-    li   t3, 5
-    j    .Lf_pair
+.Lto_f23:
+    j    v2_bg_allowlist_f23
+
+.globl v2_bg_deny
+v2_bg_deny:
+.Ldeny:
+    li   t3, 1
+    jr   t1
+
 .Lf30:
     li   t3, 2
+.globl v2_bg_f_pair
+v2_bg_f_pair:
 .Lf_pair:
     addi t4, t4, -1
     beqz t4, .Llen4
@@ -71,8 +71,35 @@ v2_bg_packet_allowlist:
     lbu  t4, 4(a4)
     sltu t3, t4, t3
     c.j  .Lxori_ret
+.globl v2_bg_len4
+v2_bg_len4:
 .Llen4:
     addi t3, a5, -4
     snez t3, t3
     jr   t1
+
+.section .cave_c6_helpers, "ax"
+/* 1.2.5 反汇编实证（0x100278D0）：F0 仅 op 0x01(特性表)/0x04(型号)/0x05(版本) 100% 纯只读（落 C6 释放 C4 余量） */
+.globl v2_bg_allowlist_f0
+v2_bg_allowlist_f0:
+    addi t4, t4, -1
+    beqz t4, 1f
+    addi t4, t4, -3
+    sltiu t3, t4, 2
+    bnez t3, 1f
+    j    v2_bg_deny
+1:
+    j    v2_bg_len4
+
+.section .cave_c19_full, "ax"
+/* F23 非 BT 背景态白名单：放行严格 4 B op 0x01/0x03 与 5 B op 0x02 (arg<5)（落 C19 保持 C4/C6/C19 均 >= 8 B 余量） */
+.globl v2_bg_allowlist_f23
+v2_bg_allowlist_f23:
+    addi t4, t4, -3
+    beqz t4, 1f
+    addi t4, t4, 3
+    li   t3, 5
+    j    v2_bg_f_pair
+1:
+    j    v2_bg_len4
 #endif

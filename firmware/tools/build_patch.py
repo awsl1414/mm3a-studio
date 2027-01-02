@@ -474,6 +474,7 @@ def _compute_asm_cache_key(
         "clangVersion": _get_tool_version(clang_bin),
         "lldVersion": _get_tool_version(lld_bin),
         "profileId": profile.profile_id,
+        "v2BuildRevision": manifest.v2_firmware_release.build_revision,
         "requiredCaves": list(profile.required_caves),
         "defines": list(asm.defines),
         "linkerScript": [str(asm.linker_script), _file_sha256(asm.linker_script)],
@@ -567,15 +568,20 @@ def _compile_asm_to_elf(
     td_path: Path,
     clang_bin: str,
     lld_bin: str,
+    *,
+    build_revision: int,
 ) -> Path:
     """并发调用 clang -c 汇编各独立 .S 文件，并按确定性源码顺序调用 ld.lld 链接为 ELF32。"""
     assert profile.asm is not None
     asm = profile.asm
+    if isinstance(build_revision, bool) or not (1 <= build_revision <= 0xFFFF):
+        raise ValueError(f"非法的 V2_BUILD_REV：{build_revision!r}（期望 1..=65535）")
     common_flags: list[str] = [clang_bin, *RV32_CLANG_TARGET_ARGS]
     for inc in asm.include_dirs:
         common_flags.extend(["-I", str(inc)])
     for define in asm.defines:
         common_flags.append(f"-D{define}")
+    common_flags.append(f"-DV2_BUILD_REV={build_revision}")
 
     def _assemble_one(item: tuple[int, Path]) -> tuple[int, str]:
         idx, src_path = item
@@ -646,7 +652,13 @@ def compile_asm_patches(
 
     with tempfile.TemporaryDirectory(prefix=f"mm3a_{profile.profile_id}_") as td:
         td_path = Path(td)
-        elf_path = _compile_asm_to_elf(profile, td_path, clang_bin, lld_bin)
+        elf_path = _compile_asm_to_elf(
+            profile,
+            td_path,
+            clang_bin,
+            lld_bin,
+            build_revision=manifest.v2_firmware_release.build_revision,
+        )
         sections = _extract_elf32_alloc_sections(elf_path.read_bytes())
 
         for sec_name, sec_size, sec_vma, blob in sections:
@@ -895,10 +907,14 @@ def export_patch_bundle(
         profile, manifest, compile_asm=True, use_cache=use_cache
     )
 
+    v2_rel = manifest.v2_firmware_release
     return {
         "schemaVersion": PATCH_BUNDLE_SCHEMA_VERSION,
         "profileId": profile.profile_id,
         "v2ProfileId": profile.v2_profile_id,
+        "buildRevision": v2_rel.build_revision,
+        "releaseTag": v2_rel.release_tag,
+        "releasedAt": v2_rel.released_at,
         "baselineVersion": profile.baseline_version,
         "baselineSha256": ver.sha256,
         "requiredCaves": list(profile.required_caves),
@@ -1343,10 +1359,14 @@ def build_patched_fot(
     if rebuilt_img.xcod != new_xcod_bytes:
         raise RuntimeError("重打包回读自检失败：解出的 XCOD 与补丁字节不一致")
 
+    v2_rel = manifest.v2_firmware_release
     audit = {
         "schemaVersion": 1,
         "profileId": profile.profile_id,
         "v2ProfileId": profile.v2_profile_id,
+        "buildRevision": v2_rel.build_revision,
+        "releaseTag": v2_rel.release_tag,
+        "releasedAt": v2_rel.released_at,
         "inheritanceChain": list(profile.inheritance_chain),
         "baselineVersion": profile.baseline_version,
         "baselineSha256": baseline_img.fot_sha256,

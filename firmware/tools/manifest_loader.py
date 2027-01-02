@@ -80,6 +80,13 @@ def parse_hex_bytes(value: str, field_name: str = "hexBytes") -> bytes:
 
 
 @dataclass(frozen=True)
+class V2FirmwareRelease:
+    build_revision: int
+    release_tag: str
+    released_at: str
+
+
+@dataclass(frozen=True)
 class FirmwareVersion:
     version: str
     catalog_name: str
@@ -231,6 +238,7 @@ class FirmwareManifest:
     cdn_base: str
     endpoints: dict[str, str]
     current_patch_baseline: str
+    v2_firmware_release: V2FirmwareRelease
     firmware_versions: tuple[FirmwareVersion, ...]
     rejected_entries: tuple[RejectedFirmwareEntry, ...]
     code_caves: tuple[CodeCave, ...]
@@ -370,6 +378,26 @@ def validate_manifest_dict(
     baseline = manifest.get("currentPatchBaseline")
     if baseline not in seen_versions:
         errors.append(f"currentPatchBaseline={baseline!r} 未出现在 firmwareVersions 中")
+
+    v2_rel = manifest.get("v2FirmwareRelease")
+    if not isinstance(v2_rel, dict):
+        errors.append("缺少 v2FirmwareRelease 对象")
+    else:
+        build_rev = v2_rel.get("buildRevision")
+        if (
+            isinstance(build_rev, bool)
+            or not isinstance(build_rev, int)
+            or not (1 <= build_rev <= 0xFFFF)
+        ):
+            errors.append(
+                f"v2FirmwareRelease.buildRevision 必须为 1..=65535 的整数，实际为 {build_rev!r}"
+            )
+        rel_tag = v2_rel.get("releaseTag")
+        if not isinstance(rel_tag, str) or not rel_tag.strip():
+            errors.append(f"v2FirmwareRelease.releaseTag 必须为非空字符串：{rel_tag!r}")
+        rel_at = v2_rel.get("releasedAt")
+        if not isinstance(rel_at, str) or not rel_at.strip():
+            errors.append(f"v2FirmwareRelease.releasedAt 必须为非空字符串：{rel_at!r}")
 
     seen_rejected_uuids: set[str] = set()
     for item in rejected:
@@ -905,6 +933,13 @@ def _build_manifest_object(raw: dict[str, Any], path: Path) -> FirmwareManifest:
         for item in raw.get("referenceAssets", [])
     )
 
+    v2_rel_raw = raw["v2FirmwareRelease"]
+    v2_firmware_release = V2FirmwareRelease(
+        build_revision=int(v2_rel_raw["buildRevision"]),
+        release_tag=str(v2_rel_raw["releaseTag"]),
+        released_at=str(v2_rel_raw["releasedAt"]),
+    )
+
     return FirmwareManifest(
         raw=raw,
         path=path,
@@ -920,6 +955,7 @@ def _build_manifest_object(raw: dict[str, Any], path: Path) -> FirmwareManifest:
         cdn_base=str(upstream["cdnBase"]),
         endpoints={str(k): str(v) for k, v in upstream["endpoints"].items()},
         current_patch_baseline=str(raw["currentPatchBaseline"]),
+        v2_firmware_release=v2_firmware_release,
         firmware_versions=versions,
         rejected_entries=rejected,
         code_caves=caves,

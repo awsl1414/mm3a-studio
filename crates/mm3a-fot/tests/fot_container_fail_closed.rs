@@ -214,6 +214,9 @@ fn offline_patcher_applies_silent_pack_and_enforces_security_gates() {
     let spec = PatchBundleSpec {
         profile_id: "v2-lite".to_owned(),
         v2_profile_id: 1,
+        build_revision: 0,
+        release_tag: String::new(),
+        released_at: String::new(),
         baseline_sha256: baseline_sha.clone(),
         required_caves: vec!["C3".to_owned()],
         patches: chunks,
@@ -339,6 +342,26 @@ fn xres_enforces_duplicate_name_count_and_hifi4_layout_parity() {
     ));
 }
 
+fn synthetic_bundle(
+    profile_id: &str,
+    v2_profile_id: u8,
+    baseline_sha256: String,
+    required_caves: Vec<String>,
+    patches: Vec<PatchChunk>,
+) -> PatchBundleSpec {
+    PatchBundleSpec {
+        profile_id: profile_id.to_owned(),
+        v2_profile_id,
+        build_revision: 0,
+        release_tag: String::new(),
+        released_at: String::new(),
+        baseline_sha256,
+        required_caves,
+        patches,
+        enable_xres_silent_pack: false,
+    }
+}
+
 #[test]
 fn patcher_enforces_cave_isolation_protected_regions_and_profile_tamper_detection() {
     use mm3a_fot::builtin_patch_bundle;
@@ -358,46 +381,43 @@ fn patcher_enforces_cave_isolation_protected_regions_and_profile_tamper_detectio
         patch_bytes: vec![1, 2, 3, 4],
     }];
     let stock_c7 = common::synthesize_patchable_stock_fot(&undeclared_cave_chunks);
-    let spec_undeclared = PatchBundleSpec {
-        profile_id: "v2-lite".to_owned(),
-        v2_profile_id: 1,
-        baseline_sha256: sha256_hex(&stock_c7),
-        required_caves: vec!["C1".to_owned()],
-        patches: undeclared_cave_chunks.clone(),
-        enable_xres_silent_pack: false,
-    };
+    let spec_undeclared = synthetic_bundle(
+        "v2-lite",
+        1,
+        sha256_hex(&stock_c7),
+        vec!["C1".to_owned()],
+        undeclared_cave_chunks.clone(),
+    );
     assert!(matches!(
         apply_patch_bundle(&stock_c7, &spec_undeclared),
         Err(FotError::PatchRejected { .. })
     ));
 
     // 2. v2-lite 即使显式声明 C16 或 v2-full 显式声明 C7 -> 档位隔离拒收。
-    let spec_lite_c16 = PatchBundleSpec {
-        profile_id: "v2-lite".to_owned(),
-        v2_profile_id: 1,
-        baseline_sha256: sha256_hex(&stock_c7),
-        required_caves: vec!["C16".to_owned()],
-        patches: vec![PatchChunk {
+    let spec_lite_c16 = synthetic_bundle(
+        "v2-lite",
+        1,
+        sha256_hex(&stock_c7),
+        vec!["C16".to_owned()],
+        vec![PatchChunk {
             id: "lite_touch_c16".to_owned(),
             xcod_offset: c16_off,
             expect_bytes: vec![0, 0, 0, 0],
             patch_bytes: vec![1, 2, 3, 4],
         }],
-        enable_xres_silent_pack: false,
-    };
+    );
     assert!(matches!(
         apply_patch_bundle(&stock_c7, &spec_lite_c16),
         Err(FotError::PatchRejected { .. })
     ));
 
-    let spec_full_c7 = PatchBundleSpec {
-        profile_id: "v2-full".to_owned(),
-        v2_profile_id: 2,
-        baseline_sha256: sha256_hex(&stock_c7),
-        required_caves: vec!["C7".to_owned()],
-        patches: undeclared_cave_chunks,
-        enable_xres_silent_pack: false,
-    };
+    let spec_full_c7 = synthetic_bundle(
+        "v2-full",
+        2,
+        sha256_hex(&stock_c7),
+        vec!["C7".to_owned()],
+        undeclared_cave_chunks,
+    );
     assert!(matches!(
         apply_patch_bundle(&stock_c7, &spec_full_c7),
         Err(FotError::PatchRejected { .. })
@@ -415,14 +435,13 @@ fn patcher_enforces_cave_isolation_protected_regions_and_profile_tamper_detectio
             patch_bytes: vec![0xAA, 0xBB],
         }];
         let stock_bad = common::synthesize_patchable_stock_fot(&chunks);
-        let spec_bad = PatchBundleSpec {
-            profile_id: "v2-full".to_owned(),
-            v2_profile_id: 2,
-            baseline_sha256: sha256_hex(&stock_bad),
-            required_caves: vec!["C3".to_owned()],
-            patches: chunks,
-            enable_xres_silent_pack: false,
-        };
+        let spec_bad = synthetic_bundle(
+            "v2-full",
+            2,
+            sha256_hex(&stock_bad),
+            vec!["C3".to_owned()],
+            chunks,
+        );
         assert!(matches!(
             apply_patch_bundle(&stock_bad, &spec_bad),
             Err(FotError::PatchRejected { .. })

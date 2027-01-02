@@ -17,6 +17,7 @@ use std::process::ExitCode;
 use mm3a_protocol::constants::{
     HID_CAP_PEQ_18BAND, HID_DEBUG_SUBOP_ACM_I2C_READ, HID_DEBUG_SUBOP_ACM_I2C_WRITE, HID_OP_READ,
     HID_SNAPSHOT_PAGE_STATUS, HID_SNAPSHOT_PAGE_VU, MASTER_VOL_MAX_FINE, MASTER_VOL_MAX_LEGACY,
+    V2_COMPAT_FLAG_FINE_VOL_100, V2_COMPAT_FLAG_PEQ_18BAND,
 };
 use mm3a_protocol::gaia::{self, gaia_ops};
 use mm3a_protocol::hid;
@@ -510,7 +511,8 @@ fn verify_responses() -> Result<usize, String> {
     }
     checked += 1;
 
-    let vu_p1 = hid::decode_vu_telemetry_response(require_bytes(&map, "hid_26_page1")?)
+    let hid_26_p1_raw = require_bytes(&map, "hid_26_page1")?;
+    let vu_p1 = hid::decode_vu_telemetry_response(hid_26_p1_raw)
         .map_err(|e| format!("hid_26_page1 解码失败: {e}"))?;
     let fine_vol_consistent = if max_vol == MASTER_VOL_MAX_FINE {
         vu_p1.supports_fine_vol_100()
@@ -526,6 +528,17 @@ fn verify_responses() -> Result<usize, String> {
         || !fine_vol_consistent
     {
         return Err(format!("hid_26_page1 字段不匹配: {vu_p1:?}"));
+    }
+    let build_info_p1 = hid::decode_hid26_p1_build_info(hid_26_p1_raw)
+        .map_err(|e| format!("hid_26_page1 build_info 解码失败: {e}"))?
+        .ok_or_else(|| "hid_26_page1 未上报非零 build_revision".to_owned())?;
+    if build_info_p1.track != FirmwareTrack::V2Full
+        || build_info_p1.build_revision < 2
+        || build_info_p1.compat_flags != (V2_COMPAT_FLAG_PEQ_18BAND | V2_COMPAT_FLAG_FINE_VOL_100)
+    {
+        return Err(format!(
+            "hid_26_page1 build_info 字段不匹配: {build_info_p1:?}"
+        ));
     }
     checked += 1;
 

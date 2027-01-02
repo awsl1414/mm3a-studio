@@ -50,6 +50,12 @@ audio_feature:
     or   a4, a4, a3
     sw   a4, 4(sp)                     /* sp[4..7] = 00 1D 2F op */
 
+    /* F23 op 0x03 (GET_BUILD_INFO) 为纯静态只读元数据，不依赖 SOURCE/MODE 切换稳态 */
+    addi a4, a5, -3
+    c.bnez a4, .Lf23_chk_src
+    j    v2_f23_get_build_info
+
+.Lf23_chk_src:
     /* 检查 SOURCE 与 MODE 一致性（USB source=1 允许 mode=6 或 19） */
     lui  t2, SYS_HI
     lbu  a2, SOURCE_LO(t2)
@@ -61,7 +67,7 @@ audio_feature:
     li   a4, 6
     beq  t3, a4, .Lf23_consistent
 .Lf23_chk_mode:
-    la   a4, gaia_source_modes
+    la   a4, source_to_mode
     add  a4, a4, a2
     lbu  a4, 0(a4)
     bne  t3, a4, .Lf23_err_inprog
@@ -89,7 +95,7 @@ audio_feature:
     /* 幂等护栏：目标输入源与当前 SOURCE 一致时保持原 MODE（对齐 HID 0x2D，避免 USB MODE 6 被回写 MODE 19 重启控制器） */
     mv   a4, t3
     beq  a3, a2, .Lf23_set_ack
-    la   a4, gaia_source_modes
+    la   a4, source_to_mode
     add  a4, a4, a3
     lbu  a4, 0(a4)                     /* target_mode */
 .Lf23_set_ack:
@@ -118,6 +124,8 @@ audio_feature:
     j    .Lf23_epilogue
 #endif
 
+.globl v2_f23_err_param
+v2_f23_err_param:
 .Lf23_err_param:
     li   a3, 5
     j    .Lf23_err
@@ -162,5 +170,19 @@ spp_guard:
 .Lspp_drop:
     ret
 
-gaia_source_modes:
-    .byte 4, 19, 7, 9, 8
+/* F23 op 0x03 (GET_BUILD_INFO) 全三档共享只读构建信息，落 M5 保持 M4 >= 12 B 余量 */
+.section .cave_m5_f23, "ax"
+.globl v2_f23_get_build_info
+v2_f23_get_build_info:
+    c.li a4, 4
+    bne  s1, a4, .Lf23_bi_err
+    sb   a4, 3(sp)                     /* sp[3] = 4 B payload len */
+    li   a4, V2_BUILD_INFO_WORD        /* [profile_id, rev_lo, rev_hi, compat_flags] */
+    c.swsp a4, 8(sp)
+    c.mv a0, sp
+    c.li a1, 12                        /* 4 B RFCOMM hdr + 4 B GAIA hdr + 4 B payload */
+    jal  ra, stock_gaia_send
+    c.addi16sp sp, 16
+    j    stock_gaia_done
+.Lf23_bi_err:
+    j    v2_f23_err_param
