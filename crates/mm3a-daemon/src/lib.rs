@@ -30,7 +30,7 @@ pub use protocol::{
     UNATTRIBUTED_ERROR_REQUEST_ID, VolumeCommandRpcParams, default_daemon_endpoint,
     resolve_shared_storage_paths,
 };
-pub use runtime::{DaemonRuntime, map_core_error};
+pub use runtime::{DEFAULT_INITIAL_DISCOVERY_BARRIER_TIMEOUT, DaemonRuntime, map_core_error};
 pub use server::{
     DEFAULT_SERVER_WRITE_TIMEOUT, DaemonServer, serve_ndjson_stream,
     serve_ndjson_stream_with_write_timeout,

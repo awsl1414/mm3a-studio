@@ -38,7 +38,19 @@ export function createFirmwareUpdateStatus(
       bundledReleasedAt,
     };
   }
-  const updateAvailable = (installedBuildRev ?? 0) < bundledBuildRev;
+  // 纯 BLE 非蓝牙背景态下跳过 F23 op 0x03 核验时 `installedBuildRev` 为 `null`，
+  // 保持 `unknown_disconnected` 且 `updateAvailable = false`，避免对已升级 r2 设备误报红点。
+  if (installedBuildRev === null) {
+    return {
+      state: 'unknown_disconnected',
+      updateAvailable: false,
+      installedBuildRev: null,
+      bundledBuildRev,
+      bundledReleaseTag,
+      bundledReleasedAt,
+    };
+  }
+  const updateAvailable = installedBuildRev < bundledBuildRev;
   return {
     state: updateAvailable ? 'update_available' : 'up_to_date',
     updateAvailable,

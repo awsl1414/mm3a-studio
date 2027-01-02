@@ -454,7 +454,7 @@ async fn probe_via_usb_and_ble_reports_v2_build_revision_and_handles_legacy_grac
         "Stock125 探测不应发送 F23 op 0x03"
     );
 
-    // 2. 旧版 v2（USB p[14..16]==0 或 v2-lite 0x26 p1 超时；BLE F23 op 0x03 NOT_SUPPORTED）
+    // 2. 旧版 v2（USB p[14..16]==0 或 v2-lite 0x26 p1 超时；蓝牙模式下 BLE F23 op 0x03 NOT_SUPPORTED）
     //    必须平滑归一化为 Some(0) 且绝不失败。
     for track in [
         FirmwareTrack::V2Lite,
@@ -467,12 +467,19 @@ async fn probe_via_usb_and_ble_reports_v2_build_revision_and_handles_legacy_grac
         assert_eq!(usb_out.capabilities.firmware_build_rev, Some(0));
 
         let legacy_ble = InMemoryMockTransport::new(track).with_firmware_build_rev(0);
+        legacy_ble.set_input_source_for_test(InputSource::Bluetooth);
         let ble_out = probe_via_ble(&legacy_ble, timing).await.unwrap();
         assert_eq!(ble_out.capabilities.track, track);
         assert_eq!(ble_out.capabilities.firmware_build_rev, Some(0));
+        assert!(
+            legacy_ble.gaia_tx_log().iter().any(|pdu| pdu.len() >= 4
+                && pdu[2] == GaiaFeature::AudioResource.request_byte()
+                && pdu[3] == gaia_ops::F23_GET_BUILD_INFO),
+            "蓝牙模式下 {track:?} 探测必须发送 F23 op 0x03"
+        );
     }
 
-    // 3. 新版 v2-r2（USB HID 0x26 p1 与 BLE GAIA F23 op 0x03）全三档精确解析为 Some(2)，
+    // 3. 新版 v2-r2（USB HID 0x26 p1 与蓝牙模式 BLE GAIA F23 op 0x03）全三档精确解析为 Some(2)，
     //    且 V2Full/V2Debug USB 路径复用了已读的 0x26 p1 响应（0 额外 RTT）。
     for track in [
         FirmwareTrack::V2Lite,
@@ -497,8 +504,211 @@ async fn probe_via_usb_and_ble_reports_v2_build_revision_and_handles_legacy_grac
         }
 
         let r2_ble = InMemoryMockTransport::new(track).with_firmware_build_rev(2);
+        r2_ble.set_input_source_for_test(InputSource::Bluetooth);
         let ble_out = probe_via_ble(&r2_ble, timing).await.unwrap();
         assert_eq!(ble_out.capabilities.track, track);
         assert_eq!(ble_out.capabilities.firmware_build_rev, Some(2));
+        assert!(BleTransport::is_connected(&r2_ble));
     }
+}
+
+#[tokio::test]
+async fn probe_via_ble_skips_f23_build_info_in_non_bt_mode_and_keeps_ble_connected() {
+    use mm3a_transport::InMemoryMockTransport;
+
+    let timing = ControllerTiming::fast_for_tests();
+
+    // 非蓝牙背景态（USB）下：全三档 v2 严禁发送 F23 op 0x03，返回 firmware_build_rev == None 且 BLE 保持在线。
+    for track in [
+        FirmwareTrack::V2Lite,
+        FirmwareTrack::V2Full,
+        FirmwareTrack::V2Debug,
+    ] {
+        let mock = InMemoryMockTransport::new(track).with_firmware_build_rev(2);
+        mock.set_input_source_for_test(InputSource::Usb);
+        let out = probe_via_ble(&mock, timing).await.unwrap();
+        assert_eq!(out.capabilities.track, track);
+        assert_eq!(out.capabilities.firmware_build_rev, None);
+        assert!(BleTransport::is_connected(&mock));
+        assert!(
+            !mock.gaia_tx_log().iter().any(|pdu| pdu.len() >= 4
+                && pdu[2] == GaiaFeature::AudioResource.request_byte()
+                && pdu[3] == gaia_ops::F23_GET_BUILD_INFO),
+            "非蓝牙背景态下 {track:?} 严禁发送 F23 op 0x03"
+        );
+    }
+
+    // Guard v2 ATT 0x08 降级分支同样严禁发送 F23 op 0x03，且返回 firmware_build_rev == None。
+    let guard_mock = GuardMockBleTransport::new(
+        BLE_ATT_ERR_INSUFFICIENT_AUTH,
+        Some(GuardMockBleTransport::build_compact_snapshot(
+            V2_PROFILE_ID_FULL,
+            true,
+            true,
+        )),
+    );
+    let guard_out = probe_via_ble(&guard_mock, timing).await.unwrap();
+    assert_eq!(guard_out.capabilities.track, FirmwareTrack::V2Full);
+    assert_eq!(guard_out.capabilities.firmware_build_rev, None);
+    assert!(
+        !guard_mock.tx_log().iter().any(|pdu| pdu.len() >= 4
+            && pdu[2] == GaiaFeature::AudioResource.request_byte()
+            && pdu[3] == gaia_ops::F23_GET_BUILD_INFO),
+        "Guard v2 ATT 0x08 路径严禁发送 F23 op 0x03"
+    );
+}
+
+struct DisconnectOnBuildInfoBleTransport {
+    identity: BleDeviceIdentity,
+    connected: std::sync::atomic::AtomicBool,
+    fail_with_timeout_teardown: bool,
+    rx_queue: Mutex<VecDeque<Vec<u8>>>,
+}
+
+impl DisconnectOnBuildInfoBleTransport {
+    fn new(fail_with_timeout_teardown: bool) -> Self {
+        Self {
+            identity: BleDeviceIdentity {
+                peripheral_id: Some("AA:BB:CC:DD:EE:73".to_owned()),
+                service_uuids: vec![GAIA_SERVICE_UUID.to_owned(), OTA_SERVICE_UUID.to_owned()],
+                advertised_name: Some("MOONDROP MM3A".to_owned()),
+                reported_serial: None,
+            },
+            connected: std::sync::atomic::AtomicBool::new(true),
+            fail_with_timeout_teardown,
+            rx_queue: Mutex::new(VecDeque::new()),
+        }
+    }
+}
+
+impl BleTransport for DisconnectOnBuildInfoBleTransport {
+    fn write_gaia<'a>(&'a self, pdu: &'a [u8]) -> BoxFuture<'a, Result<(), TransportError>> {
+        let pdu_vec = pdu.to_vec();
+        Box::pin(async move {
+            if pdu_vec.len() >= 4
+                && pdu_vec[2] == GaiaFeature::AudioResource.request_byte()
+                && pdu_vec[3] == gaia_ops::F23_GET_BUILD_INFO
+            {
+                self.connected
+                    .store(false, std::sync::atomic::Ordering::Release);
+                return if self.fail_with_timeout_teardown {
+                    Err(TransportError::Timeout { timeout_ms: 5_000 })
+                } else {
+                    Err(TransportError::Disconnected)
+                };
+            }
+            let mut q = self
+                .rx_queue
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if pdu_vec.len() >= 4 && pdu_vec[2] == GaiaFeature::Core.request_byte() {
+                if pdu_vec[3] == gaia_ops::F0_GET_DEVICE_NAME {
+                    q.push_back(
+                        GaiaPdu::new(
+                            GaiaFeature::Core.response_byte(),
+                            gaia_ops::F0_GET_DEVICE_NAME,
+                            b"MOONDROP MM3A".to_vec(),
+                        )
+                        .encode_ble()
+                        .unwrap(),
+                    );
+                } else if pdu_vec[3] == gaia_ops::F0_GET_FIRMWARE_VERSION {
+                    q.push_back(
+                        GaiaPdu::new(
+                            GaiaFeature::Core.response_byte(),
+                            gaia_ops::F0_GET_FIRMWARE_VERSION,
+                            b"1.2.5".to_vec(),
+                        )
+                        .encode_ble()
+                        .unwrap(),
+                    );
+                }
+            } else if pdu_vec.len() >= 4
+                && pdu_vec[2] == GaiaFeature::UnifiedV2.request_byte()
+                && pdu_vec[3] == gaia_ops::F31_GET_COMPACT_SNAPSHOT
+            {
+                let mut payload = vec![0u8; 16];
+                payload[0] = V2_SNAPSHOT_PAGE0_MAGIC;
+                payload[1] = V2_PROFILE_ID_FULL;
+                payload[2] = InputSource::Bluetooth.as_u8();
+                payload[4] = 50;
+                payload[15] = COMPACT_CAP_PEQ_18BAND | COMPACT_CAP_FINE_VOL_100;
+                q.push_back(
+                    GaiaPdu::new(
+                        GaiaFeature::UnifiedV2.response_byte(),
+                        gaia_ops::F31_GET_COMPACT_SNAPSHOT,
+                        payload,
+                    )
+                    .encode_ble()
+                    .unwrap(),
+                );
+            }
+            Ok(())
+        })
+    }
+
+    fn read_gaia_notification(
+        &self,
+        _timeout_ms: u64,
+    ) -> BoxFuture<'_, Result<Option<Vec<u8>>, TransportError>> {
+        Box::pin(async move {
+            Ok(self
+                .rx_queue
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .pop_front())
+        })
+    }
+
+    fn write_ota<'a>(&'a self, _data: &'a [u8]) -> BoxFuture<'a, Result<(), TransportError>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn read_ota_notification(
+        &self,
+        _timeout_ms: u64,
+    ) -> BoxFuture<'_, Result<Option<Vec<u8>>, TransportError>> {
+        Box::pin(async { Ok(None) })
+    }
+
+    fn identity(&self) -> Option<&BleDeviceIdentity> {
+        Some(&self.identity)
+    }
+
+    fn negotiated_mtu(&self) -> usize {
+        BLE_DEFAULT_MTU
+    }
+
+    fn is_connected(&self) -> bool {
+        self.connected.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    fn disconnect(&self) -> BoxFuture<'_, Result<(), TransportError>> {
+        self.connected
+            .store(false, std::sync::atomic::Ordering::Release);
+        Box::pin(async { Ok(()) })
+    }
+}
+
+#[tokio::test]
+async fn probe_ble_v2_build_rev_propagates_disconnect_and_dead_link_errors() {
+    let timing = ControllerTiming::fast_for_tests();
+
+    // 1. 直接返回 TransportError::Disconnected：必须向上透传 Err，绝不吞成 Ok(Some(0))。
+    let disc = DisconnectOnBuildInfoBleTransport::new(false);
+    let err = probe_ble_v2_build_rev(&disc, 50).await.unwrap_err();
+    assert!(matches!(
+        err,
+        CoreError::Transport(TransportError::Disconnected)
+    ));
+
+    // 2. 经完整 probe_via_ble（蓝牙模式）：写 F23 op 0x03 触发超时拆链导致 !is_connected()，
+    //    必须向调用方报错而非在已断链句柄上返回 Ok(V2Full, Some(0))。
+    let timeout_teardown = DisconnectOnBuildInfoBleTransport::new(true);
+    let err = probe_via_ble(&timeout_teardown, timing).await.unwrap_err();
+    assert!(
+        matches!(err, CoreError::Transport(_)),
+        "写超时拆链必须向上透传传输错误，实际: {err:?}"
+    );
+    assert!(!timeout_teardown.is_connected());
 }

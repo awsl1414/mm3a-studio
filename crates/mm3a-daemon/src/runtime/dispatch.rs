@@ -54,6 +54,7 @@ pub(super) async fn dispatch_async(runtime: &DaemonRuntime, request: &RpcRequest
         if let Some(err_rsp) = reject_if_ota_active(runtime, request) {
             return err_rsp;
         }
+        runtime.wait_for_initial_discovery_if_pending().await;
         let _write_guard = runtime.write_lock.lock().await;
         if let Some(err_rsp) = reject_if_ota_active(runtime, request) {
             return err_rsp;
@@ -64,10 +65,13 @@ pub(super) async fn dispatch_async(runtime: &DaemonRuntime, request: &RpcRequest
         return dispatch_mutating(runtime, id, request).await;
     }
 
-    if is_readonly_hardware_method(request.method)
-        && let Some(err_rsp) = reject_if_ota_active(runtime, request)
-    {
-        return err_rsp;
+    if is_readonly_hardware_method(request.method) {
+        if let Some(err_rsp) = reject_if_ota_active(runtime, request) {
+            return err_rsp;
+        }
+        runtime.wait_for_initial_discovery_if_pending().await;
+    } else if request.method == RpcMethod::DeviceList {
+        runtime.wait_for_initial_discovery_if_pending().await;
     }
     if let Some(err_rsp) = validate_expected_revision(runtime, request) {
         return err_rsp;

@@ -7,7 +7,8 @@ use mm3a_protocol::constants::{
     PEQ_BAND_COUNT_MAX,
 };
 use mm3a_protocol::{
-    DeviceCapabilities, DeviceSnapshot, FirmwareTrack, HidCommand, ProtocolError, gaia, hid,
+    DeviceCapabilities, DeviceSnapshot, FirmwareTrack, HidCommand, InputSource, ProtocolError,
+    gaia, hid,
 };
 use mm3a_transport::{BleTransport, HidTransport, TransportError};
 use tokio::time::Instant;
@@ -298,14 +299,38 @@ async fn probe_usb_v2_lite_build_rev(
     }
 }
 
-async fn probe_ble_v2_build_rev(ble: &dyn BleTransport, timeout_ms: u64) -> Option<u16> {
+async fn probe_ble_v2_build_rev(
+    ble: &dyn BleTransport,
+    timeout_ms: u64,
+) -> Result<Option<u16>, CoreError> {
     let req = gaia::f23_get_build_info();
     match ble_gaia_exchange_locked(ble, &req, timeout_ms).await {
-        Ok(Some(rsp)) => match gaia::decode_f23_build_info_response(&rsp) {
-            Ok(info) => Some(info.build_revision),
-            Err(_) => Some(0),
-        },
-        Ok(None) | Err(_) => Some(0),
+        Ok(Some(rsp)) => {
+            if let Ok(info) = gaia::decode_f23_build_info_response(&rsp) {
+                Ok(Some(info.build_revision))
+            } else {
+                if !ble.is_connected() {
+                    return Err(CoreError::Transport(TransportError::Disconnected));
+                }
+                Ok(Some(0))
+            }
+        }
+        Ok(None) => {
+            if !ble.is_connected() {
+                return Err(CoreError::Transport(TransportError::Disconnected));
+            }
+            Ok(Some(0))
+        }
+        Err(err) => {
+            if matches!(err, CoreError::Transport(TransportError::Disconnected))
+                || err.is_identity_rejected()
+                || !ble.is_connected()
+            {
+                return Err(err);
+            }
+            // 防御性兜底：若链路仍存活但收到非蓝牙背景态 ATT 0x08 等写拒绝，绝不误判为旧版 r0。
+            Ok(None)
+        }
     }
 }
 
@@ -444,7 +469,22 @@ async fn try_probe_ble_f31_auto_sleep(
         {
             capabilities.master_vol_max = max_vol;
         }
-        capabilities.firmware_build_rev = probe_ble_v2_build_rev(ble, mandatory_timeout_ms).await;
+        // 先通过全版本白名单放行的 F23 op 0x01 核验输入源，仅在蓝牙模式下查询 F23 op 0x03，
+        // 避免旧版 v2 固件在非蓝牙背景态返回 ATT 0x08 触发 macOS CoreBluetooth 5s 写卡死与断连。
+        let src_req = gaia::f23_get_input_source();
+        let in_bluetooth_mode =
+            match ble_gaia_exchange_locked(ble, &src_req, mandatory_timeout_ms).await? {
+                Some(src_rsp) => matches!(
+                    gaia::decode_f23_input_source_response(&src_rsp),
+                    Ok(InputSource::Bluetooth)
+                ),
+                None => false,
+            };
+        capabilities.firmware_build_rev = if in_bluetooth_mode {
+            probe_ble_v2_build_rev(ble, mandatory_timeout_ms).await?
+        } else {
+            None
+        };
         return Ok(Some(ProbeOutcome {
             capabilities,
             model_name: model_name.map(str::to_owned),
@@ -454,6 +494,38 @@ async fn try_probe_ble_f31_auto_sleep(
         }));
     }
     Ok(None)
+}
+
+async fn try_probe_ble_f23_v2_lite(
+    ble: &dyn BleTransport,
+    mandatory_timeout_ms: u64,
+    model_name: Option<&str>,
+    probed_fw: Option<&str>,
+) -> Result<Option<ProbeOutcome>, CoreError> {
+    let src_req = gaia::f23_get_input_source();
+    let Some(src_rsp) = ble_gaia_exchange_locked(ble, &src_req, mandatory_timeout_ms).await? else {
+        return Ok(None);
+    };
+    let build_rev = match gaia::decode_f23_input_source_response(&src_rsp) {
+        Ok(source) => {
+            if source == InputSource::Bluetooth {
+                probe_ble_v2_build_rev(ble, mandatory_timeout_ms).await?
+            } else {
+                None
+            }
+        }
+        Err(ProtocolError::GaiaOperationInProgress { .. }) => None,
+        Err(_) => return Ok(None),
+    };
+    let mut capabilities = DeviceCapabilities::for_track(FirmwareTrack::V2Lite);
+    capabilities.firmware_build_rev = build_rev;
+    Ok(Some(ProbeOutcome {
+        capabilities,
+        model_name: model_name.map(str::to_owned),
+        firmware_version: probed_fw.map(str::to_owned),
+        initial_snapshot: None,
+        initial_snapshot_from_ble_compact: false,
+    }))
 }
 
 /// 纯 BLE 通道能力探测（面向 iOS 及蓝牙无线模式）：
@@ -497,8 +569,8 @@ pub(crate) async fn probe_via_ble(
         .await
         {
             Ok(Some(mut outcome)) => {
-                outcome.capabilities.firmware_build_rev =
-                    probe_ble_v2_build_rev(ble, mandatory_timeout_ms).await;
+                // F0 CORE 已被非蓝牙背景态 Guard v2 拒绝（ATT 0x08），跳过 F23 op 0x03 防止再次触发 ATT 0x08 断连。
+                outcome.capabilities.firmware_build_rev = None;
                 Ok(outcome)
             }
             Err(err)
@@ -521,8 +593,15 @@ pub(crate) async fn probe_via_ble(
     )
     .await?
     {
-        outcome.capabilities.firmware_build_rev =
-            probe_ble_v2_build_rev(ble, mandatory_timeout_ms).await;
+        let in_bluetooth_mode = outcome
+            .initial_snapshot
+            .as_ref()
+            .is_some_and(|s| s.source == InputSource::Bluetooth);
+        outcome.capabilities.firmware_build_rev = if in_bluetooth_mode {
+            probe_ble_v2_build_rev(ble, mandatory_timeout_ms).await?
+        } else {
+            None
+        };
         return Ok(outcome);
     }
 
@@ -539,23 +618,15 @@ pub(crate) async fn probe_via_ble(
     }
 
     // 4. 探测 F23 输入源直切（v2-lite 决定性特征）；原厂 1.2.5 对未知 F23 静默不回包。
-    let src_req = gaia::f23_get_input_source();
-    if let Some(src_rsp) = ble_gaia_exchange_locked(ble, &src_req, mandatory_timeout_ms).await? {
-        match gaia::decode_f23_input_source_response(&src_rsp) {
-            Ok(_) | Err(ProtocolError::GaiaOperationInProgress { .. }) => {
-                let mut capabilities = DeviceCapabilities::for_track(FirmwareTrack::V2Lite);
-                capabilities.firmware_build_rev =
-                    probe_ble_v2_build_rev(ble, mandatory_timeout_ms).await;
-                return Ok(ProbeOutcome {
-                    capabilities,
-                    model_name,
-                    firmware_version: probed_fw,
-                    initial_snapshot: None,
-                    initial_snapshot_from_ble_compact: false,
-                });
-            }
-            Err(_) => {}
-        }
+    if let Some(outcome) = try_probe_ble_f23_v2_lite(
+        ble,
+        mandatory_timeout_ms,
+        model_name.as_deref(),
+        probed_fw.as_deref(),
+    )
+    .await?
+    {
+        return Ok(outcome);
     }
 
     // 5. 验证原厂 F30 存在性，归类为 Stock125。

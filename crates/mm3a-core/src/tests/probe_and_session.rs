@@ -208,3 +208,124 @@ async fn cold_start_usb_probe_dedups_concurrent_and_ble_supplement_but_reprobes_
     assert_eq!(upgraded.track, FirmwareTrack::V2Debug);
     assert_eq!(hid2.probe_count(), 1);
 }
+
+struct DropAfterF31CompactBleTransport {
+    inner: InMemoryMockTransport,
+    connected: std::sync::atomic::AtomicBool,
+    disconnect_calls: std::sync::atomic::AtomicUsize,
+    arm_drop_on_next_read: std::sync::atomic::AtomicBool,
+}
+
+impl DropAfterF31CompactBleTransport {
+    fn new() -> Self {
+        let inner = InMemoryMockTransport::new(FirmwareTrack::V2Full);
+        inner.set_input_source_for_test(mm3a_protocol::InputSource::Usb);
+        Self {
+            inner,
+            connected: std::sync::atomic::AtomicBool::new(true),
+            disconnect_calls: std::sync::atomic::AtomicUsize::new(0),
+            arm_drop_on_next_read: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+}
+
+impl mm3a_transport::BleTransport for DropAfterF31CompactBleTransport {
+    fn write_gaia<'a>(
+        &'a self,
+        pdu: &'a [u8],
+    ) -> mm3a_transport::BoxFuture<'a, Result<(), mm3a_transport::TransportError>> {
+        if pdu.len() >= 4
+            && pdu[2] == mm3a_protocol::GaiaFeature::UnifiedV2.request_byte()
+            && pdu[3] == mm3a_protocol::gaia_ops::F31_GET_COMPACT_SNAPSHOT
+        {
+            self.arm_drop_on_next_read
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
+        mm3a_transport::BleTransport::write_gaia(&self.inner, pdu)
+    }
+
+    fn read_gaia_notification(
+        &self,
+        timeout_ms: u64,
+    ) -> mm3a_transport::BoxFuture<'_, Result<Option<Vec<u8>>, mm3a_transport::TransportError>>
+    {
+        Box::pin(async move {
+            let res =
+                mm3a_transport::BleTransport::read_gaia_notification(&self.inner, timeout_ms).await;
+            if matches!(res, Ok(Some(_)))
+                && self
+                    .arm_drop_on_next_read
+                    .swap(false, std::sync::atomic::Ordering::AcqRel)
+            {
+                // 模拟最后一条响应刚返回后底层 BLE 句柄已断连，但上层操作仍返回 Ok。
+                self.connected
+                    .store(false, std::sync::atomic::Ordering::Release);
+            }
+            res
+        })
+    }
+
+    fn write_ota<'a>(
+        &'a self,
+        data: &'a [u8],
+    ) -> mm3a_transport::BoxFuture<'a, Result<(), mm3a_transport::TransportError>> {
+        self.inner.write_ota(data)
+    }
+
+    fn read_ota_notification(
+        &self,
+        timeout_ms: u64,
+    ) -> mm3a_transport::BoxFuture<'_, Result<Option<Vec<u8>>, mm3a_transport::TransportError>>
+    {
+        self.inner.read_ota_notification(timeout_ms)
+    }
+
+    fn identity(&self) -> Option<&mm3a_transport::BleDeviceIdentity> {
+        mm3a_transport::BleTransport::identity(&self.inner)
+    }
+
+    fn negotiated_mtu(&self) -> usize {
+        mm3a_transport::BleTransport::negotiated_mtu(&self.inner)
+    }
+
+    fn is_connected(&self) -> bool {
+        self.connected.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    fn disconnect(
+        &self,
+    ) -> mm3a_transport::BoxFuture<'_, Result<(), mm3a_transport::TransportError>> {
+        self.disconnect_calls
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        self.connected
+            .store(false, std::sync::atomic::Ordering::Release);
+        Box::pin(async { Ok(()) })
+    }
+}
+
+#[tokio::test]
+async fn finish_ble_op_evicts_dead_ble_handle_even_on_ok() {
+    use std::sync::atomic::Ordering;
+
+    let ble = Arc::new(DropAfterF31CompactBleTransport::new());
+    let ctrl =
+        Mm3aController::with_timing(None, Some(ble.clone()), ControllerTiming::fast_for_tests());
+
+    let caps = ctrl.probe_capabilities().await.unwrap();
+    assert_eq!(caps.track, FirmwareTrack::V2Full);
+    assert_eq!(
+        ctrl.transport_status().await,
+        (false, false),
+        "finish_ble_op 即使在 Ok(_) 路径也必须驱逐已断开的 BLE 句柄"
+    );
+    assert_eq!(
+        ble.disconnect_calls.load(Ordering::Acquire),
+        1,
+        "被驱逐的失效 BLE 句柄必须调用一次幂等 disconnect() 释放资源"
+    );
+    let next_err = ctrl.probe_capabilities().await.unwrap_err();
+    assert!(
+        matches!(next_err, CoreError::NoTransportConnected),
+        "陈旧断连 BLE 句柄不得继续滞留于 st.ble，实际错误：{next_err:?}"
+    );
+}

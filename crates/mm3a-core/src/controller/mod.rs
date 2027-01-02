@@ -212,7 +212,7 @@ impl Mm3aController {
         let caps = self.capabilities();
         let (alive, evicted) =
             match commands::probe_ble_liveness_locked(&st, &caps, self.timing).await {
-                Ok(alive) => (alive, None),
+                Ok(alive) => (alive, self.take_disconnected_ble_locked(&mut st)),
                 Err(err) => (false, self.evict_ble_if_disconnected(&mut st, &err)),
             };
         drop(st);
@@ -436,7 +436,7 @@ impl Mm3aController {
     ) -> Result<T, CoreError> {
         let evicted = match &res {
             Err(err) => self.evict_ble_if_disconnected(&mut st, err),
-            Ok(_) => None,
+            Ok(_) => self.take_disconnected_ble_locked(&mut st),
         };
         if st.hid.is_none() {
             self.hid_probe_pending.store(false, Ordering::Release);

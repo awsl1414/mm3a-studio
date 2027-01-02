@@ -18,7 +18,7 @@ use std::time::Duration;
 use mm3a_core::{AutomationEngine, CoreError, Mm3aController, SceneRule, apply_scene_action};
 use mm3a_protocol::DeviceSnapshot;
 use serde_json::{Value, json};
-use tokio::sync::{Mutex as AsyncMutex, Notify, broadcast};
+use tokio::sync::{Mutex as AsyncMutex, Notify, broadcast, watch};
 
 use crate::protocol::{
     DAEMON_NAME, DAEMON_RPC_SCHEMA_VERSION, DAEMON_VERSION, DEFAULT_EVENT_CHANNEL_CAPACITY,
@@ -28,6 +28,9 @@ use crate::protocol::{
 
 pub use errors::map_core_error;
 pub(crate) use helpers::parse_event_topics;
+
+/// 守护进程冷启动首轮异步设备发现完成前，硬件 RPC 的有界等待超时上限。
+pub const DEFAULT_INITIAL_DISCOVERY_BARRIER_TIMEOUT: Duration = Duration::from_secs(4);
 
 /// 单拥有者守护进程核心状态容器。
 ///
@@ -47,6 +50,10 @@ pub struct DaemonRuntime {
     pub(super) last_snapshot: Arc<Mutex<Option<DeviceSnapshot>>>,
     /// 串行化全部写请求（含 `expectedRevision` 校验、硬件写入与 `bump_revision()`），彻底消除并发写竞态。
     pub(super) write_lock: AsyncMutex<()>,
+    /// 启动期首轮异步设备发现完成信号（`true` 表示已完成或无需等待）。
+    pub(super) initial_discovery_done: watch::Receiver<bool>,
+    /// 硬件 RPC 等待首轮异步发现完成的有界超时上限。
+    pub(super) initial_discovery_barrier_timeout: Duration,
 }
 
 impl std::fmt::Debug for DaemonRuntime {
@@ -69,6 +76,7 @@ impl DaemonRuntime {
 
     pub fn with_controller(config: DaemonConfig, controller: Arc<Mm3aController>) -> Self {
         let (event_tx, _) = broadcast::channel(DEFAULT_EVENT_CHANNEL_CAPACITY);
+        let (_initial_tx, initial_discovery_done) = watch::channel(true);
         Self {
             config,
             controller,
@@ -81,7 +89,44 @@ impl DaemonRuntime {
             automation: Mutex::new(AutomationEngine::new(Vec::new())),
             last_snapshot: Arc::new(Mutex::new(None)),
             write_lock: AsyncMutex::new(()),
+            initial_discovery_done,
+            initial_discovery_barrier_timeout: DEFAULT_INITIAL_DISCOVERY_BARRIER_TIMEOUT,
         }
+    }
+
+    /// 绑定冷启动首轮异步设备发现的完成信号，使硬件 RPC 在尚无传输句柄时可做有界等待，
+    /// 同时保持 `daemon.ping`/`daemon.health`/`daemon.status`/`events.subscribe` 零阻塞响应。
+    #[must_use]
+    pub fn with_initial_discovery_barrier(
+        mut self,
+        initial_discovery_done: watch::Receiver<bool>,
+    ) -> Self {
+        self.initial_discovery_done = initial_discovery_done;
+        self
+    }
+
+    /// 覆盖首轮异步发现屏障超时（主要用于离线单测快速验证超时边界）。
+    #[must_use]
+    pub const fn with_initial_discovery_barrier_timeout(mut self, timeout: Duration) -> Self {
+        self.initial_discovery_barrier_timeout = timeout;
+        self
+    }
+
+    /// 若首轮异步硬件发现尚未完成且当前尚未挂载任何传输句柄，等待其完成或达到有界上限。
+    pub(super) async fn wait_for_initial_discovery_if_pending(&self) {
+        if *self.initial_discovery_done.borrow() {
+            return;
+        }
+        let (has_hid, has_ble) = self.controller.transport_status().await;
+        if has_hid || has_ble {
+            return;
+        }
+        let mut rx = self.initial_discovery_done.clone();
+        let _ = tokio::time::timeout(
+            self.initial_discovery_barrier_timeout,
+            rx.wait_for(|done| *done),
+        )
+        .await;
     }
 
     pub fn config(&self) -> &DaemonConfig {

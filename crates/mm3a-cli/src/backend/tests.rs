@@ -485,3 +485,92 @@ async fn m07_direct_backend_prompt_tone_only_boot_config_preserves_default_sourc
         .unwrap_err();
     assert_ne!(err.code, CliErrorCode::InvalidArgs);
 }
+
+#[tokio::test]
+async fn cli_direct_wedged_hid_fails_pre_attach_health_check_and_falls_back_to_active_ble() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    use mm3a_protocol::constants::HID_REPORT_LEN;
+    use mm3a_transport::{
+        BleTransport, BoxFuture, HidTransport, PhysicalDeviceIdentity, TransportError,
+    };
+
+    use super::direct::resolve_native_transports_with_hooks;
+    use super::transport_helpers::select_first_healthy_hid;
+
+    struct WedgedHidTransport {
+        delay: Duration,
+    }
+
+    impl HidTransport for WedgedHidTransport {
+        fn write_report<'a>(
+            &'a self,
+            _frame: &'a [u8; HID_REPORT_LEN],
+        ) -> BoxFuture<'a, Result<(), TransportError>> {
+            let delay = self.delay;
+            Box::pin(async move {
+                tokio::time::sleep(delay).await;
+                Err(TransportError::Io {
+                    message: "IOHIDDeviceSetReport failed: (0xE00002D6) I/O Timeout".to_owned(),
+                })
+            })
+        }
+
+        fn read_report(
+            &self,
+            _timeout_ms: u64,
+        ) -> BoxFuture<'_, Result<Option<[u8; HID_REPORT_LEN]>, TransportError>> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn identity(&self) -> Option<&PhysicalDeviceIdentity> {
+            None
+        }
+    }
+
+    let wedged_hid: Arc<dyn HidTransport> = Arc::new(WedgedHidTransport {
+        delay: Duration::from_secs(5),
+    });
+    let active_ble_calls = Arc::new(AtomicUsize::new(0));
+    let active_calls_hook = Arc::clone(&active_ble_calls);
+    let healthy_ble = Arc::new(InMemoryMockTransport::new(FirmwareTrack::V2Full));
+    let ble_hook = Arc::clone(&healthy_ble);
+
+    let started = Instant::now();
+    let (hid, ble) = resolve_native_transports_with_hooks(
+        move || async move {
+            select_first_healthy_hid(vec![wedged_hid], Duration::from_millis(80)).await
+        },
+        || async { None },
+        move || {
+            let calls = Arc::clone(&active_calls_hook);
+            let dev = Arc::clone(&ble_hook);
+            async move {
+                calls.fetch_add(1, Ordering::AcqRel);
+                Some(dev as Arc<dyn BleTransport>)
+            }
+        },
+    )
+    .await;
+
+    assert!(
+        started.elapsed() < Duration::from_millis(500),
+        "卡死 HID 预挂载探活必须在有界超时内放弃并回退 BLE，实际耗时 {:?}",
+        started.elapsed()
+    );
+    assert!(hid.is_none(), "未通过预挂载探活的卡死 HID 句柄必须被跳过");
+    assert!(ble.is_some(), "跳过卡死 HID 后必须自动回退并挂载活跃 BLE");
+    assert_eq!(active_ble_calls.load(Ordering::Acquire), 1);
+
+    let mut backend = DirectBackend::with_controller(Mm3aController::with_timing(
+        hid,
+        ble,
+        ControllerTiming::fast_for_tests(),
+    ));
+    let probe = backend.probe().await.expect("BLE 容灾探测应成功");
+    assert_eq!(probe.track, FirmwareTrack::V2Full);
+    let snap = backend.snapshot().await.expect("BLE 容灾快照读取应成功");
+    assert_eq!(snap.track, FirmwareTrack::V2Full);
+    backend.shutdown().await;
+}

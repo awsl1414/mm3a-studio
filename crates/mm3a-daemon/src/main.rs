@@ -74,7 +74,7 @@ async fn main() -> ExitCode {
         max_clients: args.max_clients.max(1),
     };
 
-    let controller = match build_controller(args.mock_track, args.print_health).await {
+    let controller = match build_controller(args.mock_track).await {
         Ok(ctrl) => ctrl,
         Err(msg) => {
             eprintln!("{msg}");
@@ -82,7 +82,21 @@ async fn main() -> ExitCode {
         }
     };
 
-    let runtime = Arc::new(DaemonRuntime::with_controller(config, controller));
+    let (initial_discovery_tx, runtime) = if args.mock_track.is_none() && !args.print_health {
+        let (tx, rx) = watch::channel(false);
+        (
+            Some(tx),
+            Arc::new(
+                DaemonRuntime::with_controller(config, controller)
+                    .with_initial_discovery_barrier(rx),
+            ),
+        )
+    } else {
+        (
+            None,
+            Arc::new(DaemonRuntime::with_controller(config, controller)),
+        )
+    };
 
     if args.print_health {
         match serde_json::to_string_pretty(&runtime.health()) {
@@ -105,14 +119,9 @@ async fn main() -> ExitCode {
         let _ = shutdown_tx.send(true);
     });
 
-    let watcher_handle = if args.mock_track.is_none() {
-        Some(spawn_native_hotplug_watcher(
-            Arc::clone(&runtime),
-            shutdown_rx.clone(),
-        ))
-    } else {
-        None
-    };
+    let watcher_handle = initial_discovery_tx.map(|discovery_tx| {
+        spawn_native_hotplug_watcher(Arc::clone(&runtime), shutdown_rx.clone(), discovery_tx)
+    });
 
     let server = DaemonServer::new(Arc::clone(&runtime));
     let serve_result = server.serve_until(shutdown_rx).await;
@@ -141,10 +150,8 @@ async fn main() -> ExitCode {
     }
 }
 
-async fn build_controller(
-    mock_track: Option<MockTrackArg>,
-    skip_native_probe: bool,
-) -> Result<Arc<Mm3aController>, String> {
+#[cfg_attr(not(feature = "mock"), allow(clippy::unused_async))]
+async fn build_controller(mock_track: Option<MockTrackArg>) -> Result<Arc<Mm3aController>, String> {
     if let Some(track_arg) = mock_track {
         #[cfg(feature = "mock")]
         {
@@ -163,38 +170,9 @@ async fn build_controller(
         }
     }
 
-    // 默认 Fail-Closed 真实设备模式：启动时主动探测一次物理 USB HID / BLE 设备，
-    // 未发现或未通过两级身份校验时保持未连接态，绝不伪造已连接。
-    let ctrl = Arc::new(Mm3aController::new(None, None));
-    if !skip_native_probe {
-        let source = Arc::new(NativeDiscoverySource::default());
-        let coordinator = ReconnectCoordinator::new(
-            Arc::clone(&ctrl),
-            source,
-            ReconnectPolicy {
-                wake_settle_ms: 0,
-                max_attempts: 1,
-                ..ReconnectPolicy::default()
-            },
-        );
-        match coordinator.scan_and_attach_once().await {
-            Ok(Some(ReconnectOutcome::Connected {
-                unit_key,
-                capabilities,
-                ..
-            })) => {
-                eprintln!(
-                    "[mm3a-daemon] 已挂载真实 MM3A 设备：{unit_key}（轨道 {:?}）",
-                    capabilities.track
-                );
-            }
-            Ok(_) => {}
-            Err(err) => {
-                eprintln!("[mm3a-daemon] 启动原生设备探测未挂载设备（保持 Fail-Closed）：{err}");
-            }
-        }
-    }
-    Ok(ctrl)
+    // 默认 Fail-Closed 真实设备模式：先立即构造空控制器以允许套接字 < 10 ms 就绪，
+    // 首轮原生 USB HID / BLE 探测随后在后台异步任务中执行并通过 `initial_discovery_done` 通知屏障。
+    Ok(Arc::new(Mm3aController::new(None, None)))
 }
 
 /// 单链路主动切源交接期间（切源静默保护窗内且瞬时无通道）的快速复查间隔。
@@ -227,20 +205,80 @@ fn resolve_hotplug_connection_event(
     false
 }
 
-/// 在真实硬件模式下周期性刷新 USB HID / BLE 连接态，接入 `UsbAttachSettleGate` 短唤醒、
+async fn run_initial_native_discovery(
+    runtime: &DaemonRuntime,
+    source: &Arc<NativeDiscoverySource>,
+    shutdown_rx: &mut watch::Receiver<bool>,
+    initial_discovery_tx: &watch::Sender<bool>,
+) {
+    let coordinator = ReconnectCoordinator::new(
+        Arc::clone(runtime.controller()),
+        Arc::clone(source) as Arc<dyn mm3a_core::DeviceDiscoverySource>,
+        ReconnectPolicy {
+            wake_settle_ms: 0,
+            max_attempts: 1,
+            ..ReconnectPolicy::default()
+        },
+    );
+    let initial_outcome = tokio::select! {
+        _ = shutdown_rx.changed() => None,
+        res = coordinator.scan_and_attach_once() => Some(res),
+    };
+    if let Some(res) = initial_outcome {
+        match res {
+            Ok(Some(ReconnectOutcome::Connected {
+                unit_key,
+                capabilities,
+                ..
+            })) => {
+                eprintln!(
+                    "[mm3a-daemon] 已挂载真实 MM3A 设备：{unit_key}（轨道 {:?}）",
+                    capabilities.track
+                );
+                let (hid_connected, ble_connected) = runtime.controller().transport_status().await;
+                let rev = runtime.bump_revision();
+                runtime.publish_event(
+                    EventTopic::DeviceConnectionChanged,
+                    rev,
+                    json!({
+                        "connected": hid_connected || ble_connected,
+                        "hidConnected": hid_connected,
+                        "bleConnected": ble_connected,
+                        "track": capabilities.track,
+                    }),
+                );
+            }
+            Ok(_) => {}
+            Err(err) => {
+                eprintln!("[mm3a-daemon] 启动原生设备探测未挂载设备（保持 Fail-Closed）：{err}");
+            }
+        }
+    }
+    let _ = initial_discovery_tx.send(true);
+}
+
+/// 在真实硬件模式下先异步执行首轮启动探测并释放 `initial_discovery_tx` 屏障，
+/// 随后周期性刷新 USB HID / BLE 连接态，接入 `UsbAttachSettleGate` 短唤醒、
 /// 全断开 BLE 指数退避（`9 s -> 18 s -> 36 s -> 60 s`）与切源静默窗离线延后。
 fn spawn_native_hotplug_watcher(
     runtime: Arc<DaemonRuntime>,
     mut shutdown_rx: watch::Receiver<bool>,
+    initial_discovery_tx: watch::Sender<bool>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         const POLL_INTERVAL: Duration = Duration::from_secs(3);
 
-        let source = NativeDiscoverySource::default();
+        let source = Arc::new(NativeDiscoverySource::default());
+        run_initial_native_discovery(&runtime, &source, &mut shutdown_rx, &initial_discovery_tx)
+            .await;
+        if *shutdown_rx.borrow() {
+            return;
+        }
+
         let (init_hid, init_ble) = runtime.controller().transport_status().await;
         let mut ble_backoff = DisconnectedBleBackoff::new(Instant::now(), init_hid, init_ble);
         let mut deferred_disconnect_pending = false;
-        // 启动前 build_controller 已完成首轮探测，首轮先等待一个默认周期。
+        // 后台首轮探测已完成，首轮热插拔轮询先等待一个默认周期。
         let mut next_sleep = POLL_INTERVAL;
 
         loop {
@@ -274,7 +312,7 @@ fn spawn_native_hotplug_watcher(
                     );
                     let (mut changed, next_settle_remaining) = refresh_native_transports_with_settle(
                         runtime.controller(),
-                        &source,
+                        source.as_ref(),
                         allow_ble_scan,
                         false,
                     )

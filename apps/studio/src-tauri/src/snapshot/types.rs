@@ -78,7 +78,20 @@ impl FirmwareUpdateStatusDto {
             };
         }
 
-        let update_available = installed_build_rev.unwrap_or(0) < bundled_build_rev;
+        // 纯 BLE 非蓝牙背景态会跳过 F23 op 0x03 以避开旧版 Guard v2 ATT 0x08 断连，
+        // 此时 `installed_build_rev` 为 `None`（未核验），严禁误判为 `UpdateAvailable` 骚扰已是最新 r2 的设备。
+        let Some(rev) = installed_build_rev else {
+            return Self {
+                state: FirmwareUpdateState::UnknownDisconnected,
+                update_available: false,
+                installed_build_rev: None,
+                bundled_build_rev,
+                bundled_release_tag,
+                bundled_released_at,
+            };
+        };
+
+        let update_available = rev < bundled_build_rev;
         let state = if update_available {
             FirmwareUpdateState::UpdateAvailable
         } else {
@@ -87,7 +100,7 @@ impl FirmwareUpdateStatusDto {
         Self {
             state,
             update_available,
-            installed_build_rev,
+            installed_build_rev: Some(rev),
             bundled_build_rev,
             bundled_release_tag,
             bundled_released_at,

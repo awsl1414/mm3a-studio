@@ -291,4 +291,36 @@ describe('同轨道自定义固件更新感知 UI 端到端行为回归', () => 
       host.querySelector('[data-testid="firmware-bundled-version-badge"]')?.textContent,
     ).toContain('本机内置固件：v2-r2');
   });
+
+  it('纯 BLE 非蓝牙背景态未核验构建号（installedBuildRev=null）不误报可升级红点也不伪造已是最新', () => {
+    const status = createFirmwareUpdateStatus(true, 'V2Full', null);
+    expect(status.state).toBe('unknown_disconnected');
+    expect(status.updateAvailable).toBe(false);
+    expect(status.installedBuildRev).toBeNull();
+
+    deviceStore.snapshot = makeConnectedSnapshot('V2Full', null);
+
+    instance = mount(FirmwareView, { target: host });
+    flushSync();
+    expect(host.querySelector('[data-testid="firmware-current-update-badge"]')).toBeNull();
+    expect(host.querySelector('[data-testid="firmware-current-uptodate-badge"]')).toBeNull();
+    expect(host.querySelector('[data-testid="firmware-one-click-same-track-btn"]')).toBeNull();
+    expect(
+      host.querySelector('[data-testid="firmware-bundled-version-badge"]')?.textContent,
+    ).toContain('本机内置固件：v2-r2');
+
+    void unmount(instance);
+    instance = null;
+
+    instance = mount(ConsoleView, { target: host });
+    flushSync();
+    expect(host.querySelector('[data-testid="console-firmware-update-strip"]')).toBeNull();
+
+    void unmount(instance);
+    instance = null;
+
+    instance = mount(App, { target: host });
+    flushSync();
+    expect(host.querySelector('[data-testid="firmware-nav-update-dot"]')).toBeNull();
+  });
 });

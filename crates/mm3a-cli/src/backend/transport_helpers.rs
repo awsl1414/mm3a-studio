@@ -2,7 +2,7 @@
 
 use std::fmt::Write as _;
 use std::sync::Arc;
-#[cfg(feature = "native-ble")]
+#[cfg(any(feature = "native-ble", feature = "native-hid", test))]
 use std::time::Duration;
 
 use mm3a_protocol::{
@@ -27,26 +27,49 @@ pub fn native_discovery_disabled() -> bool {
     )
 }
 
+/// 对候选 USB HID 传输句柄按序执行只读 `HID 0x03` 预挂载健康探活，跳过卡死/异常句柄并返回首个健康设备。
+#[cfg(any(feature = "native-hid", test))]
+pub(super) async fn select_first_healthy_hid(
+    candidates: Vec<Arc<dyn HidTransport>>,
+    health_timeout: Duration,
+) -> Option<Arc<dyn HidTransport>> {
+    for transport in candidates {
+        if mm3a_daemon::discovery::check_hid_pre_attach_health(transport.as_ref(), health_timeout)
+            .await
+            .is_ok()
+        {
+            return Some(transport);
+        }
+    }
+    None
+}
+
 #[cfg(feature = "native-hid")]
 pub async fn discover_first_native_hid() -> Option<Arc<dyn HidTransport>> {
-    // USB HID 枚举与打开属于同步系统调用，卸载至 blocking 池避免阻塞异步运行时工作线程。
-    tokio::task::spawn_blocking(|| {
-        let devices = mm3a_transport::native_hid::discover_mm3a_hid_devices().ok()?;
-        for dev in devices {
-            if dev.identity.verify_usb_device_fail_closed().is_err() {
-                continue;
-            }
-            if let Ok(transport) =
-                mm3a_transport::native_hid::NativeHidTransport::open_discovered(&dev)
-            {
-                return Some(Arc::new(transport) as Arc<dyn HidTransport>);
-            }
-        }
-        None
+    // USB HID 枚举与单次打开属于同步系统调用，卸载至 blocking 池避免阻塞异步运行时工作线程。
+    let candidates = tokio::task::spawn_blocking(|| {
+        let Ok(devices) = mm3a_transport::discover_and_open_mm3a_hid_devices() else {
+            return Vec::new();
+        };
+        devices
+            .into_iter()
+            .filter(|dev| {
+                dev.discovered
+                    .identity
+                    .verify_usb_device_fail_closed()
+                    .is_ok()
+            })
+            .map(|dev| Arc::new(dev.transport) as Arc<dyn HidTransport>)
+            .collect::<Vec<_>>()
     })
     .await
-    .ok()
-    .flatten()
+    .ok()?;
+
+    select_first_healthy_hid(
+        candidates,
+        mm3a_daemon::discovery::DEFAULT_HID_PRE_ATTACH_HEALTH_TIMEOUT,
+    )
+    .await
 }
 
 #[cfg(not(feature = "native-hid"))]

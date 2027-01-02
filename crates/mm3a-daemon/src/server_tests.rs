@@ -396,3 +396,120 @@ fn m06_unix_parent_dir_validation_rejects_world_writable_and_symlinks_and_accept
         "emfile"
     )));
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn initial_discovery_barrier_serves_control_rpcs_immediately_and_blocks_hardware_rpc_bounded()
+{
+    use mm3a_core::{ControllerTiming, Mm3aController};
+    use mm3a_protocol::FirmwareTrack;
+    use mm3a_transport::InMemoryMockTransport;
+
+    let dir = TempDirGuard::new("mm3a-barrier");
+    let endpoint = dir.path().join("daemon.sock");
+    let (discovery_tx, discovery_rx) = watch::channel(false);
+    let ctrl = Arc::new(Mm3aController::with_timing(
+        None,
+        None,
+        ControllerTiming::fast_for_tests(),
+    ));
+    let runtime = Arc::new(
+        DaemonRuntime::with_controller(
+            DaemonConfig {
+                endpoint: endpoint.clone(),
+                max_clients: 8,
+            },
+            Arc::clone(&ctrl),
+        )
+        .with_initial_discovery_barrier(discovery_rx)
+        .with_initial_discovery_barrier_timeout(Duration::from_secs(2)),
+    );
+    let server = DaemonServer::new(Arc::clone(&runtime));
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let server_task = tokio::spawn(async move { server.serve_until(shutdown_rx).await });
+
+    // 1. 套接字在首轮发现尚未完成前即已就绪：daemon.ping / daemon.health / daemon.status 零阻塞秒回。
+    let mut control_client = loop {
+        match crate::client::DaemonClient::connect(&endpoint, "barrier-ctrl").await {
+            Ok(c) => break c,
+            Err(_) => tokio::task::yield_now().await,
+        }
+    };
+    let control_started = std::time::Instant::now();
+    let ping_rsp = control_client
+        .call(RpcMethod::DaemonPing, json!({}), None)
+        .await
+        .expect("daemon.ping 失败");
+    assert!(ping_rsp.ok);
+    let health_rsp = control_client
+        .call(RpcMethod::DaemonHealth, json!({}), None)
+        .await
+        .expect("daemon.health 失败");
+    assert!(health_rsp.ok);
+    let status_rsp = control_client
+        .call(RpcMethod::DaemonStatus, json!({}), None)
+        .await
+        .expect("daemon.status 失败");
+    assert!(status_rsp.ok);
+    assert!(
+        control_started.elapsed() < Duration::from_millis(500),
+        "控制面 RPC 不得等待首轮硬件发现，实际耗时 {:?}",
+        control_started.elapsed()
+    );
+
+    // 2. 硬件 RPC（device.snapshot）在首轮发现期间等待屏障，并在后台挂载完成后无缝成功。
+    let endpoint_hw = endpoint.clone();
+    let hw_task = tokio::spawn(async move {
+        let mut hw_client = crate::client::DaemonClient::connect(&endpoint_hw, "barrier-hw")
+            .await
+            .expect("硬件客户端连接失败");
+        let started = std::time::Instant::now();
+        let rsp = hw_client
+            .call(RpcMethod::DeviceSnapshot, json!({}), None)
+            .await
+            .expect("device.snapshot 调用失败");
+        (rsp, started.elapsed())
+    });
+
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    let mock = Arc::new(InMemoryMockTransport::new(FirmwareTrack::V2Full));
+    ctrl.attach_ble(mock).await;
+    let _ = ctrl.probe_capabilities().await.expect("模拟首轮探测失败");
+    let _ = discovery_tx.send(true);
+
+    let (snap_rsp, hw_elapsed) = hw_task.await.expect("硬件 RPC 任务 join 失败");
+    assert!(
+        snap_rsp.ok,
+        "首轮发现屏障释放后 device.snapshot 应成功而非误报 DEVICE_NOT_FOUND: {snap_rsp:?}"
+    );
+    assert_eq!(snap_rsp.result.unwrap()["track"], json!("V2Full"));
+    assert!(
+        hw_elapsed >= Duration::from_millis(50),
+        "device.snapshot 应等待后台发现完成，实际耗时 {hw_elapsed:?}"
+    );
+
+    drop(control_client);
+    let _ = shutdown_tx.send(true);
+    server_task.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn initial_discovery_barrier_timeout_returns_device_not_found_bounded() {
+    let (_never_tx, never_rx) = watch::channel(false);
+    let bounded_rt = DaemonRuntime::new(DaemonConfig::default())
+        .with_initial_discovery_barrier(never_rx)
+        .with_initial_discovery_barrier_timeout(Duration::from_millis(60));
+    let started = std::time::Instant::now();
+    let req = r#"{"schemaVersion":"1.0.0","kind":"request","id":9,"method":"device.snapshot","params":{}}"#;
+    let rsp = bounded_rt.handle_ndjson_line_async(req).await;
+    assert!(!rsp.ok);
+    assert_eq!(
+        rsp.error.expect("预期 DEVICE_NOT_FOUND").code,
+        crate::protocol::RpcErrorCode::DeviceNotFound
+    );
+    assert!(
+        started.elapsed() >= Duration::from_millis(45)
+            && started.elapsed() < Duration::from_millis(500),
+        "屏障超时必须有界返回，实际耗时 {:?}",
+        started.elapsed()
+    );
+}
