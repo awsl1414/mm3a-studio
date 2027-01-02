@@ -129,7 +129,15 @@ pub fn parse_apo_peq_all_enabled(input: &str) -> Result<ApoPeqDocument, Protocol
             if let Some(mut band) = parse_filter_line(no_comment, line_no + 1)? {
                 band.index = 0;
                 validate_peq_band_with_limit(&band, PEQ_BAND_COUNT_MAX as u8)?;
-                band.index = u8::try_from(bands.len()).unwrap_or(u8::MAX);
+                let next_index =
+                    u8::try_from(bands.len()).map_err(|_| ProtocolError::InvalidParameter {
+                        field: "apo.bands",
+                        reason: format!(
+                            "启用滤波器段数超过 u8 索引上限（最多 {} 段）",
+                            usize::from(u8::MAX) + 1
+                        ),
+                    })?;
+                band.index = next_index;
                 bands.push(band);
             }
             continue;

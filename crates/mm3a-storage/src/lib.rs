@@ -424,18 +424,15 @@ impl StorageEngine {
             updated_at,
         };
 
-        self.with_write_tx(|tx| {
+        // 两阶段提交后回收：Phase 1 仅写新文件并提交元数据，绝不在 tx.commit() 前删除旧物理文件，
+        // 避免事务回滚或 I/O 异常导致已提交资产永久丢失。
+        let (committed_meta, candidate_orphans) = self.with_write_tx(|tx| {
             self.blobs
                 .write_if_missing(&meta.rel_path, bytes, &meta.sha256)?;
             let orphans = match blobs::upsert_blob_meta_tx(tx, &meta) {
                 Ok(orphans) => orphans,
                 Err(err) => {
-                    let ref_count: i64 = tx
-                        .query_row(
-                            "SELECT COUNT(*) FROM asset_blobs WHERE rel_path = ?1",
-                            [&meta.rel_path],
-                            |row| row.get(0),
-                        )
+                    let ref_count = blobs::count_blob_references_by_rel_path_tx(tx, &meta.rel_path)
                         .unwrap_or(1);
                     if ref_count == 0 {
                         let _ = self.blobs.remove_if_exists(&meta.rel_path);
@@ -443,11 +440,10 @@ impl StorageEngine {
                     return Err(err);
                 }
             };
-            for orphan_rel in orphans {
-                self.blobs.remove_if_exists(&orphan_rel)?;
-            }
-            Ok(meta.clone())
-        })
+            Ok((meta.clone(), orphans))
+        })?;
+        self.reap_unreferenced_blobs(&candidate_orphans)?;
+        Ok(committed_meta)
     }
 
     pub fn get_blob_meta(&self, id: &str) -> StorageResult<Option<AssetBlobMeta>> {
@@ -506,25 +502,33 @@ impl StorageEngine {
         Ok(Some(blobs::format_blob_data_url(&meta.mime_type, &bytes)))
     }
 
-    /// 删除指定资产索引，并在 `BEGIN IMMEDIATE` 内串行清理引用计数归零的物理文件。
+    /// 删除指定资产索引；仅在事务提交成功后二次复核引用计数归零再删除物理文件。
     pub fn delete_blob(&self, id: &str) -> StorageResult<bool> {
-        self.with_write_tx(|tx| {
-            let (deleted, orphans) = blobs::delete_blob_meta_tx(tx, id)?;
-            for orphan_rel in orphans {
-                self.blobs.remove_if_exists(&orphan_rel)?;
-            }
-            Ok(deleted)
-        })
+        let (deleted, orphans) = self.with_write_tx(|tx| blobs::delete_blob_meta_tx(tx, id))?;
+        self.reap_unreferenced_blobs(&orphans)?;
+        Ok(deleted)
     }
 
-    /// 按用途删除资产索引，并在 `BEGIN IMMEDIATE` 内串行清理引用计数归零的物理文件。
+    /// 按用途删除资产索引；仅在事务提交成功后二次复核引用计数归零再删除物理文件。
     pub fn delete_blobs_by_purpose(&self, purpose: BlobPurpose) -> StorageResult<usize> {
+        let (deleted, orphans) =
+            self.with_write_tx(|tx| blobs::delete_blobs_by_purpose_tx(tx, purpose))?;
+        self.reap_unreferenced_blobs(&orphans)?;
+        Ok(deleted)
+    }
+
+    fn reap_unreferenced_blobs(&self, candidates: &[String]) -> StorageResult<()> {
+        if candidates.is_empty() {
+            return Ok(());
+        }
+        // 在独立 BEGIN IMMEDIATE 事务内复核引用计数，与并发同 SHA put_blob 严格串行化。
         self.with_write_tx(|tx| {
-            let (deleted, orphans) = blobs::delete_blobs_by_purpose_tx(tx, purpose)?;
-            for orphan_rel in orphans {
-                self.blobs.remove_if_exists(&orphan_rel)?;
+            for rel_path in candidates {
+                if blobs::count_blob_references_by_rel_path_tx(tx, rel_path)? == 0 {
+                    self.blobs.remove_if_exists(rel_path)?;
+                }
             }
-            Ok(deleted)
+            Ok(())
         })
     }
 

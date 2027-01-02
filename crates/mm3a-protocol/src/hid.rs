@@ -362,7 +362,7 @@ pub fn encode_peq_band_write_with_apply(
     apply_now: bool,
 ) -> Result<[u8; HID_REPORT_LEN], ProtocolError> {
     validate_peq_band(band)?;
-    let band = crate::types::sanitize_band_for_stock_shared_slot(band);
+    let band = crate::types::canonicalize_band_for_wire(band);
     let freq = band.freq_hz.to_le_bytes();
     let q_bytes = ((f64::from(band.q) * Q88_SCALE_F64).round() as i16).to_le_bytes();
     let gain_bytes = ((f64::from(band.gain_db) * Q88_SCALE_F64).round() as i16).to_le_bytes();
@@ -435,13 +435,15 @@ pub fn decode_peq_band_response(buf: &[u8]) -> Result<PeqBand, ProtocolError> {
             filter_type: FilterType::Off,
         });
     }
-    Ok(PeqBand {
+    let band = PeqBand {
         index,
         freq_hz,
         q,
         gain_db,
         filter_type,
-    })
+    };
+    validate_peq_band(&band)?;
+    Ok(band)
 }
 
 /// 解码 `FIRMWARE_VERSION`（`0x0C`）读取响应（原厂将 `LEN` 留为 `0`，ASCII 字符串写在 `raw[4..]`）。
@@ -569,6 +571,7 @@ pub fn decode_boot_config_response(buf: &[u8]) -> Result<BootConfig, ProtocolErr
         HID_BOOT_CONFIG_RSP_LEN,
     )?;
     let p = rsp.payload();
+    crate::nvram::validate_v2_flags(p[1])?;
     let boot_default_source = if p[0] == BOOT_SOURCE_FOLLOW_LAST {
         None
     } else {
@@ -793,6 +796,28 @@ pub fn encode_status_snapshot_read(page: u8) -> Result<[u8; HID_REPORT_LEN], Pro
     }
 }
 
+fn decode_snapshot_profile_track(profile_id: u8) -> Result<FirmwareTrack, ProtocolError> {
+    match profile_id {
+        V2_PROFILE_ID_LITE => Ok(FirmwareTrack::V2Lite),
+        V2_PROFILE_ID_FULL => Ok(FirmwareTrack::V2Full),
+        V2_PROFILE_ID_DEBUG => Ok(FirmwareTrack::V2Debug),
+        other => Err(ProtocolError::InvalidEnumValue {
+            kind: "v2_profile_id",
+            value: other,
+        }),
+    }
+}
+
+fn decode_snapshot_pre_gain_db(hi: u8, lo: u8) -> Result<f32, ProtocolError> {
+    let pre_gain_60th = i16::from_be_bytes([hi, lo]);
+    if pre_gain_60th > 0 {
+        return Err(ProtocolError::PositivePreGainForbidden {
+            db: sixtieth_db_to_db(pre_gain_60th),
+        });
+    }
+    Ok(sixtieth_db_to_db(pre_gain_60th))
+}
+
 /// 将 `HID 0x26 page=0`（`STATUS_SNAPSHOT`，`LEN = 24`）原子快照解码为 `DeviceSnapshot`。
 pub fn decode_status_snapshot_response(
     buf: &[u8],
@@ -805,24 +830,16 @@ pub fn decode_status_snapshot_response(
         HID_SNAPSHOT_PAYLOAD_LEN,
     )?;
     let p = rsp.payload();
-    let v2_magic = p[0];
-    if v2_magic != V2_SNAPSHOT_PAGE0_MAGIC {
+    if p[0] != V2_SNAPSHOT_PAGE0_MAGIC {
         return Err(ProtocolError::InvalidParameter {
             field: "v2_magic_ver",
-            reason: format!("期望 0x{V2_SNAPSHOT_PAGE0_MAGIC:02X}，实际为 0x{v2_magic:02X}"),
+            reason: format!(
+                "期望 0x{V2_SNAPSHOT_PAGE0_MAGIC:02X}，实际为 0x{:02X}",
+                p[0]
+            ),
         });
     }
-    let track = match p[1] {
-        V2_PROFILE_ID_LITE => FirmwareTrack::V2Lite,
-        V2_PROFILE_ID_FULL => FirmwareTrack::V2Full,
-        V2_PROFILE_ID_DEBUG => FirmwareTrack::V2Debug,
-        other => {
-            return Err(ProtocolError::InvalidEnumValue {
-                kind: "v2_profile_id",
-                value: other,
-            });
-        }
-    };
+    let track = decode_snapshot_profile_track(p[1])?;
     let source = InputSource::try_from(p[2])?;
     let internal_mode = p[3];
     let master_volume = p[4];
@@ -837,29 +854,17 @@ pub fn decode_status_snapshot_response(
     } else {
         MASTER_VOL_MAX_LEGACY
     };
-    let muted = p[5] != 0;
     let eq_preset = EqPreset::try_from(p[6])?;
-    let pre_gain_60th = i16::from_be_bytes([p[7], p[8]]);
-    let lr_reverse = p[9] != 0;
+    let pre_gain_db = decode_snapshot_pre_gain_db(p[7], p[8])?;
     let v2_flags = p[10];
+    crate::nvram::validate_v2_flags(v2_flags)?;
     let led_mode = LedMode::from_v2_flags(v2_flags)?;
-    let sleep_timeout_sec = u16::from_le_bytes([p[11], p[12]]);
-    let led_brightness = p[13];
-    let custom_r = p[14];
-    let custom_g = p[15];
-    let custom_b = p[16];
-    let sample_rate_hz = sample_rate_from_sys52(p[17]);
-    let ldac_hires = p[18] != 0;
-    let prompt_tone_muted = p[19] != 0;
     let boot_default_source =
         if (v2_flags & V2_FLAG_BOOT_SOURCE_OVERRIDE) == 0 || p[20] == BOOT_SOURCE_FOLLOW_LAST {
             None
         } else {
             Some(InputSource::try_from(p[20])?)
         };
-    let led_state = Some(p[21]);
-    let awake = p[22] != 0;
-    let active_boot_slot = Some(p[23]);
 
     Ok(DeviceSnapshot {
         track,
@@ -868,30 +873,25 @@ pub fn decode_status_snapshot_response(
         internal_mode,
         master_volume,
         master_volume_max,
-        muted,
+        muted: p[5] != 0,
         eq_preset,
-        pre_gain_db: sixtieth_db_to_db(pre_gain_60th),
-        lr_reverse,
-        led: LedConfig::from_mode(
-            led_mode,
-            led_brightness,
-            [custom_r, custom_g, custom_b],
-            true,
-        ),
-        led_state,
+        pre_gain_db,
+        lr_reverse: p[9] != 0,
+        led: LedConfig::from_mode(led_mode, p[13], [p[14], p[15], p[16]], true),
+        led_state: Some(p[21]),
         sleep: SleepConfig {
             auto_sleep_enabled: (v2_flags & V2_FLAG_AUTO_SLEEP) != 0,
-            timeout_sec: sleep_timeout_sec,
+            timeout_sec: u16::from_le_bytes([p[11], p[12]]),
             off_timer_enabled: false,
             off_timer_minutes: 0,
         },
-        sample_rate_hz,
-        ldac_hires,
-        prompt_tone_muted,
+        sample_rate_hz: sample_rate_from_sys52(p[17]),
+        ldac_hires: p[18] != 0,
+        prompt_tone_muted: p[19] != 0,
         boot_default_source,
         usb_keepalive_enabled: (v2_flags & V2_FLAG_USB_KEEPALIVE) != 0,
-        awake,
-        active_boot_slot,
+        awake: p[22] != 0,
+        active_boot_slot: Some(p[23]),
         max_peq_bands: None,
         vu: None,
     })

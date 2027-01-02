@@ -799,3 +799,104 @@ fn stock_shared_slots_never_encode_off_on_usb_or_ble_while_ext_slots_preserve_of
         assert_eq!(slot.filter_type, FilterType::Off);
     }
 }
+
+#[test]
+fn m02_l01_l04_active_peq_decode_validation_off_canonicalization_and_apo_band_cap() {
+    // M-02: HID 0x09 活跃段（非 Off）畸形 freq=0 / q<=0 / gain=+128 dB 必须拒绝。
+    let hid_cases: [(u16, i16, i16, &str); 4] = [
+        (0, 256, 0, "band.freq_hz"),
+        (1_000, -256, 0, "band.q"),
+        (1_000, 256, i16::MAX, "band.gain_db"),
+        (25_000, 256, 0, "band.freq_hz"),
+    ];
+    for (freq_hz, q_raw, gain_raw, expected_field) in hid_cases {
+        let mut rsp = [0_u8; HID_REPORT_LEN];
+        rsp[..4].copy_from_slice(&[0x4B, HID_OP_READ, 0x09, 0x0B]);
+        rsp[5] = 0;
+        rsp[8..10].copy_from_slice(&freq_hz.to_le_bytes());
+        rsp[10..12].copy_from_slice(&q_raw.to_le_bytes());
+        rsp[12..14].copy_from_slice(&gain_raw.to_le_bytes());
+        rsp[14] = FilterType::Peaking.as_u8();
+        assert!(matches!(
+            hid::decode_peq_band_response(&rsp),
+            Err(ProtocolError::InvalidParameter { field, .. }) if field == expected_field
+        ));
+    }
+
+    // M-02: GAIA F5 0x0A05 page=0/1 回读与 F5 0x0A06 单段请求对畸形活跃段同样拒收。
+    let gaia_cases: [(u16, u16, i16, &str); 4] = [
+        (0, 4_096, 0, "band.freq_hz"),
+        (1_000, 0, 0, "band.q"),
+        (1_000, 4_096, i16::MAX, "band.gain_db"),
+        (10, 4_096, 0, "band.freq_hz"),
+    ];
+    for (freq_hz, q_q12, gain_60th, expected_field) in gaia_cases {
+        // 1) F5 0x0A06 请求解码
+        let mut req = vec![0x00, 0x1D, 0x0A, 0x06, 0, 0, 0x00, 0x00];
+        req.extend_from_slice(&freq_hz.to_be_bytes());
+        req.extend_from_slice(&q_q12.to_be_bytes());
+        req.push(FilterType::Peaking.to_internal_byte());
+        req.extend_from_slice(&gain_60th.to_be_bytes());
+        assert!(matches!(
+            gaia::decode_f5_peq_band_request_ext(&req),
+            Err(ProtocolError::InvalidParameter { field, .. }) if field == expected_field
+        ));
+
+        // 2) F5 0x0A05 page=0 响应解码
+        let mut p0 = vec![0x00, 0x1D, 0x0B, 0x05, 0, 7, 0x00, 0x00];
+        p0.extend_from_slice(&freq_hz.to_be_bytes());
+        p0.extend_from_slice(&q_q12.to_be_bytes());
+        p0.push(FilterType::Peaking.to_internal_byte());
+        p0.extend_from_slice(&gain_60th.to_be_bytes());
+        for _ in 1..8 {
+            p0.extend_from_slice(&1_000_u16.to_be_bytes());
+            p0.extend_from_slice(&4_096_u16.to_be_bytes());
+            p0.push(FilterType::Peaking.to_internal_byte());
+            p0.extend_from_slice(&0_i16.to_be_bytes());
+        }
+        assert!(matches!(
+            gaia::decode_f5_peq_all_response(&p0),
+            Err(ProtocolError::InvalidParameter { field, .. }) if field == expected_field
+        ));
+    }
+
+    // L-01: 扩展槽位（8..=17）FilterType::Off 携带超大 q/gain_db 编码时必须规范化为标准 Off，不得饱和截断。
+    let wild_off = PeqBand {
+        index: 12,
+        freq_hz: 0,
+        q: 99_999.0,
+        gain_db: -99_999.0,
+        filter_type: FilterType::Off,
+    };
+    let hid_off = hid::encode_peq_band_write_with_apply(&wild_off, false).unwrap();
+    assert_eq!(u16::from_le_bytes([hid_off[8], hid_off[9]]), 1_000);
+    assert_eq!(i16::from_le_bytes([hid_off[10], hid_off[11]]), 256);
+    assert_eq!(i16::from_le_bytes([hid_off[12], hid_off[13]]), 0);
+    assert_eq!(hid_off[14], FilterType::Off.as_u8());
+
+    let gaia_off = gaia::f5_set_peq_band_ext(&wild_off, 0.0, false).unwrap();
+    assert_eq!(u16::from_be_bytes([gaia_off[8], gaia_off[9]]), 1_000);
+    assert_eq!(u16::from_be_bytes([gaia_off[10], gaia_off[11]]), 4_096);
+    assert_eq!(gaia_off[12], 0xFF);
+    assert_eq!(i16::from_be_bytes([gaia_off[13], gaia_off[14]]), 0);
+
+    // L-04: parse_apo_peq_all_enabled 合法支持 256 段（索引 0..=255 唯一），超过 256 段显式报错。
+    let build_apo = |count: usize| -> String {
+        (1..=count)
+            .map(|n| format!("Filter {n}: ON PK Fc 1000 Hz Gain 0.0 dB Q 1.0"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let doc_256 = mm3a_protocol::parse_apo_peq_all_enabled(&build_apo(256)).unwrap();
+    assert_eq!(doc_256.bands.len(), 256);
+    assert_eq!(doc_256.bands[0].index, 0);
+    assert_eq!(doc_256.bands[255].index, 255);
+
+    assert!(matches!(
+        mm3a_protocol::parse_apo_peq_all_enabled(&build_apo(257)),
+        Err(ProtocolError::InvalidParameter {
+            field: "apo.bands",
+            ..
+        })
+    ));
+}

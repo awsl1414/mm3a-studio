@@ -503,3 +503,53 @@ fn ble_gaia_f5_and_f31_error_bit_decoders() {
         ));
     }
 }
+
+#[test]
+fn m03_gaia_f0_f14_f16_f30_error_bit_decoders() {
+    // M-03: F0 / F14 / F16 / F30 响应解码器必须统一解析错误位 0x80（区分 IN_PROGRESS 与其他设备错误码）。
+    assert!(matches!(
+        gaia::decode_f0_device_name_response(&[0x00, 0x1D, 0x01, 0x82, 0x07]),
+        Err(ProtocolError::GaiaOperationInProgress {
+            feature: 0x00,
+            op: 0x02
+        })
+    ));
+    assert!(matches!(
+        gaia::decode_f0_firmware_version_response(&[0x00, 0x1D, 0x01, 0x85, 0x01]),
+        Err(ProtocolError::GaiaDeviceError {
+            feature: 0x00,
+            op: 0x05,
+            code: 0x01
+        })
+    ));
+    assert!(matches!(
+        gaia::decode_f14_prompt_tone_response(&[0x00, 0x1D, 0x1D, 0x81, 0x07]),
+        Err(ProtocolError::GaiaOperationInProgress {
+            feature: 0x1C,
+            op: 0x01
+        })
+    ));
+    assert!(matches!(
+        gaia::decode_f16_ldac_response(&[0x00, 0x1D, 0x21, 0x81, 0x01]),
+        Err(ProtocolError::GaiaDeviceError {
+            feature: 0x20,
+            op: 0x01,
+            code: 0x01
+        })
+    ));
+    assert!(matches!(
+        gaia::decode_f30_lr_reverse_response(&[0x00, 0x1D, 0x3D, 0x82, 0x07]),
+        Err(ProtocolError::GaiaOperationInProgress {
+            feature: 0x3C,
+            op: 0x02
+        })
+    ));
+    assert!(matches!(
+        gaia::decode_f30_lr_reverse_response(&[0x00, 0x1D, 0x3D, 0x81, 0x01]),
+        Err(ProtocolError::GaiaDeviceError {
+            feature: 0x3C,
+            op: 0x01,
+            code: 0x01
+        })
+    ));
+}

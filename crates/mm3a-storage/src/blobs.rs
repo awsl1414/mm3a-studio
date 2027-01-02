@@ -7,8 +7,8 @@
 //! - 写入走同目录临时文件 + `sync_all` + 原子重命名，替换或删除旧资产时在引用计数归零后自动清理孤儿文件。
 
 use std::collections::BTreeMap;
-use std::fs::{self, OpenOptions};
-use std::io::{ErrorKind, Write};
+use std::fs::{self, File, OpenOptions};
+use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -104,20 +104,33 @@ impl BlobBackend {
             Self::Disk(dir) => {
                 fs::create_dir_all(dir).map_err(|err| StorageError::io("create blobs_dir", err))?;
                 let target = dir.join(rel_path);
-                let intact = match fs::metadata(&target) {
-                    Ok(meta)
-                        if meta.is_file()
-                            && usize::try_from(meta.len()).ok() == Some(bytes.len()) =>
-                    {
-                        fs::read(&target)
-                            .is_ok_and(|existing| compute_sha256_hex(&existing) == expected_sha256)
+                let (intact, overwrite_existing) = match fs::symlink_metadata(&target) {
+                    Ok(meta) if meta.file_type().is_symlink() => {
+                        return Err(StorageError::UnsafePath {
+                            reason: format!("资产目标路径禁止为符号链接：{rel_path}"),
+                        });
                     }
-                    _ => false,
+                    Ok(meta) => {
+                        let intact = meta.is_file()
+                            && usize::try_from(meta.len()).ok() == Some(bytes.len())
+                            && read_bounded_file(
+                                &target,
+                                bytes.len(),
+                                "verify existing asset blob",
+                            )
+                            .is_ok_and(|existing| {
+                                existing.len() == bytes.len()
+                                    && compute_sha256_hex(&existing) == expected_sha256
+                            });
+                        (intact, true)
+                    }
+                    Err(err) if err.kind() == ErrorKind::NotFound => (false, false),
+                    Err(err) => return Err(StorageError::io("stat asset blob before write", err)),
                 };
                 if intact {
                     return Ok(());
                 }
-                atomic_write_file(dir, &target, bytes, target.exists())
+                atomic_write_file(dir, &target, bytes, overwrite_existing)
             }
             Self::Memory(store) => {
                 let mut guard = store.lock().map_err(|_| StorageError::LockPoisoned {
@@ -134,13 +147,18 @@ impl BlobBackend {
         match self {
             Self::Disk(dir) => {
                 let target = dir.join(rel_path);
-                let meta = fs::metadata(&target).map_err(|err| {
+                let meta = fs::symlink_metadata(&target).map_err(|err| {
                     if err.kind() == ErrorKind::NotFound {
                         StorageError::not_found("asset_blob_file", rel_path)
                     } else {
                         StorageError::io("stat asset blob", err)
                     }
                 })?;
+                if meta.file_type().is_symlink() || !meta.is_file() {
+                    return Err(StorageError::UnsafePath {
+                        reason: format!("资产路径必须是常规文件（禁止符号链接）：{rel_path}"),
+                    });
+                }
                 let file_len = usize::try_from(meta.len()).unwrap_or(usize::MAX);
                 if file_len > MAX_ASSET_BLOB_BYTES {
                     return Err(StorageError::BlobTooLarge {
@@ -148,7 +166,7 @@ impl BlobBackend {
                         max: MAX_ASSET_BLOB_BYTES,
                     });
                 }
-                fs::read(&target).map_err(|err| StorageError::io("read asset blob", err))
+                read_bounded_file(&target, MAX_ASSET_BLOB_BYTES, "read asset blob")
             }
             Self::Memory(store) => {
                 let guard = store.lock().map_err(|_| StorageError::LockPoisoned {
@@ -560,6 +578,40 @@ pub(crate) fn delete_blobs_by_purpose_tx(
 
     let orphans = collect_orphan_rel_paths(tx, existing, None)?;
     Ok((deleted, orphans))
+}
+
+pub(crate) fn count_blob_references_by_rel_path_tx(
+    tx: &Transaction<'_>,
+    rel_path: &str,
+) -> StorageResult<i64> {
+    tx.query_row(
+        "SELECT COUNT(*) FROM asset_blobs WHERE rel_path = ?1",
+        [rel_path],
+        |row| row.get(0),
+    )
+    .map_err(|err| StorageError::from_sqlite("count asset_blob references by rel_path", err))
+}
+
+fn read_bounded_file(
+    path: &Path,
+    max_bytes: usize,
+    context: &'static str,
+) -> StorageResult<Vec<u8>> {
+    let file = File::open(path).map_err(|err| StorageError::io(context, err))?;
+    let limit = u64::try_from(max_bytes)
+        .unwrap_or(u64::MAX)
+        .saturating_add(1);
+    let mut buf = Vec::new();
+    file.take(limit)
+        .read_to_end(&mut buf)
+        .map_err(|err| StorageError::io(context, err))?;
+    if buf.len() > max_bytes {
+        return Err(StorageError::BlobTooLarge {
+            actual: buf.len(),
+            max: max_bytes,
+        });
+    }
+    Ok(buf)
 }
 
 fn collect_orphan_rel_paths(

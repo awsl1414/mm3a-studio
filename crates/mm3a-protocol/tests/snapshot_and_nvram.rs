@@ -79,6 +79,35 @@ fn hid_24b_snapshot_decodes_tracks_flags_bounds_and_rejects_corrupt_fields() {
     mutex_snap[14] |= V2_FLAG_LED_MODE_MASK;
     assert!(hid::decode_status_snapshot_response(&mutex_snap, "1.2.5-v2").is_err());
 
+    // M-01: 保留位 bit7 (0x80) 在 HID 0x26 快照中必须 Fail-Closed 拒收。
+    let mut reserved_flag_snap = snap;
+    reserved_flag_snap[14] |= 0x80;
+    assert!(matches!(
+        hid::decode_status_snapshot_response(&reserved_flag_snap, "1.2.5-v2"),
+        Err(ProtocolError::InvalidParameter {
+            field: "v2_cfg_t.flags",
+            ..
+        })
+    ));
+
+    // H-05: 勘误 E-07，HID 0x26 快照中的正值 PRE_GAIN 必须拒收，0.0 dB 合法放行。
+    let mut zero_pg_snap = snap;
+    zero_pg_snap[11..13].copy_from_slice(&0_i16.to_be_bytes());
+    assert_eq!(
+        hid::decode_status_snapshot_response(&zero_pg_snap, "1.2.5-v2")
+            .unwrap()
+            .pre_gain_db,
+        0.0
+    );
+    for bad_pg in [1_i16, 360_i16, i16::MAX] {
+        let mut pos_pg_snap = snap;
+        pos_pg_snap[11..13].copy_from_slice(&bad_pg.to_be_bytes());
+        assert!(matches!(
+            hid::decode_status_snapshot_response(&pos_pg_snap, "1.2.5-v2"),
+            Err(ProtocolError::PositivePreGainForbidden { .. })
+        ));
+    }
+
     // 非法 v2_profile_id 与非法输入源必须 Fail-Closed 拒收。
     for bad_profile in [0_u8, 4] {
         let mut bad_prof = snap;
@@ -189,11 +218,9 @@ fn hid_24b_page1_vu_and_gaia_20b_compact_snapshot_decoders() {
     ));
 }
 
-#[test]
-fn gaia_20b_compact_snapshot_and_f31_master_vol_decoders() {
-    // BLE GAIA F31 op 0x07 20 B 紧凑快照（旧版 16 档，未置位 bit5）。
+fn build_valid_gaia_compact_snapshot() -> [u8; 20] {
     let pg = (-120_i16).to_be_bytes();
-    let compact = [
+    [
         0x00,
         0x1D,
         0x3F,
@@ -214,7 +241,68 @@ fn gaia_20b_compact_snapshot_and_f31_master_vol_decoders() {
         2,
         3,
         COMPACT_LDAC_HIRES_BIT | COMPACT_CAP_PEQ_18BAND | SYS52_RATE_96K,
-    ];
+    ]
+}
+
+#[test]
+fn h05_m01_gaia_snapshot_and_boot_config_reject_positive_pregain_and_illegal_flags() {
+    let compact = build_valid_gaia_compact_snapshot();
+
+    // H-05: 勘误 E-07，GAIA F31 op 0x07 紧凑快照中的正值 PRE_GAIN 必须拒收，0.0 dB 合法放行。
+    let mut compact_zero_pg = compact;
+    compact_zero_pg[11..13].copy_from_slice(&0_i16.to_be_bytes());
+    assert_eq!(
+        gaia::decode_f31_compact_snapshot_response(&compact_zero_pg, "1.2.5-v2")
+            .unwrap()
+            .pre_gain_db,
+        0.0
+    );
+    for bad_pg in [1_i16, 360_i16, i16::MAX] {
+        let mut compact_pos_pg = compact;
+        compact_pos_pg[11..13].copy_from_slice(&bad_pg.to_be_bytes());
+        assert!(matches!(
+            gaia::decode_f31_compact_snapshot_response(&compact_pos_pg, "1.2.5-v2"),
+            Err(ProtocolError::PositivePreGainForbidden { .. })
+        ));
+    }
+
+    // M-01: GAIA F31 op 0x07 与 HID 0x29 / GAIA F31 op 0x08 必须一致拒绝 0x80 保留位与 0x44 互斥位。
+    for bad_flags in [0x80_u8, 0x44_u8, 0xC4_u8] {
+        let mut bad_compact = compact;
+        bad_compact[14] = bad_flags;
+        assert!(matches!(
+            gaia::decode_f31_compact_snapshot_response(&bad_compact, "1.2.5-v2"),
+            Err(ProtocolError::InvalidParameter {
+                field: "v2_cfg_t.flags",
+                ..
+            })
+        ));
+
+        let mut bad_hid_boot = [0_u8; HID_REPORT_LEN];
+        bad_hid_boot[..7].copy_from_slice(&[0x4B, 0x80, 0x29, 0x03, 0xFF, bad_flags, 0x00]);
+        assert!(matches!(
+            hid::decode_boot_config_response(&bad_hid_boot),
+            Err(ProtocolError::InvalidParameter {
+                field: "v2_cfg_t.flags",
+                ..
+            })
+        ));
+
+        let bad_gaia_boot = [0x00, 0x1D, 0x3F, 0x08, 0xFF, bad_flags, 0x00];
+        assert!(matches!(
+            gaia::decode_f31_boot_config_response(&bad_gaia_boot),
+            Err(ProtocolError::InvalidParameter {
+                field: "v2_cfg_t.flags",
+                ..
+            })
+        ));
+    }
+}
+
+#[test]
+fn gaia_20b_compact_snapshot_and_f31_master_vol_decoders() {
+    // BLE GAIA F31 op 0x07 20 B 紧凑快照（旧版 16 档，未置位 bit5）。
+    let compact = build_valid_gaia_compact_snapshot();
     assert_eq!(compact.len(), 20);
     let snap = gaia::decode_f31_compact_snapshot_response(&compact, "1.2.5-v2").unwrap();
     assert_eq!(snap.track, FirmwareTrack::V2Full);

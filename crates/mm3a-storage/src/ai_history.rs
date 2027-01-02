@@ -256,16 +256,23 @@ pub fn validate_ai_message(msg: &AiMessage) -> StorageResult<()> {
     Ok(())
 }
 
-/// 递归检测 JSON 对象中是否包含带非空字符串值的敏感凭据键名（如 `authorization`、`x-api-key`、`api_key`）。
+/// 递归检测 JSON 值中是否包含非空标量叶节点（非空字符串或数值）。
+fn json_has_non_empty_scalar(value: &Value) -> bool {
+    match value {
+        Value::String(s) => !s.trim().is_empty(),
+        Value::Number(_) => true,
+        Value::Array(items) => items.iter().any(json_has_non_empty_scalar),
+        Value::Object(map) => map.values().any(json_has_non_empty_scalar),
+        Value::Null | Value::Bool(_) => false,
+    }
+}
+
+/// 递归检测 JSON 对象中是否包含带非空载荷的敏感凭据键名（如 `authorization`、`x-api-key`、`api_key`）。
 pub(crate) fn json_contains_sensitive_key(value: &Value) -> bool {
     match value {
         Value::Object(map) => map.iter().any(|(k, v)| {
             if crate::export::is_sensitive_key_name(k) {
-                match v {
-                    Value::String(s) => !s.trim().is_empty(),
-                    Value::Object(_) | Value::Array(_) => json_contains_sensitive_key(v),
-                    _ => false,
-                }
+                json_has_non_empty_scalar(v)
             } else {
                 json_contains_sensitive_key(v)
             }

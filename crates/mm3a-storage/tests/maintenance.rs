@@ -488,3 +488,80 @@ fn w115b_corrupt_journal_quarantine_concurrent_migrate_and_corrupt_maintenance_s
     assert!(healed_report.corrupt_db_recovered);
     healed_engine.quick_check().expect("healed db ok");
 }
+
+#[test]
+fn h04_concurrent_corrupt_db_recovery_quarantines_once_without_split_brain() {
+    use std::sync::{Arc, Barrier};
+    use std::thread;
+
+    use mm3a_storage::KvNamespace;
+
+    let ws = TempWorkspace::new("h04-concurrent-corrupt-recovery");
+    let paths = ws.paths();
+    paths.ensure_dirs().expect("ensure dirs");
+    fs::write(paths.db_path(), b"this-is-corrupt-sqlite-header-payload").expect("seed corrupt db");
+
+    let workers = 6_usize;
+    let barrier = Arc::new(Barrier::new(workers));
+    let mut handles = Vec::with_capacity(workers);
+    for _ in 0..workers {
+        let p = paths.clone();
+        let b = Arc::clone(&barrier);
+        handles.push(thread::spawn(move || {
+            b.wait();
+            StorageEngine::open_with_maintenance(p, "0.3.0")
+                .expect("concurrent corrupt recovery must succeed")
+        }));
+    }
+
+    let mut engines = Vec::with_capacity(workers);
+    let mut recovered_count = 0_usize;
+    for handle in handles {
+        let (engine, report) = handle.join().expect("join recovery worker");
+        if report.corrupt_db_recovered {
+            recovered_count += 1;
+        }
+        engines.push(engine);
+    }
+
+    assert_eq!(
+        recovered_count, 1,
+        "并发坏库恢复仅允许首个持锁线程隔离重建一次，严禁后续线程误隔离新建健康库"
+    );
+
+    let corrupt_archives: Vec<_> = fs::read_dir(&paths.data_dir)
+        .expect("read data_dir")
+        .filter_map(Result::ok)
+        .filter(|e| {
+            e.file_name()
+                .to_str()
+                .is_some_and(|n| n.starts_with("mm3a.db.corrupt-"))
+        })
+        .collect();
+    assert_eq!(
+        corrupt_archives.len(),
+        1,
+        "磁盘上只能产生 1 份 .corrupt-* 隔离归档，实际：{corrupt_archives:?}"
+    );
+
+    // 验证所有并发恢复得到的引擎句柄指向同一份活数据库（零脑裂）。
+    engines[0]
+        .set_kv(
+            "split_brain_probe",
+            KvNamespace::Console,
+            &serde_json::json!("shared-db-ok"),
+            1_000,
+        )
+        .expect("write through worker 0");
+    for (idx, engine) in engines.iter().enumerate() {
+        let entry = engine
+            .get_kv("split_brain_probe")
+            .expect("read probe")
+            .expect("all workers must see writes on the exact same healthy db");
+        assert_eq!(
+            entry.value,
+            serde_json::json!("shared-db-ok"),
+            "worker {idx} 发生脑裂，未读到共享健康库写入"
+        );
+    }
+}

@@ -1,6 +1,6 @@
 //! SQLite 连接 PRAGMA 初始化、`PRAGMA user_version` 显式顺序迁移、升级前备份与一致性体检。
 
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
@@ -291,8 +291,13 @@ pub fn backup_database_to(conn: &Connection, dest_path: &Path) -> StorageResult<
             .map_err(|err| StorageError::from_sqlite("run sqlite backup", err))?;
         drop(backup);
         drop(dst_conn);
-        let file =
-            File::open(&tmp_path).map_err(|err| StorageError::io("open temp backup file", err))?;
+        // Windows 的 FlushFileBuffers（File::sync_all）要求具备 GENERIC_WRITE 权限，
+        // 若以只读 File::open 打开会确定性返回 ERROR_ACCESS_DENIED。
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&tmp_path)
+            .map_err(|err| StorageError::io("open temp backup file", err))?;
         file.sync_all()
             .map_err(|err| StorageError::io("sync temp backup file", err))?;
         Ok(())
@@ -411,6 +416,55 @@ pub fn open_and_migrate(
     retry_open_on_busy(|| open_and_migrate_once(conn, db_path, &mut backup_path))
 }
 
+/// 在数据库同目录获取跨进程独占文件锁，用于串行化坏库隔离重建与 Schema 升级前备份。
+pub(crate) fn acquire_db_dir_lock(db_path: &Path, lock_file_name: &str) -> StorageResult<File> {
+    let parent = db_path.parent().unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent).map_err(|err| StorageError::io("create db lock dir", err))?;
+    let lock_path = parent.join(lock_file_name);
+    let lock_file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&lock_path)
+        .map_err(|err| StorageError::io("open db advisory lock file", err))?;
+    lock_file
+        .lock()
+        .map_err(|err| StorageError::io("acquire db advisory lock", err))?;
+    Ok(lock_file)
+}
+
+/// 在调用方已持有迁移目录锁的前提下，重读 `user_version` 并在尚无同版本备份时创建升级前快照。
+///
+/// 防止多进程并发升级时晚到进程将已升级的库覆盖写入 `mm3a.db.pre-v{N}.bak`。
+pub(crate) fn backup_pre_migration_if_needed(
+    conn: &Connection,
+    db_path: &Path,
+    expected_ver: u32,
+    latest_ver: u32,
+) -> StorageResult<Option<PathBuf>> {
+    let locked_ver = read_user_version(conn)?;
+    if locked_ver > latest_ver {
+        return Err(StorageError::UnsupportedSchemaVersion {
+            found: locked_ver,
+            supported: latest_ver,
+        });
+    }
+    if locked_ver == 0 || locked_ver >= latest_ver || locked_ver != expected_ver {
+        return Ok(None);
+    }
+    let Some(parent) = db_path.parent() else {
+        return Ok(None);
+    };
+    let next_ver = locked_ver + 1;
+    let target = parent.join(format!("{DB_FILE_NAME}.pre-v{next_ver}.bak"));
+    if !target.exists() {
+        backup_database_to(conn, &target)?;
+        prune_old_migration_backups(parent, MAX_MIGRATION_BACKUPS)?;
+    }
+    Ok(Some(target))
+}
+
 fn open_and_migrate_once(
     conn: &mut Connection,
     db_path: Option<&Path>,
@@ -427,20 +481,36 @@ fn open_and_migrate_once(
     }
 
     if current_ver < LATEST_SCHEMA_VERSION {
+        // 已有磁盘库跨版本升级时持目录锁串行化「升级前备份 + DDL 迁移」，
+        // 避免并发进程在完成升级后覆写 pre-v{N}.bak。
+        let migration_lock = match db_path {
+            Some(path) if current_ver > 0 => {
+                Some(acquire_db_dir_lock(path, ".mm3a-migration.lock")?)
+            }
+            _ => None,
+        };
+        let effective_ver = if migration_lock.is_some() {
+            read_user_version(conn)?
+        } else {
+            current_ver
+        };
+        if effective_ver > LATEST_SCHEMA_VERSION {
+            return Err(StorageError::UnsupportedSchemaVersion {
+                found: effective_ver,
+                supported: LATEST_SCHEMA_VERSION,
+            });
+        }
         if let Some(path) = db_path
-            && current_ver > 0
+            && effective_ver > 0
+            && effective_ver < LATEST_SCHEMA_VERSION
             && backup_path.is_none()
-            && let Some(parent) = path.parent()
         {
-            let next_ver = current_ver + 1;
-            let target = parent.join(format!("{DB_FILE_NAME}.pre-v{next_ver}.bak"));
-            backup_database_to(conn, &target)?;
-            prune_old_migration_backups(parent, MAX_MIGRATION_BACKUPS)?;
-            *backup_path = Some(target);
+            *backup_path =
+                backup_pre_migration_if_needed(conn, path, effective_ver, LATEST_SCHEMA_VERSION)?;
         }
 
         for &(target_ver, sql) in MIGRATIONS {
-            if target_ver <= current_ver {
+            if target_ver <= effective_ver {
                 continue;
             }
             let tx = conn
@@ -593,6 +663,81 @@ mod tests {
         for handle in handles {
             handle.join().expect("join barrier worker");
         }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn backup_database_to_and_pre_migration_lock_preserve_v1_snapshot_under_concurrent_upgrade() {
+        let dir = std::env::temp_dir().join(format!(
+            "mm3a-migrations-m05-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create temp dir");
+        let db_path = dir.join(DB_FILE_NAME);
+
+        // 初始化 v1 磁盘库并写入 v1 特征键。
+        let (conn_a, _) = open_disk_and_migrate(&db_path).expect("open v1 db");
+        conn_a
+            .execute(
+                "INSERT INTO app_kv_state (key, namespace, value_json, updated_at) \
+                 VALUES ('schema_marker', 'migration', '\"v1\"', 100)",
+                [],
+            )
+            .expect("seed v1 marker");
+
+        // H-01: 直接校验 backup_database_to 可读写句柄 sync_all + 原子落盘。
+        let manual_bak = dir.join("manual-sync-check.bak");
+        backup_database_to(&conn_a, &manual_bak).expect("backup_database_to must pass");
+        let manual_conn = Connection::open(&manual_bak).expect("open manual backup");
+        run_quick_check(&manual_conn).expect("manual backup quick_check");
+
+        // M-05: 模拟并发 v1 -> v2 升级，进程 A 持锁创建 pre-v2.bak 并升级至 v2；
+        // 进程 B（持有陈旧 expected_ver=1）等待锁释放后进入，绝不得将 v2 库覆写至 pre-v2.bak。
+        let lock_a = acquire_db_dir_lock(&db_path, ".mm3a-migration.lock").expect("lock A");
+        let bak_a = backup_pre_migration_if_needed(&conn_a, &db_path, 1, 2)
+            .expect("backup A")
+            .expect("A must create pre-v2.bak");
+        conn_a
+            .execute(
+                "UPDATE app_kv_state SET value_json = '\"v2\"' WHERE key = 'schema_marker'",
+                [],
+            )
+            .expect("write v2 marker");
+        conn_a
+            .pragma_update(None, "user_version", 2_u32)
+            .expect("bump user_version to 2");
+
+        let db_path_b = db_path.clone();
+        let peer = thread::spawn(move || {
+            let conn_b = Connection::open(&db_path_b).expect("open peer conn");
+            let _lock_b = acquire_db_dir_lock(&db_path_b, ".mm3a-migration.lock").expect("lock B");
+            backup_pre_migration_if_needed(&conn_b, &db_path_b, 1, 2).expect("peer backup check")
+        });
+
+        thread::sleep(Duration::from_millis(25));
+        drop(lock_a);
+
+        let peer_result = peer.join().expect("join peer");
+        assert!(
+            peer_result.is_none(),
+            "已升级至 v2 后，晚到进程不得重复创建或覆写 pre-v2.bak"
+        );
+
+        let bak_conn = Connection::open(&bak_a).expect("open pre-v2.bak");
+        assert_eq!(read_user_version(&bak_conn).expect("bak ver"), 1);
+        let marker: String = bak_conn
+            .query_row(
+                "SELECT value_json FROM app_kv_state WHERE key = 'schema_marker'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("read backup marker");
+        assert_eq!(marker, "\"v1\"", "pre-v2.bak 必须完整保留升级前的 v1 数据");
+
         let _ = fs::remove_dir_all(&dir);
     }
 }

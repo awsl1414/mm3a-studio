@@ -519,6 +519,18 @@ pub const fn sanitize_band_for_stock_shared_slot(band: &PeqBand) -> PeqBand {
     }
 }
 
+/// 为 `HID 0x09` 与 `GAIA F5` 线协议编码规范化单个频段：
+/// 共享槽位（`0..7`）的 `Off` 按勘误 E-20 转为单位直通 `Peaking`，
+/// 扩展槽位（`8..17`）的 `Off` 统一规范化为 `PeqBand::off(index)`，避免任意 `q`/`gain_db` 编码饱和。
+pub(crate) const fn canonicalize_band_for_wire(band: &PeqBand) -> PeqBand {
+    let safe = sanitize_band_for_stock_shared_slot(band);
+    if matches!(safe.filter_type, FilterType::Off) {
+        PeqBand::off(safe.index)
+    } else {
+        safe
+    }
+}
+
 /// 面向工程诊断控制台的底层调试命令。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]

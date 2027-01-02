@@ -278,6 +278,10 @@ pub(crate) fn build_export_bundle(
                 }
                 true
             })
+            .map(|mut msg| {
+                msg.structured_json = msg.structured_json.as_ref().map(sanitize_json_value);
+                msg
+            })
             .collect();
         ai_conversations.push(ExportedAiConversation {
             conversation: conv,

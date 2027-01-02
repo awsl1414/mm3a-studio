@@ -236,10 +236,19 @@ fn normalize_app_version(raw: &str) -> String {
 fn open_and_recover_if_corrupt(db_path: &Path) -> StorageResult<(Connection, bool)> {
     match migrations::open_disk_and_migrate(db_path) {
         Ok((conn, _)) => Ok((conn, false)),
-        Err(StorageError::CorruptDatabase { .. }) if db_path.exists() => {
-            quarantine_corrupt_database_files(db_path)?;
-            let (fresh_conn, _) = migrations::open_disk_and_migrate(db_path)?;
-            Ok((fresh_conn, true))
+        // 不在无锁路径检查 db_path.exists()：对端进程可能正处于 rename 旧坏库到重建新库的窗口期，
+        // 必须先获取跨进程恢复锁再重检，确保等待对端重建完成后无缝复用健康库。
+        Err(StorageError::CorruptDatabase { .. }) => {
+            let _recovery_lock = migrations::acquire_db_dir_lock(db_path, ".mm3a-recovery.lock")?;
+            match migrations::open_disk_and_migrate(db_path) {
+                Ok((conn, _)) => Ok((conn, false)),
+                Err(StorageError::CorruptDatabase { .. }) if db_path.exists() => {
+                    quarantine_corrupt_database_files(db_path)?;
+                    let (fresh_conn, _) = migrations::open_disk_and_migrate(db_path)?;
+                    Ok((fresh_conn, true))
+                }
+                Err(err) => Err(err),
+            }
         }
         Err(err) => Err(err),
     }
