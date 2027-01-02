@@ -1,5 +1,6 @@
 //! 已解密 `XRES.bin` 资源归档目录解析器。
 
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
 use crate::crypto::read_u32_le;
@@ -24,6 +25,7 @@ pub fn parse_xres(xres: &[u8]) -> Result<Vec<XresEntry>, FotError> {
     }
 
     let mut entries = Vec::with_capacity(count);
+    let mut seen_names: BTreeSet<String> = BTreeSet::new();
     for idx in 0..count {
         let rec_start = XRES_DIR_HEADER_SIZE + idx * XRES_ENTRY_SIZE;
         let rec = &xres[rec_start..rec_start + XRES_ENTRY_SIZE];
@@ -33,6 +35,11 @@ pub fn parse_xres(xres: &[u8]) -> Result<Vec<XresEntry>, FotError> {
             .position(|&b| b == 0)
             .unwrap_or(XRES_ENTRY_NAME_LEN);
         let name = String::from_utf8_lossy(&raw_name[..nul]).into_owned();
+        if !seen_names.insert(name.clone()) {
+            return Err(FotError::InvalidXres {
+                reason: format!("目录项 {idx} 存在重复名称 `{name}`"),
+            });
+        }
         let flash_addr = read_u32_le(rec, XRES_ENTRY_NAME_LEN);
         let size = read_u32_le(rec, XRES_ENTRY_SIZE_OFFSET) as usize;
         if flash_addr < XRES_BASE_ADDR {

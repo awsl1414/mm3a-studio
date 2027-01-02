@@ -1055,7 +1055,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--diff-fot",
         nargs=2,
         metavar=("OLD_FOT", "NEW_FOT"),
-        help="对比两版官方 .fot 精确字节区间，阻断引导区变更并核查全部 28 洞与锚点漂移",
+        help="对比两版官方 .fot 精确字节区间，阻断引导区变更并核查全部 29 洞与锚点漂移",
     )
     return parser
 

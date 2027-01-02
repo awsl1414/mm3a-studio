@@ -1271,7 +1271,16 @@
       "runtimeVaHex": "0x10026918",
       "lengthBytes": 4,
       "stockBytesHex": "eff01f86",
-      "purpose": "全三档共享安全护栏（C18 v2_peq_biquad_safe）：挂钩 0x10026178 调用点，拦截 type_internal>4(含 0xFF Off)/freq==0/freq>=Fs/2/q<=0，直写 Q5.27 单位传递 [0x08000000,0,0,0,0]（封堵 E-20）"
+      "purpose": "全三档共享安全护栏（C18 v2_peq_biquad_safe）：挂钩 0x10026178 调用点，拦截 type_internal>4(含 0xFF Off)/freq==0/freq>=Fs/2/q<=0/|gain_db|>24.0 dB，直写 Q5.27 单位传递 [0x08000000,0,0,0,0]（封堵 E-20/H-1）"
+    },
+    {
+      "id": "peq_cm_save_800_safe",
+      "module": "Module PEQ Biquad Safe",
+      "xcodOffsetHex": "0x0269A2",
+      "runtimeVaHex": "0x100269A2",
+      "lengthBytes": 4,
+      "stockBytesHex": "ef909072",
+      "purpose": "全三档共享 Page 8 0x800 安全落盘钩子（覆盖 msg 0x794 与 BLE GAIA F5 0x0A06 全部 stock_peq_cm_save 路径）：落盘前在 64 B 栈副本清洗 type>4/freq==0/freq>=24000/q==0/|gain|>24 dB 为安全直通段（封堵 E-20/H-1/H-2）"
     },
     {
       "id": "pop_sr_set_safe",

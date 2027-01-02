@@ -4,7 +4,7 @@ from __future__ import annotations
 import struct
 
 from .checks_core import _assert_uac_fu2_descriptor, _verify_uac_ep0_on_xcod
-from .emulator import RV32Emulator
+from .emulator import RV32Emulator, create_v2_harness
 from .rom_stubs import (
     A0,
     A1,
@@ -487,7 +487,7 @@ def _case_u03_sleep_led_nvram(xcod: bytes, is_full: bool) -> dict:
 
     # 3) 冷启 NVRAM 读取（0x10024E34）与默认输入源覆盖（0x10024EDC）
     emu_boot = RV32Emulator(xcod)
-    nvram_blobs: dict[int, bytes] = {0xC0: b"\xFF" * 16, 0xD0: b"\xFF" * 16}
+    nvram_blobs: dict[int, bytes] = {0xC0: b"\xFF" * 16, 0xD0: b"\xFF" * 16, 0xEB: b"\x00"}
 
     def on_cm_read(e: RV32Emulator, _a: int) -> bool:
         ptr, key, sz = e.u.reg_read(A0), e.u.reg_read(A1), e.u.reg_read(A2)
@@ -496,7 +496,7 @@ def _case_u03_sleep_led_nvram(xcod: bytes, is_full: bool) -> dict:
         e.ret(0)
         return True
 
-    emu_boot.custom_hooks[FLASH + 0x24B30] = lambda e, _a: (e.ret(0), True)[1]
+    # H-3: 不再桩掉 0x24B30，让真实 stock_prompt_nvram_load 经 cm_read 读取 0xEB
     emu_boot.custom_hooks[FLASH + 0x30868] = on_cm_read
     emu_boot.custom_hooks[FLASH + 0x308CA] = lambda e, _a: (e.record("cm_write"), e.ret(0), True)[2]
     emu_boot.custom_hooks[FLASH + 0x307B8] = lambda e, _a: (e.record("cm_sync"), e.ret(0), True)[2]
@@ -509,21 +509,60 @@ def _case_u03_sleep_led_nvram(xcod: bytes, is_full: bool) -> dict:
     assert emu_boot.read_u(0x4E50C, 4) == 0xFFFFFFFF  # 默认 auto_sleep=0 -> OFF_DEFAULT=-1
     assert emu_boot.read_u(0x2BBF1) == 0 and emu_boot.read_u(0x2BBF6, 2) == 0 and emu_boot.read_u(0x2BBF8, 2) == 0
 
-    # 合法 CRC-8 NVRAM -> 恢复 lr_rev=1, auto_sleep=0, prompt_mute=1, boot_src=2
+    # 合法 CRC-8 NVRAM + 0xEB=1 -> 恢复 lr_rev=1, auto_sleep=0, prompt_mute=1, boot_src=2
     nvram_blobs[0xC0] = fot_tool.encode_v2_cfg(
         fot_tool.V2Cfg(flags=0x01 | 0x08 | 0x10, boot_default_source=2)
     )
+    nvram_blobs[0xEB] = b"\x01"
     emu_boot.write_u(0x4E551, 0, 1)
     emu_boot.write_u(0x4E54C, 0, 1)
     emu_boot.write_u(0x4E557, 0, 1)
     emu_boot.u.reg_write(S1, 0x4E4EC)
     emu_boot.run(FLASH + 0x24E34, stop=FLASH + 0x24E38, check_callee_saved=True)
     assert emu_boot.read_u(0x4E551) == 1 and emu_boot.read_u(0x4E54C) == 1
+    assert (emu_boot.read_u(0x2BBE3) & 0x08) == 0x08
     emu_boot.u.reg_write(S1, 0x4E4EC)
     emu_boot.run(FLASH + 0x24EDC, stop=FLASH + 0x24EE0, check_callee_saved=True)
     assert emu_boot.read_u(0x4E557) == 2
 
+    # H-3 双向 PROMPT_MUTE 脑裂回归（真实 0x24B30 + 0xEB SSOT）：
+    # Case 1: 原厂/F14 已静音 (0xEB=1, 0xC0.bit3=0) -> 冷启 0x4E54C==1 且镜像至 0x2BBE3.bit3==1；
+    #         再经 Studio HID 0x29 persist=1 取消静音 -> 同步落盘 0xEB=0 与 0xC0.bit3=0 -> 冷启保持 0！
+    emu_h3, st_h3 = create_v2_harness(xcod)
+    st_h3["nvram"][0xEB] = b"\x01"
+    st_h3["nvram"][0xC0] = fot_tool.encode_v2_cfg(fot_tool.V2Cfg(flags=0x00))
+    emu_h3.write_u(0x4E54C, 0, 1)
+    emu_h3.u.reg_write(S1, 0x4E4EC)
+    emu_h3.run(FLASH + 0x24E34, stop=FLASH + 0x24E38, check_callee_saved=True)
+    assert emu_h3.read_u(0x4E54C) == 1 and (emu_h3.read_u(0x2BBE3) & 0x08) == 0x08, (
+        "H-3 Case 1: 冷启未从 0xEB=1 同步镜像 PROMPT_MUTE 至 0x2BBE3 bit3"
+    )
+    emu_h3.calls.clear()
+    unmute_pkt = bytes([HID_REPORT_ID, HID_OP_WRITE, 0x29, 0x04, 0xFF, 0x08, 0x00, 0x01])
+    emu_h3.u.mem_write(0x64000, unmute_pkt.ljust(64, b"\x00"))
+    emu_h3.run(FLASH + 0x0C048, stop=DONE, args=(0x64000, 64), seed_sentinels=True)
+    assert st_h3["nvram"][0xEB] == b"\x00", f"H-3 Case 1: HID 0x29 取消静音未同步写 0xEB=0：{st_h3['nvram'][0xEB]!r}"
+    assert (st_h3["nvram"][0xC0][3] & 0x08) == 0x00
+    assert len(emu_h3.calls.get("cm_sync", [])) == 1, "H-3 Case 1: 必须复用单次 cm_sync（零额外磨损）"
+    emu_h3.write_u(0x4E54C, 1, 1)
+    emu_h3.u.reg_write(S1, 0x4E4EC)
+    emu_h3.run(FLASH + 0x24E34, stop=FLASH + 0x24E38, check_callee_saved=True)
+    assert emu_h3.read_u(0x4E54C) == 0 and (emu_h3.read_u(0x2BBE3) & 0x08) == 0x00, (
+        "H-3 Case 1: Studio 取消静音后冷启回弹静音！"
+    )
+
+    # Case 2: Studio 静音后，原厂 GAIA F14 仅写 0xEB=0 取消静音 (0xEB=0, 0xC0.bit3=1) -> 冷启必须保持 0 且清 bit3！
+    st_h3["nvram"][0xEB] = b"\x00"
+    st_h3["nvram"][0xC0] = fot_tool.encode_v2_cfg(fot_tool.V2Cfg(flags=0x08))
+    emu_h3.write_u(0x4E54C, 1, 1)
+    emu_h3.u.reg_write(S1, 0x4E4EC)
+    emu_h3.run(FLASH + 0x24E34, stop=FLASH + 0x24E38, check_callee_saved=True)
+    assert emu_h3.read_u(0x4E54C) == 0 and (emu_h3.read_u(0x2BBE3) & 0x08) == 0x00, (
+        "H-3 Case 2: F14 取消静音 (0xEB=0) 后冷启被 0xC0.bit3=1 粘滞拉回静音！"
+    )
+
     # 互斥损坏 NVRAM：(flags & 0x44) == 0x44 或保留高位 bit7 (0x80) 即使 CRC-8 合法也必须冷启安全降级且 0 次写回
+    nvram_blobs[0xEB] = b"\x00"
     for bad_flags in (0x44, 0x45, 0x80, 0xC4):
         bad_payload = struct.pack(
             "<HBBHBBBBB4s", 0x3256, 1, bad_flags, 180, 64, 1, 2, 3, 2, b"\x00\x00\x00\x00"

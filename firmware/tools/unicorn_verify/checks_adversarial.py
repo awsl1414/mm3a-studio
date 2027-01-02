@@ -420,24 +420,28 @@ def _case_u07_adversarial_boundary_matrix(
             dbg_guard_blocks += 1
 
         # F4) 合法写：P00:0x0F=0xCF、合法 P04:0x20 16 B 混音器（-3 dB 与 +3.00 dB 上限）、合法 P04:0x7C 8 B 平衡、安全紧邻边界，再经真位操作 I2C 读回！
+        # L-1: 每次写/读/NACK 结束后均须恢复 P00:00 = 0（Page-0 卫生不变量）
         st_d["i2c_writes"].clear()
         _hid(emu_d, bytes([0x4B, 0x01, 0x3D, 0x06, 0x81, 0x58, 0x00, 0x0F, 0x01, 0xCF]))
-        assert st_d["i2c_writes"] == [(0x58, 0x00, 0x00), (0x58, 0x0F, 0xCF)]
+        assert st_d["i2c_writes"] == [(0x58, 0x00, 0x00), (0x58, 0x0F, 0xCF), (0x58, 0x00, 0x00)]
+        assert st_d["acm_page"][0x58] == 0
         assert emu_d.read_u(0x2BBFB + ((emu_d.read_u(0x2BBFA) - 1) % 5)) == 0xD1
 
         atomic_mix = struct.pack(">iiii", 0x00B4CE08, 0x005A8279, -0x00B4CE08, -0x005A8279)
         st_d["i2c_writes"].clear()
         _hid(emu_d, bytes([0x4B, 0x01, 0x3D, 5 + 16, 0x81, 0x5C, 0x04, 0x20, 16]) + atomic_mix)
-        assert len(st_d["i2c_writes"]) == 17 and st_d["i2c_writes"][0] == (0x5C, 0x00, 0x04)
+        assert len(st_d["i2c_writes"]) == 18 and st_d["i2c_writes"][0] == (0x5C, 0x00, 0x04)
+        assert st_d["i2c_writes"][-1] == (0x5C, 0x00, 0x00) and st_d["acm_page"][0x5C] == 0
         assert emu_d.read_u(0x2BBFB + ((emu_d.read_u(0x2BBFA) - 1) % 5)) == 0xD1
 
         atomic_bal = struct.pack(">II", 0x005A8279, 0x005A8279)
         st_d["i2c_writes"].clear()
         _hid(emu_d, bytes([0x4B, 0x01, 0x3D, 5 + 8, 0x81, 0x58, 0x04, 0x7C, 8]) + atomic_bal)
-        assert len(st_d["i2c_writes"]) == 9 and st_d["i2c_writes"][0] == (0x58, 0x00, 0x04)
+        assert len(st_d["i2c_writes"]) == 10 and st_d["i2c_writes"][0] == (0x58, 0x00, 0x04)
+        assert st_d["i2c_writes"][-1] == (0x58, 0x00, 0x00) and st_d["acm_page"][0x58] == 0
         assert emu_d.read_u(0x2BBFB + ((emu_d.read_u(0x2BBFA) - 1) % 5)) == 0xD1
 
-        # 校验受保护区紧邻的合法边界写均放行 (0xD1)
+        # 校验受保护区紧邻的合法边界写均放行 (0xD1) 且恢复 Page 0
         for pg, rg, dat in (
             (0x04, 0x8B, bytes([0x11])),
             (0x0A, 0x78, bytes([0x22])),
@@ -446,7 +450,8 @@ def _case_u07_adversarial_boundary_matrix(
         ):
             st_d["i2c_writes"].clear()
             _hid(emu_d, bytes([0x4B, 0x01, 0x3D, 5 + len(dat), 0x81, 0x58, pg, rg, len(dat)]) + dat)
-            assert len(st_d["i2c_writes"]) == 1 + len(dat)
+            assert len(st_d["i2c_writes"]) == 2 + len(dat)
+            assert st_d["i2c_writes"][-1] == (0x58, 0x00, 0x00) and st_d["acm_page"][0x58] == 0
             assert emu_d.read_u(0x2BBFB + ((emu_d.read_u(0x2BBFA) - 1) % 5)) == 0xD1
 
         # 用 sub 0x80 真位操作 I2C 读回 0x5C P04:0x20 (16 B)、0x58 P04:0x7C (8 B) 与 0x58 P00:0x0F (1 B)
@@ -454,11 +459,13 @@ def _case_u07_adversarial_boundary_matrix(
         r_mix = _hid(emu_d, bytes([0x4B, 0x80, 0x3D, 0x05, 0x80, 0x5C, 0x04, 0x20, 16]))
         assert r_mix is not None and r_mix[:5] == bytes([0x4B, 0x80, 0x3D, 17, 0x80])
         assert r_mix[5:21] == atomic_mix, f"I2C 读回数据不匹配：{r_mix[5:21].hex()}"
+        assert st_d["acm_page"][0x5C] == 0, "L-1: sub 0x80 读 P04 后未归位 Page 0"
         assert emu_d.read_u(0x2BBFB + ((emu_d.read_u(0x2BBFA) - 1) % 5)) == 0xD0
 
         r_bal = _hid(emu_d, bytes([0x4B, 0x80, 0x3D, 0x05, 0x80, 0x58, 0x04, 0x7C, 8]))
         assert r_bal is not None and r_bal[:5] == bytes([0x4B, 0x80, 0x3D, 9, 0x80])
         assert r_bal[5:13] == atomic_bal, f"I2C 平衡读回数据不匹配：{r_bal[5:13].hex()}"
+        assert st_d["acm_page"][0x58] == 0, "L-1: sub 0x80 读平衡后未归位 Page 0"
 
         st_d["i2c_bus"]["seq"].clear()
         r_vol = _hid(emu_d, bytes([0x4B, 0x80, 0x3D, 0x05, 0x80, 0x58, 0x00, 0x0F, 1]))

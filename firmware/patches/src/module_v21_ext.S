@@ -41,6 +41,8 @@ v2_fill_vu_core:
     sb   a1, 7(a0)
     ret
 
+.section .cave_c6_vu, "ax"
+
 /* HID 0x3B (VU_TELEMETRY, 只读, LEN=14，复用 v2_fill_vu_14b) */
 .globl v2_hid_3b_vu_telemetry
 v2_hid_3b_vu_telemetry:

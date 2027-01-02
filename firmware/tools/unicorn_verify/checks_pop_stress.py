@@ -474,7 +474,6 @@ def run_pop_stress_tests(
         e.ret(0),
         True,
     )[2]
-    emu_up.custom_hooks[FLASH + 0x24B30] = lambda e, _a: (e.ret(0), True)[1]
     emu_up.custom_hooks[FLASH + 0x215C0] = lambda e, _a: (e.ret(0), True)[1]
     emu_up.write_u(0x4E53E, 0x0A, 1)
     emu_up.write_u(0x4E53F, 0x0A, 1)

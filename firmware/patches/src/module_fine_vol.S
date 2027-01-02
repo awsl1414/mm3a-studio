@@ -187,15 +187,14 @@ v2_vol_boot_restore_and_ret:
     jalr zero, tp, 0xbe
 
 #ifdef V2_ENABLE_FULL
-/* 6. HID 0x26 page=1 能力位与动态 VOL_MAX 填充助手（腾挪出满载的 C1，释放 8 B 余量） */
+.section .cave_c5_peq, "ax"
+/* 6. HID 0x26 page=1 能力位与动态 VOL_MAX 填充助手（尾调 v2_read_vol_max_at_a0_plus_2，20 B 落 C5） */
 .globl v2_hid26_p1_caps
 v2_hid26_p1_caps:
     c.li a4, V2_PEQ_MAX_BANDS
     sb   a4, 15(sp)
     c.li a4, V2_CAP_PEQ_18BAND | V2_CAP_FINE_VOL_100
     sb   a4, 16(sp)
-    lui  a4, 0x40
-    lbu  a4, 0x2b7(a4)
-    sb   a4, 17(sp)
-    ret
+    addi a0, sp, 15
+    j    v2_read_vol_max_at_a0_plus_2
 #endif

@@ -64,20 +64,32 @@ v2_bg_allowlist_f5:
     c.li t3, 1
     jr   t1
 
-.section .cave_c14, "ax"
+.section .cave_c12_led, "ax"
 
-/* 紧凑字节拷贝辅助（18 B）：a0=dst, a1=src, a2=count */
-.globl v2_copy_bytes
-v2_copy_bytes:
-    lbu  a4, 0(a1)
-    sb   a4, 0(a0)
-    c.addi a0, 1
-    c.addi a1, 1
-    c.addi a2, -1
-    c.bnez a2, v2_copy_bytes
-    ret
+/* v2_apply_sleep_tmo_buf(a0=buf_ptr, a1=len) -> a0=0/1（支持 [lo, hi] 默认 persist=1 或 [lo, hi, persist]） */
+.globl v2_apply_sleep_tmo_buf
+v2_apply_sleep_tmo_buf:
+    jalr t0, tp, 0x84                  /* push ra, s0 */
+    c.li s0, 1                         /* 默认 persist=1 */
+    c.li a4, 3
+    bltu a1, a4, 1f
+    lbu  s0, 2(a0)
+    c.li a4, 2
+    bgeu s0, a4, .Lret1_c17
+1:
+    jal  ra, v2_set_sleep_tmo_ram
+    c.bnez a0, .Lpop_c17
+    c.beqz s0, .Lret0_c17
+    jal  ra, v2_cfg_save_sync
+.Lret0_c17:
+    c.li a0, 0
+.Lpop_c17:
+    jalr zero, tp, 0xbe
+.Lret1_c17:
+    c.li a0, 1
+    c.j  .Lpop_c17
 
-.section .cave_c3_helpers, "ax"
+.section .cave_c6_vu, "ax"
 
 /* v2_set_sleep_tmo_ram(a0=buf_ptr, a1=len) -> a0=0/1（仅校验并写入 RAM，不触发刷盘） */
 .globl v2_set_sleep_tmo_ram
@@ -102,29 +114,6 @@ v2_set_sleep_tmo_ram:
     c.li a0, 1
     ret
 
-/* v2_apply_sleep_tmo_buf(a0=buf_ptr, a1=len) -> a0=0/1（支持 [lo, hi] 默认 persist=1 或 [lo, hi, persist]） */
-.globl v2_apply_sleep_tmo_buf
-v2_apply_sleep_tmo_buf:
-    jalr t0, tp, 0x84                  /* push ra, s0 */
-    c.li s0, 1                         /* 默认 persist=1 */
-    c.li a4, 3
-    bltu a1, a4, 1f
-    lbu  s0, 2(a0)
-    c.li a4, 2
-    bgeu s0, a4, .Lret1_be
-1:
-    c.jal v2_set_sleep_tmo_ram
-    c.bnez a0, .Lpop_be
-    c.beqz s0, .Lret0_be
-    jal  ra, v2_cfg_save_sync
-.Lret0_be:
-    c.li a0, 0
-.Lpop_be:
-    jalr zero, tp, 0xbe
-.Lret1_be:
-    c.li a0, 1
-    c.j  .Lpop_be
-
 .section .cave_c13_rd, "ax"
 
 /* v2_read_vol_3b(a0=dst): [vol, mute, max_vol]（出口保留 a3=SYS_HI<<12） */
@@ -137,6 +126,8 @@ v2_read_vol_3b:
     c.srli a4, 1
     c.andi a4, 1
     sb   a4, 1(a0)
+.globl v2_read_vol_max_at_a0_plus_2
+v2_read_vol_max_at_a0_plus_2:
     lui  a4, 0x40
     lbu  a4, 0x2b7(a4)
     sb   a4, 2(a0)
@@ -155,8 +146,9 @@ v2_apply_led:
     lbu  a5, 0(s0)
     c.li a3, 3
     bgeu a5, a3, .Lret1_ba
-    c.li a3, 6
-    bltu s1, a3, 1f
+    c.li a3, 1                         /* 默认 persist=1 */
+    c.li a2, 6
+    bltu s1, a2, 1f
     lbu  a3, 5(s0)
     bgeu a3, a4, .Lret1_ba
 1:
@@ -166,26 +158,24 @@ v2_apply_led:
     c.beqz a5, 10f
     c.addi a5, -1
     c.slli a5, 2
-    c.li a3, V2_FLAG_LED_CUSTOM_RGB
-    sll  a3, a3, a5                    /* mode=1 -> 0x04<<0 (RGB), mode=2 -> 0x04<<4 (0x40 VU) */
-    c.or a4, a3
+    c.li a1, V2_FLAG_LED_CUSTOM_RGB
+    sll  a1, a1, a5                    /* mode=1 -> 0x04<<0 (RGB), mode=2 -> 0x04<<4 (0x40 VU) */
+    c.or a4, a1
 10:
     sb   a4, V2_CFG_FLAGS_OFF(a2)
     lbu  a4, 1(s0)
     sb   a4, V2_CFG_LED_BRI_OFF(a2)
     c.li a4, 5
-    bltu s1, a4, 2f
+    c.mv a1, s1
+    c.mv s1, a3                        /* s1 复用保存 persist */
+    bltu a1, a4, 2f
     addi a0, a2, V2_CFG_RGB_R_OFF
     addi a1, s0, 2
     c.li a2, 3
     jal  ra, v2_copy_bytes
 2:
     jal  ra, stock_led_update
-    c.li a4, 6
-    bltu s1, a4, 3f
-    lbu  a4, 5(s0)
-    c.beqz a4, .Lret0_ba
-3:
+    c.beqz s1, .Lret0_ba
     jal  ra, v2_cfg_save_sync
 .Lret0_ba:
     c.li a0, 0
@@ -224,15 +214,23 @@ v2_apply_boot:
     /* 保留位 bit7 (0x80) 必须在写 RAM/NVRAM 前零副作用拒收，严禁静默掩码 */
     lb   a3, 1(a0)
     bltz a3, .Lret1_be
-    lb   t0, 2(a0)
-    bltz t0, .Lret1_be
-    xor  t0, t0, a4
-    and  t0, t0, a3
-    xor  a4, a4, t0
+    lb   a1, 2(a0)
+    bltz a1, .Lret1_be
+    c.xor a1, a4
+    c.and a1, a3
+    c.xor a4, a1
     /* 互斥校验：(flags & 0x44) == 0x44 必须在写 RAM/NVRAM 前零副作用拒收 */
-    andi t0, a4, V2_FLAG_LED_MODE_MASK
-    addi t0, t0, -V2_FLAG_LED_MODE_MASK
-    beqz t0, .Lret1_be
+    andi a1, a4, V2_FLAG_LED_MODE_MASK
+    addi a1, a1, -V2_FLAG_LED_MODE_MASK
+    c.beqz a1, .Lret1_be
+    /* M-1: 显式清零 V2_FLAG_USB_KEEPALIVE (mask & 0x20 && !(new_flags & 0x20)) 时同步清除 POP_BLE_USB_KA_TMP */
+    andi a1, a3, V2_FLAG_USB_KEEPALIVE
+    c.beqz a1, 4f
+    andi a1, a4, V2_FLAG_USB_KEEPALIVE
+    c.bnez a1, 4f
+    lbu  a1, V2_POP_FLAGS_OFF(a2)
+    c.andi a1, ~POP_BLE_USB_KA_TMP
+    sb   a1, V2_POP_FLAGS_OFF(a2)
 4:
     sb   a5, V2_CFG_BOOT_SRC_OFF(a2)
     sb   a4, V2_CFG_FLAGS_OFF(a2)
@@ -241,8 +239,15 @@ v2_apply_boot:
     lui  a3, SYS_HI
     sb   a4, PROMPT_MUTE_LO(a3)
     c.beqz s0, .Lret0_be
-    jal  ra, v2_cfg_save_sync
-    c.j  .Lret0_be
+    addi a0, a3, PROMPT_MUTE_LO
+    jal  ra, v2_cfg_save_boot_sync
+.Lret0_be:
+    c.li a0, 0
+.Lpop_be:
+    jalr zero, tp, 0xbe
+.Lret1_be:
+    c.li a0, 1
+    c.j  .Lpop_be
 
 .section .cave_c13, "ax"
 
@@ -421,17 +426,11 @@ v2_gaia_f31_mux:
     lbu  a3, 0(a0)
     c.li a4, 2
     bgeu a3, a4, .Lf_err_p
-    c.li a5, 1                         /* 默认 persist=1 */
-    beq  a1, a4, .Lss_p2
-    c.li a4, 4
-    beq  a1, a4, .Lss_p4
-    c.j  .Lss_chk_tmo
-.Lss_p2:
-    lbu  a5, 1(a0)
-    c.j  .Lss_chk_p
-.Lss_p4:
-    lbu  a5, 3(a0)
-.Lss_chk_p:
+    c.li a5, 1                         /* 默认 persist=1（奇数长度 1/3）；偶数长度 2/4 末字节为 persist */
+    andi a4, a1, 1
+    c.bnez a4, .Lss_chk_tmo
+    add  a4, a0, a1
+    lbu  a5, -1(a4)
     c.li a4, 2
     bgeu a5, a4, .Lf_err_p
 .Lss_chk_tmo:
@@ -495,6 +494,18 @@ v2_gaia_f31_op10_save:
     c.li a1, 1
     c.j  .Lf_snd
 
+/* GAIA F31 op 0x0E SET 专用尾部：先发 ACK 回复再调 0x1005E66C（对齐原厂 GAIA F16 时序） */
+.globl v2_gaia_f31_send_then_mp
+v2_gaia_f31_send_then_mp:
+    sb   a1, 3(sp)
+    c.addi a1, 8
+    c.mv a0, sp
+    jal  ra, stock_gaia_send
+    c.addi16sp sp, 32
+    jal  ra, stock_bt_multipoint_apply
+    c.j  .Lf31_done
+
+.section .cave_c17_helpers, "ax"
 /* USB HID 0x09 GET（0x1001FE26）：严格校验 in[3]==2 且 s3 < 18 -> 跳回 0x1001FE38 */
 .globl v2_hid09_get_hook
 v2_hid09_get_hook:
@@ -510,17 +521,6 @@ v2_hid09_get_hook:
     j    stock_hid09_get_resume
 1:
     j    stock_hid09_epilogue
-
-/* GAIA F31 op 0x0E SET 专用尾部：先发 ACK 回复再调 0x1005E66C（对齐原厂 GAIA F16 时序） */
-.globl v2_gaia_f31_send_then_mp
-v2_gaia_f31_send_then_mp:
-    sb   a1, 3(sp)
-    c.addi a1, 8
-    c.mv a0, sp
-    jal  ra, stock_gaia_send
-    c.addi16sp sp, 32
-    jal  ra, stock_bt_multipoint_apply
-    c.j  .Lf31_done
 
 .section .cave_c9, "ax"
 
@@ -712,7 +712,7 @@ v2_gaia_f31_v21_dispatch:
     lbu  a4, V2_VOL_MONO_EN_OFF(a4)
     sb   a4, 9(sp)
     c.li a1, 2
-    j    v2_gaia_f31_send
+    c.j  .Lf_snd_j
 
 .Lf_bal:
     /* sub 0x01: LR_BALANCE (len=1 GET, len=5 SET persist=0, len=6 SET persist) */
@@ -744,14 +744,14 @@ v2_gaia_f31_v21_dispatch:
     c.li a2, 4
     jal  ra, v2_copy_bytes
     c.li a1, 5
-    j    v2_gaia_f31_send
+    c.j  .Lf_snd_j
 
 .Lf_vu:
     c.bnez a1, .Lf_err_j
     addi a0, sp, 8
     c.jal v2_fill_vu_14b
     c.li a1, 14
-    j    v2_gaia_f31_send
+    c.j  .Lf_snd_j
 
 .Lf_gm:
     c.beqz a1, .Lf_gm_rd
@@ -774,27 +774,29 @@ v2_gaia_f31_v21_dispatch:
     c.srli a0, 8
     sb   a0, 10(sp)
     c.li a1, 3
-    j    v2_gaia_f31_send
+    c.j  .Lf_snd_j
 
 .Lf_pair:
+    c.li a2, 1
+    c.j  .Lf_one_chk
+.Lf_pdl:
+    c.li a2, 0
+.Lf_one_chk:
     c.li a4, 1
     bne  a1, a4, .Lf_err_j
     lbu  a3, 0(a0)
     bne  a3, a4, .Lf_err_j
+    c.beqz a2, 1f
     c.li a0, 0x0C
     jal  ra, stock_bt_enter_pairing
     c.j  .Lf_ack1
-
-.Lf_pdl:
-    c.li a4, 1
-    bne  a1, a4, .Lf_err_j
-    lbu  a3, 0(a0)
-    bne  a3, a4, .Lf_err_j
+1:
     jal  ra, stock_bt_clear_pdl
 .Lf_ack1:
     c.li a4, 1
     sb   a4, 8(sp)
     c.li a1, 1
+.Lf_snd_j:
     j    v2_gaia_f31_send
 
 .Lf_mp:
@@ -823,10 +825,8 @@ v2_gaia_f31_v21_dispatch:
     sb   a4, 9(sp)
     c.li a1, 2
     c.li a4, 4
-    beq  s1, a4, .Lf_mp_get_snd
+    beq  s1, a4, .Lf_snd_j
     j    v2_gaia_f31_send_then_mp
-.Lf_mp_get_snd:
-    j    v2_gaia_f31_send
 
 .Lf_err_j:
     j    v2_gaia_f31_err_param

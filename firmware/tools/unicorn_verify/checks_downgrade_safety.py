@@ -178,6 +178,7 @@ def _drive_v2_dirty_nvram_session(
     stock_xcod: bytes,
     *,
     scenario: str,
+    is_lite: bool = False,
 ) -> tuple[bytearray, int]:
     """在真实 20 KiB SPI NOR Flash 上驱动 v2-full / v2-debug 执行完整用户写入并落盘 cm_sync。"""
     nor_20k = bytearray(b"\xFF" * NVRAM_NOR_SIZE)
@@ -209,20 +210,25 @@ def _drive_v2_dirty_nvram_session(
     # 1) 写入全量非 PEQ 真实用户偏好（音量/LED/休眠/平衡/单声道/开机配置/游戏模式/LDAC）并落盘
     # vol=62 (62%) -> 回滚安全 key 0x04 = (62*16+50)//100 = 10，key 0xE0 = [62, 62^0xA5]
     emu.write_u(0x402B7, 100, 1)
-    send_hid(bytes([HID_REPORT_ID, HID_OP_WRITE, 0x24, 0x03, 62, 0x00, 0x01]))  # 音量=62, persist=1
-    send_hid(bytes([HID_REPORT_ID, HID_OP_WRITE, 0x25, 0x06, 0x01, 180, 12, 34, 56, 0x01]))  # LED CustomRgb
-    send_hid(bytes([HID_REPORT_ID, HID_OP_WRITE, 0x2A, 0x03]) + struct.pack("<HB", 600, 0x01))  # 休眠 600s
-    send_hid(bytes([HID_REPORT_ID, HID_OP_WRITE, 0x39, 0x02, 0x01, 0x01]))  # auto_sleep=1
-    send_hid(bytes([HID_REPORT_ID, HID_OP_WRITE, 0x29, 0x04, 0x03, 0x38, 0x38, 0x01]))  # Optical+mute+ka
-    send_hid(bytes([HID_REPORT_ID, HID_OP_WRITE, 0x3D, 0x06, 0x01]) + struct.pack("<HHB", 30, 60, 0x01))  # 平衡
-    send_hid(bytes([HID_REPORT_ID, HID_OP_WRITE, 0x3D, 0x02, 0x02, 0x01]))  # 单声道（易失 RAM）
-    send_hid(bytes([HID_REPORT_ID, HID_OP_WRITE, 0x3C, 0x03, 0x01, 0x01, 0x01]))  # BT 游戏模式 persist=1
+    if is_lite:
+        # v2-lite 无 HID 0x24，走全三档共享 C21 nvram_vol_save (0x100247F8) 落盘双键 0x04/0xE0
+        emu.write_u(0x4E4F1, 62, 1)
+        emu.run(FLASH + 0x247F8, stop=DONE, max_insns=500_000, seed_sentinels=True)
+    else:
+        send_hid(bytes([HID_REPORT_ID, HID_OP_WRITE, 0x24, 0x03, 62, 0x00, 0x01]))  # 音量=62, persist=1
+        send_hid(bytes([HID_REPORT_ID, HID_OP_WRITE, 0x25, 0x06, 0x01, 180, 12, 34, 56, 0x01]))  # LED CustomRgb
+        send_hid(bytes([HID_REPORT_ID, HID_OP_WRITE, 0x2A, 0x03]) + struct.pack("<HB", 600, 0x01))  # 休眠 600s
+        send_hid(bytes([HID_REPORT_ID, HID_OP_WRITE, 0x39, 0x02, 0x01, 0x01]))  # auto_sleep=1
+        send_hid(bytes([HID_REPORT_ID, HID_OP_WRITE, 0x29, 0x04, 0x03, 0x38, 0x38, 0x01]))  # Optical+mute+ka
+        send_hid(bytes([HID_REPORT_ID, HID_OP_WRITE, 0x3D, 0x06, 0x01]) + struct.pack("<HHB", 30, 60, 0x01))  # 平衡
+        send_hid(bytes([HID_REPORT_ID, HID_OP_WRITE, 0x3D, 0x02, 0x02, 0x01]))  # 单声道（易失 RAM）
+        send_hid(bytes([HID_REPORT_ID, HID_OP_WRITE, 0x3C, 0x03, 0x01, 0x01, 0x01]))  # BT 游戏模式 persist=1
     # 持久化 LDAC_EN = 1 至原厂 Page 0 0xF7
     emu.u.mem_write(0x64200, b"\x01")
     emu.run(FLASH + 0x308CA, stop=DONE, args=(0x64200, 0xF7, 1), max_insns=500_000, seed_sentinels=True)
     emu.run(FLASH + 0x307B8, stop=DONE, max_insns=1_000_000, seed_sentinels=True)
 
-    # 2) 按场景写入含 Off (0xFF) + 社区调音 + PRE_GAIN=-1.3 dB 的 18 段 PEQ 并原子落盘
+    # 2) 按场景写入含 Off (0xFF) / Nyquist (>=24kHz) / 极端 gain (±32768) 的 PEQ 并落盘
     pregain_60 = -78  # -1.3 dB
     if scenario == "ble_off_mix":
         # 模拟 Studio 内置 <8 段预设 + 工作台旁通：段 0..3 活跃滤波，段 4..7 全 Off (0xFF)，段 8..17 混合 Off
@@ -253,6 +259,46 @@ def _drive_v2_dirty_nvram_session(
             assert send_gaia(pdu) == [], f"BLE F5 0x0A06 band={idx} 写入失败"
         rsp = send_gaia(bytes([0x00, 0x1D, 0x3E, 0x10]))
         assert rsp == [bytes([0x00, 0x1D, 0x3F, 0x10, 0x01])]
+    elif scenario == "nyquist_and_extreme_gain":
+        # H-1: 96 kHz 超声频段 (24k/25k/30k/65535 Hz) 与极端 gain (±32768) 经 Page 8 0x800 落盘前必须全部清洗，
+        #      防止回滚原厂 48 kHz 1.2.5 产生 |z| > 1 不稳定极点或 a2 = -1.0 临界振荡！
+        poison_8 = [
+            struct.pack(">HHBh", 24000, 4096, 0, 36),      # 48 kHz Nyquist
+            struct.pack(">HHBh", 25000, 4096, 0, 36),      # |z| = 1.065 > 1
+            struct.pack(">HHBh", 30000, 4096, 0, 36),      # |z| = 1.427 > 1
+            struct.pack(">HHBh", 65535, 4096, 0, 36),      # |z| > 1
+            struct.pack(">HHBh", 1000, 4096, 0, -32768),   # a2 = -1.0 临界振荡
+            struct.pack(">HHBh", 1000, 4096, 0, 32767),    # 系数饱和溢出
+            struct.pack(">HHBh", 0, 4096, 0, 360),         # freq == 0
+            struct.pack(">HHBh", 1000, 4096, 0xFF, 0),     # Off (E-20)
+        ]
+        ram_buf = bytes([0x00, 0x07]) + struct.pack(">h", pregain_60) + b"".join(poison_8)
+        emu.write_u(0x4E4F4, 0x3F, 1)  # EQ_ACTIVE = Custom PEQ
+        emu.u.mem_write(0x24FF0, ram_buf)
+        # 触发 USB HID 0x01 -> msg 0x794 落盘（全三档共用，保留 RAM 0x24FF0 本体供 96 kHz 实播）
+        send_hid(bytes([HID_REPORT_ID, HID_OP_WRITE, 0x01, 0x00]))
+        assert emu.read_u(0x2BBF0, 1) == 1
+        emu.u.reg_write(S1, 0x4E4EC)
+        emu.run(FLASH + 0x1E1E2, stop=FLASH + 0x1DF5C, max_insns=1_000_000)
+        assert emu.read_u(0x2BBF0, 1) == 0
+        # 确认 RAM 0x24FF0 未被改写（保留 96 kHz 实播槽位）
+        assert bytes(emu.u.mem_read(0x24FF4, 56)) == b"".join(poison_8)
+    elif scenario == "lite_ble_f5_poison":
+        # H-2: v2-lite 未挂钩 0x10027FDC，BLE F5 0x0A06 直调 stock_peq_cm_save (0x10026996 -> hook 0x100269A2)
+        poison_8 = [
+            struct.pack(">HHBh", 1000, 4096, 0xFF, 0),     # Off (E-20)
+            struct.pack(">HHBh", 0, 4096, 0, 360),         # freq == 0
+            struct.pack(">HHBh", 1000, 0, 0, 360),         # q == 0
+            struct.pack(">HHBh", 25000, 4096, 0, 36),      # > 24 kHz Nyquist (H-1)
+            struct.pack(">HHBh", 30000, 4096, 0, 36),      # > 24 kHz Nyquist (H-1)
+            struct.pack(">HHBh", 1000, 4096, 0, -32768),   # extreme gain (H-1)
+            struct.pack(">HHBh", 1000, 4096, 0, 32767),    # extreme gain (H-1)
+            struct.pack(">HHBh", 1036, 4096, 0, 90),       # 合法 Peaking
+        ]
+        emu.write_u(0x4E4F4, 0x3F, 1)  # 用户先启用 Custom PEQ (0x3F)
+        emu.run(FLASH + 0x308CA, stop=DONE, args=(0x4E4F4, 0xF3, 1), max_insns=500_000, seed_sentinels=True)
+        pdu = bytes([0x00, 0x1D, 0x0A, 0x06, 0, 7]) + struct.pack(">h", pregain_60) + b"".join(poison_8)
+        send_gaia(pdu)
     elif scenario == "usb_community_with_off":
         # 复现社区 8 段调音（"中低频修正 清透向调音"）且用户在工作台关闭段 2 与段 7 (Off) + PRE_GAIN=-1.3 dB
         community_8 = [
@@ -273,7 +319,7 @@ def _drive_v2_dirty_nvram_session(
             send_hid(pkt)
         # HID 0x23 PRE_GAIN = -1.3 dB (Q8.8 = -333)
         send_hid(bytes([HID_REPORT_ID, HID_OP_WRITE, 0x23, 0x02]) + struct.pack("<h", -333))
-        # HID 0x01 显式刷盘 -> 触发 msg 0x794 -> v2_msg794_guard -> v2_peq_save_all_sync
+        # HID 0x01 显式刷盘 -> 触发 msg 0x794 -> v2_msg794_guard -> v2_peq_save_all_sync / stock_peq_cm_save
         send_hid(bytes([HID_REPORT_ID, HID_OP_WRITE, 0x01, 0x00]))
         assert emu.read_u(0x2BBF0, 1) == 1
         emu.u.reg_write(S1, 0x4E4EC)
@@ -281,6 +327,7 @@ def _drive_v2_dirty_nvram_session(
         assert emu.read_u(0x2BBF0, 1) == 0
     else:
         raise ValueError(f"未知降级场景：{scenario}")
+    _ = is_lite
 
     return nor_20k, emu.abi_checked_calls
 
@@ -606,7 +653,6 @@ def _verify_fine_vol_rollback_safety(v2_xcod: bytes, stock_125_xcod: bytes) -> d
     emu_up = RV32Emulator(v2_xcod)
     nor_up_copy = bytearray(nor_upg)
     nor_stats = _attach_real_nor_20k(emu_up, nor_up_copy)
-    emu_up.custom_hooks[FLASH + 0x24B30] = lambda e, _a: (e.ret(0), True)[1]
     emu_up.write_u(0x402B7, 100, 1)
     emu_up.write_u(0x402B8, 16, 1)
     emu_up.write_u(0x402B9, 5, 1)
@@ -644,20 +690,25 @@ def check_8_u10_downgrade_safety(xcod_125: bytes, fot_125: bytes) -> dict:
         built_raw[pname] = patched_bytes
         built_xcod[pname] = fot_tool.parse_fot(patched_bytes).xcod
 
-    # 2) 全轨道降级 20 KiB NOR Flash 实跑矩阵：(v2-full, v2-debug) x (BLE Off 混合, USB 社区+Off) -> (stock-1.2.5, v2-lite)
+    # 2) 全三档降级 20 KiB NOR Flash 实跑矩阵（含 H-1 Nyquist/极端 gain 与 H-2 v2-lite 路径）
     matrix_results: dict[str, dict] = {}
     max_pole_all = 0.0
     max_peak_all = 0.0
     total_abi = 0
     saved_nor_for_ota: bytes | None = None
 
-    for src_profile in ("v2-full", "v2-debug"):
-        for scenario in ("ble_off_mix", "usb_community_with_off"):
+    profile_scenarios: list[tuple[str, tuple[str, ...]]] = [
+        ("v2-lite", ("usb_community_with_off", "lite_ble_f5_poison", "nyquist_and_extreme_gain")),
+        ("v2-full", ("ble_off_mix", "usb_community_with_off", "nyquist_and_extreme_gain")),
+        ("v2-debug", ("ble_off_mix", "usb_community_with_off", "nyquist_and_extreme_gain")),
+    ]
+    for src_profile, scenarios in profile_scenarios:
+        for scenario in scenarios:
             dirty_nor, abi_src = _drive_v2_dirty_nvram_session(
-                built_xcod[src_profile], xcod_125, scenario=scenario
+                built_xcod[src_profile], xcod_125, scenario=scenario, is_lite=(src_profile == "v2-lite")
             )
             total_abi += abi_src
-            if saved_nor_for_ota is None:
+            if saved_nor_for_ota is None and src_profile == "v2-full":
                 saved_nor_for_ota = bytes(dirty_nor)
             for dst_name, dst_xcod in (("stock-1.2.5", xcod_125), ("v2-lite", built_xcod["v2-lite"])):
                 key = f"{src_profile}:{scenario}->{dst_name}"

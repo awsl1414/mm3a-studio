@@ -87,6 +87,9 @@ pub enum OtaMachineError {
     #[error("设备协商块大小异常：{actual} 字节（MM3A BLE FF15 仅支持 {expected} 字节）")]
     UnsupportedBlockSize { actual: u32, expected: u32 },
 
+    #[error("MM3A BLE FF15 仅支持全新会话，禁止关闭 require_fresh_session（勘误 E-13）")]
+    UnsupportedResumeMode,
+
     #[error("全新会话要求 cursor == 0，但设备返回续传偏移 {cursor}（勘误 E-13）")]
     UnexpectedResumeCursor { cursor: u32 },
 
@@ -210,6 +213,9 @@ pub struct BleFf15OtaMachine {
 impl BleFf15OtaMachine {
     /// 创建状态机并立即执行 `.fot` 全量四重 fail-closed 完整性校验。
     pub fn new(fot_bytes: Vec<u8>, config: OtaMachineConfig) -> Result<Self, OtaMachineError> {
+        if !config.require_fresh_session {
+            return Err(OtaMachineError::UnsupportedResumeMode);
+        }
         if config.local_mtu_payload < OTA_MIN_ATT_PAYLOAD {
             return Err(OtaMachineError::PayloadLimitTooSmall {
                 limit: config.local_mtu_payload,
@@ -365,7 +371,7 @@ impl BleFf15OtaMachine {
         next_seq: u8,
         payload_limit: usize,
     ) -> Result<OtaAction, OtaMachineError> {
-        if notification.len() < OTA_ACK_MIN_LEN || notification[0] != OTA_ACK_OPCODE {
+        if notification.len() != OTA_ACK_MIN_LEN || notification[0] != OTA_ACK_OPCODE {
             self.state = OtaMachineState::Failed;
             return Err(OtaMachineError::InvalidBlockAck {
                 block: block_index,

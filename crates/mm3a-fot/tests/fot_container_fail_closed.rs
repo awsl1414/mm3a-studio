@@ -293,3 +293,160 @@ fn offline_patcher_applies_silent_pack_and_enforces_security_gates() {
         Err(FotError::PatchRejected { .. })
     ));
 }
+
+#[test]
+fn xres_enforces_duplicate_name_count_and_hifi4_layout_parity() {
+    use mm3a_fot::{
+        XRES_DIR_HEADER_SIZE, XRES_ENTRY_COUNT_OFFSET, XRES_ENTRY_NAME_LEN, XRES_ENTRY_SIZE,
+        XRES_ENTRY_SIZE_OFFSET,
+    };
+
+    // M-2: XRES 重复目录名、非 163 项、缺失 HiFi4 或 HiFi4 布局漂移均必须 fail-closed 拒收。
+    let valid_xres = common::synthesize_163_entry_xres();
+    let mut dup_xres = valid_xres.clone();
+    let rec0 = XRES_DIR_HEADER_SIZE;
+    let rec1 = XRES_DIR_HEADER_SIZE + XRES_ENTRY_SIZE;
+    let rec0_name = dup_xres[rec0..rec0 + XRES_ENTRY_NAME_LEN].to_vec();
+    dup_xres[rec1..rec1 + XRES_ENTRY_NAME_LEN].copy_from_slice(&rec0_name);
+    assert!(matches!(
+        parse_xres(&dup_xres),
+        Err(FotError::InvalidXres { .. })
+    ));
+
+    let mut wrong_count_xres = valid_xres.clone();
+    wrong_count_xres[XRES_ENTRY_COUNT_OFFSET..XRES_ENTRY_COUNT_OFFSET + 4]
+        .copy_from_slice(&162_u32.to_le_bytes());
+    assert!(matches!(
+        apply_xres_silent_pack(&wrong_count_xres),
+        Err(FotError::InvalidXres { .. })
+    ));
+
+    let mut missing_hifi4 = valid_xres.clone();
+    let rec161 = XRES_DIR_HEADER_SIZE + 161 * XRES_ENTRY_SIZE;
+    missing_hifi4[rec161..rec161 + XRES_ENTRY_NAME_LEN].fill(0);
+    missing_hifi4[rec161..rec161 + 11].copy_from_slice(b"renamed.bin");
+    assert!(matches!(
+        apply_xres_silent_pack(&missing_hifi4),
+        Err(FotError::InvalidXres { .. })
+    ));
+
+    let mut wrong_hifi4_size = valid_xres;
+    wrong_hifi4_size[rec161 + XRES_ENTRY_SIZE_OFFSET..rec161 + XRES_ENTRY_SIZE_OFFSET + 4]
+        .copy_from_slice(&1_560_u32.to_le_bytes());
+    assert!(matches!(
+        apply_xres_silent_pack(&wrong_hifi4_size),
+        Err(FotError::InvalidXres { .. })
+    ));
+}
+
+#[test]
+fn patcher_enforces_cave_isolation_protected_regions_and_profile_tamper_detection() {
+    use mm3a_fot::builtin_patch_bundle;
+
+    // M-3: 未声明洞位、跨档洞位、lock_code_fota 越权与 ACM 分频表内部写入必须 fail-closed 拦截。
+    let manifest = baseline_manifest().unwrap();
+    let (c7_start, _) = manifest.cave_by_id("C7").unwrap().xcod_range().unwrap();
+    let (c16_start, _) = manifest.cave_by_id("C16").unwrap().xcod_range().unwrap();
+    let c7_off = u32::try_from(c7_start).unwrap();
+    let c16_off = u32::try_from(c16_start).unwrap();
+
+    // 1. v2-lite 仅声明 C1 却试图写入未声明的 C7 -> 拒收。
+    let undeclared_cave_chunks = vec![PatchChunk {
+        id: "sneaky_c7_write".to_owned(),
+        xcod_offset: c7_off,
+        expect_bytes: vec![0, 0, 0, 0],
+        patch_bytes: vec![1, 2, 3, 4],
+    }];
+    let stock_c7 = common::synthesize_patchable_stock_fot(&undeclared_cave_chunks);
+    let spec_undeclared = PatchBundleSpec {
+        profile_id: "v2-lite".to_owned(),
+        v2_profile_id: 1,
+        baseline_sha256: sha256_hex(&stock_c7),
+        required_caves: vec!["C1".to_owned()],
+        patches: undeclared_cave_chunks.clone(),
+        enable_xres_silent_pack: false,
+    };
+    assert!(matches!(
+        apply_patch_bundle(&stock_c7, &spec_undeclared),
+        Err(FotError::PatchRejected { .. })
+    ));
+
+    // 2. v2-lite 即使显式声明 C16 或 v2-full 显式声明 C7 -> 档位隔离拒收。
+    let spec_lite_c16 = PatchBundleSpec {
+        profile_id: "v2-lite".to_owned(),
+        v2_profile_id: 1,
+        baseline_sha256: sha256_hex(&stock_c7),
+        required_caves: vec!["C16".to_owned()],
+        patches: vec![PatchChunk {
+            id: "lite_touch_c16".to_owned(),
+            xcod_offset: c16_off,
+            expect_bytes: vec![0, 0, 0, 0],
+            patch_bytes: vec![1, 2, 3, 4],
+        }],
+        enable_xres_silent_pack: false,
+    };
+    assert!(matches!(
+        apply_patch_bundle(&stock_c7, &spec_lite_c16),
+        Err(FotError::PatchRejected { .. })
+    ));
+
+    let spec_full_c7 = PatchBundleSpec {
+        profile_id: "v2-full".to_owned(),
+        v2_profile_id: 2,
+        baseline_sha256: sha256_hex(&stock_c7),
+        required_caves: vec!["C7".to_owned()],
+        patches: undeclared_cave_chunks,
+        enable_xres_silent_pack: false,
+    };
+    assert!(matches!(
+        apply_patch_bundle(&stock_c7, &spec_full_c7),
+        Err(FotError::PatchRejected { .. })
+    ));
+
+    // 3. 越权写入 lock_code_fota 与 ACM8625S 受保护分频表内部 -> 拒收。
+    for (id, off) in [
+        ("fota_tamper", 0x0001_B300_u32),
+        ("acm_crossover_tamper", 0x0008_EE00_u32),
+    ] {
+        let chunks = vec![PatchChunk {
+            id: id.to_owned(),
+            xcod_offset: off,
+            expect_bytes: vec![0x55, 0x55],
+            patch_bytes: vec![0xAA, 0xBB],
+        }];
+        let stock_bad = common::synthesize_patchable_stock_fot(&chunks);
+        let spec_bad = PatchBundleSpec {
+            profile_id: "v2-full".to_owned(),
+            v2_profile_id: 2,
+            baseline_sha256: sha256_hex(&stock_bad),
+            required_caves: vec!["C3".to_owned()],
+            patches: chunks,
+            enable_xres_silent_pack: false,
+        };
+        assert!(matches!(
+            apply_patch_bundle(&stock_bad, &spec_bad),
+            Err(FotError::PatchRejected { .. })
+        ));
+    }
+
+    // 4. L-3: v2-lite 镜像在未使用的 C7 洞位被注入非零字节后，档位识别不得误判为官方 v2-lite。
+    let lite_bundle = builtin_patch_bundle("v2-lite", false).unwrap();
+    let base_fot = common::synthesize_patchable_stock_fot(&lite_bundle.patches);
+    let base_img = unpack_fot(&base_fot).unwrap();
+    let mut lite_xcod = base_img.xcod;
+    for chunk in &lite_bundle.patches {
+        let start = chunk.xcod_offset as usize;
+        lite_xcod[start..start + chunk.patch_bytes.len()].copy_from_slice(&chunk.patch_bytes);
+    }
+    let clean_lite_fot = repack_fot(&base_fot, &lite_xcod, None).unwrap();
+    assert_eq!(
+        detect_fot_profile_from_bytes(&clean_lite_fot).unwrap().0,
+        Some("v2-lite")
+    );
+    lite_xcod[c7_start + 4] = 0xDE;
+    let tampered_lite_fot = repack_fot(&base_fot, &lite_xcod, None).unwrap();
+    assert_eq!(
+        detect_fot_profile_from_bytes(&tampered_lite_fot).unwrap().0,
+        None
+    );
+}

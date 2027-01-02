@@ -116,8 +116,15 @@ pub const XRES_SILENT_PROMPT_TARGETS: [&str; 7] = [
     "en_poweroff.mp3",
     "en_poweron.mp3",
 ];
+/// `XRES.bin` 官方 `1.2.5` 精确目录项总数。
+pub const XRES_EXPECTED_ENTRY_COUNT: usize = 163;
 /// `XRES` 中受保护的 `HiFi4` DSP 固件条目（必须保证字节偏移与内容零位移）。
 pub const XRES_HIFI4_PROTECTED_ENTRIES: [&str; 2] = ["hifi4_iram.bin", "hifi4_sram.bin"];
+/// `XRES` 中受保护 `HiFi4` DSP 固件条目的精确 `(name, flash_addr, size)` 布局（与 `build_patch.py` 同源）。
+pub const XRES_HIFI4_PROTECTED_LAYOUT: [(&str, u32, usize); 2] = [
+    ("hifi4_iram.bin", XRES_BASE_ADDR + 0x0001_BF60, 1_568),
+    ("hifi4_sram.bin", XRES_BASE_ADDR + 0x0001_C580, 108_320),
+];
 
 /// `firmware/baselines/manifest.json` 登记的 `1.2.5` 固件全零代码洞总数（`R0..R2/C1..C21/M1..M5`）。
 pub const EXPECTED_CODE_CAVE_COUNT: usize = 29;

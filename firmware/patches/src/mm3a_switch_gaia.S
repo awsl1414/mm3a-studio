@@ -74,13 +74,8 @@ audio_feature:
 .Lf23_get:
     li   a4, 4
     bne  s1, a4, .Lf23_err_param
-    li   a4, 1
-    sb   a4, 3(sp)                     /* payload len = 1 */
-    sb   a2, 8(sp)
-    mv   a0, sp
-    li   a1, 9
-    jal  ra, stock_gaia_send
-    j    .Lf23_epilogue
+    mv   a3, a2
+    j    .Lf23_send_1b
 
 .Lf23_set:
     li   a4, 5
@@ -115,7 +110,7 @@ audio_feature:
     lbu  a4, 9(sp)
     sb   a4, MODE_LO(t2)
 #ifdef V2_ENABLE_FULL
-    j    v2_f23_ble_usb_keepalive      /* 纯 BLE 切 USB 原子置位 RAM V2_FLAG_USB_KEEPALIVE (0 Flash 写) */
+    j    v2_f23_ble_usb_keepalive      /* 纯 BLE 切 USB 置位独立易失 RAM POP_BLE_USB_KA_TMP (0x2BBDF bit3，0 Flash 写) */
 #else
     j    .Lf23_epilogue
 #endif
@@ -131,6 +126,7 @@ audio_feature:
 .Lf23_err:
     ori  a5, a5, 0x80
     sb   a5, 7(sp)
+.Lf23_send_1b:
     li   a4, 1
     sb   a4, 3(sp)
     sb   a3, 8(sp)

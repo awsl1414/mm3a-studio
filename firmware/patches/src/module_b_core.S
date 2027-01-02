@@ -68,6 +68,8 @@ v2_crc8:
 .globl v2_cfg_save_sync
 v2_cfg_save_sync:
     jalr t0, tp, 0x84
+.globl v2_cfg_save_body
+v2_cfg_save_body:
     lui  s0, V2_RAM_HI
     addi s0, s0, V2_CFG_MAGIC_OFF
     li   a4, V2_MAGIC_U16
@@ -144,11 +146,15 @@ v2_cfg_boot_load:
     c.li a5, -1
     c.sw a5, 0x20(s1)
 1:
-    andi a5, a4, V2_FLAG_PROMPT_MUTE
+    /* H-3: 以原厂键 0xEB (已由 stock_prompt_nvram_load 载入 0x60(s1)) 为 PROMPT_MUTE 唯一真相源，
+     * 反向同步镜像至 0x2BBE3 bit3，彻底消除 0xEB 与 0xC0 bit3 或运算脑裂。
+     */
+    lbu  a5, 0x60(s1)
+    c.andi a4, ~V2_FLAG_PROMPT_MUTE
     c.beqz a5, 2f
-    c.li a5, 1
-    sb   a5, 0x60(s1)
+    ori  a4, a4, V2_FLAG_PROMPT_MUTE
 2:
+    sb   a4, 3(s0)
     jal  ra, v2_cfg_ext_boot_load
 #endif
     j    v2_vol_boot_restore_and_ret
@@ -243,7 +249,17 @@ v2_led_vu_scale:
     ret
 
 .section .cave_c1_helpers, "ax"
-/* 2. BT 断连 180 s 超时动态判定（腾挪至 C1 尾部，保持 C2 充裕余量） */
+/* 4b. 持久化 boot 配置前先同步原厂键 0xEB (入参 a0 = 0x4E54C, PROMPT_MUTE SSOT，修 H-3)，复用同一次 cm_sync */
+.globl v2_cfg_save_boot_sync
+v2_cfg_save_boot_sync:
+    jalr t0, tp, 0x84
+    li   a1, V2_PROMPT_NVRAM_KEY
+    c.li a2, 1
+    jal  ra, stock_cm_write
+    j    v2_cfg_save_body
+
+.section .cave_m4_helpers, "ax"
+/* 2. BT 断连 180 s 超时动态判定（落入 M4 尾部余量，保持 C1/C2 充裕） */
 .globl v2_bt_disc_timeout
 v2_bt_disc_timeout:
     lui  a4, V2_RAM_HI

@@ -55,7 +55,11 @@ FORBIDDEN_NAME_TOKENS = (
 )
 HEX_BYTE_TOKEN_RE = re.compile(r"^0x[0-9a-fA-F]{1,2}$")
 
-# RAM 重定位区运行时基址（XCOD 0x000000 映射至 RAM 0x00020C00）
+# RAM 重定位区运行时双窗口（对齐 firmware/baselines/manifest.json 与 v2_layout.ld）：
+# 1) 低窗口 XCOD 0x000000..0x0033FF -> RAM 0x00014C00..0x00017FFF（含 R2 @ 0x0033B4 -> 0x00017FB4）
+# 2) 高窗口 XCOD 0x003400..0x00AFFF -> RAM 0x00024000..0x0002BBFF（基址 0x00020C00 + xcod_offset，含 R0/R1）
+RAM_RELOC_LO_BASE_VA = 0x00014C00
+RAM_RELOC_LO_XCOD_END = 0x003400
 RAM_RELOC_XCOD_BASE_VA = 0x00020C00
 RAM_RELOC_XCOD_END = 0x00B000
 LLVM_REQUIRED_TOOLS = ("clang", "ld.lld", "llvm-objcopy", "llvm-objdump")
@@ -236,15 +240,27 @@ def _parse_asm_spec(raw_asm: Any, profile_dir: Path, profile_name: str) -> AsmBu
 def _vma_to_xcod_offset(vma: int) -> int:
     if vma >= XCOD_XIP_BASE_VA:
         off = vma - XCOD_XIP_BASE_VA
-    elif vma >= RAM_RELOC_XCOD_BASE_VA:
+    elif RAM_RELOC_LO_BASE_VA <= vma < RAM_RELOC_LO_BASE_VA + RAM_RELOC_LO_XCOD_END:
+        off = vma - RAM_RELOC_LO_BASE_VA
+    elif (
+        RAM_RELOC_XCOD_BASE_VA + RAM_RELOC_LO_XCOD_END
+        <= vma
+        < RAM_RELOC_XCOD_BASE_VA + RAM_RELOC_XCOD_END
+    ):
         off = vma - RAM_RELOC_XCOD_BASE_VA
-        if off >= RAM_RELOC_XCOD_END:
-            raise ValueError(f"RAM 段 VMA 越出重定位区：0x{vma:08X}")
     else:
         raise ValueError(f"非法的 RV32 链接段 VMA：0x{vma:08X}")
     if off < 0 or off >= manifest_loader.XCOD_PAYLOAD_SIZE:
         raise ValueError(f"链接段偏移越出 XCOD：0x{off:06X}")
     return off
+
+
+def _xcod_offset_to_runtime_va(xcod_offset: int) -> int:
+    if xcod_offset < RAM_RELOC_LO_XCOD_END:
+        return RAM_RELOC_LO_BASE_VA + xcod_offset
+    if xcod_offset < RAM_RELOC_XCOD_END:
+        return RAM_RELOC_XCOD_BASE_VA + xcod_offset
+    return XCOD_XIP_BASE_VA + xcod_offset
 
 
 ALLOC_SECTION_TYPES = frozenset({"TEXT", "DATA", "BSS"})
@@ -451,6 +467,7 @@ def _compute_asm_cache_key(
     payload = {
         "cacheVersion": PATCH_CACHE_VERSION,
         "scriptSha256": _self_script_sha256(),
+        "manifestLoaderSha256": _file_sha256(Path(manifest_loader.__file__).resolve()),
         "clangVersion": _get_tool_version(clang_bin),
         "lldVersion": _get_tool_version(lld_bin),
         "profileId": profile.profile_id,
@@ -1251,11 +1268,7 @@ def build_patched_fot(
             st = cave_stat_by_id[patch.cave]
             st["usedBytes"] += len(patch.patch_bytes)
             st["utilizationPct"] = round(st["usedBytes"] / st["capacityBytes"] * 100.0, 2)
-        runtime_va = (
-            RAM_RELOC_XCOD_BASE_VA + patch.xcod_offset
-            if patch.xcod_offset < RAM_RELOC_XCOD_END
-            else XCOD_XIP_BASE_VA + patch.xcod_offset
-        )
+        runtime_va = _xcod_offset_to_runtime_va(patch.xcod_offset)
         applied_records.append(
             {
                 "id": patch.id,

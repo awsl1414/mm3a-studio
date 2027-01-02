@@ -231,24 +231,16 @@ fn ble_ff15_ota_rejects_bad_fot_small_mtu_and_handshake_anomalies() {
         }
     }
 
-    // P1-07: 依据 E-13，即使 require_fresh_session=false 也绝不得忽略非零 cursor 硬传块 0。
-    for cursor in [123_u32, 5120, u32::MAX] {
-        let mut m = BleFf15OtaMachine::new(
-            fot.clone(),
-            OtaMachineConfig {
-                require_fresh_session: false,
-                ..OtaMachineConfig::default()
-            },
-        )
-        .unwrap();
-        let _ = m.start().unwrap();
-        let _ = m.on_notification(&OTA_VERSION_REPLY).unwrap();
-        let err = m
-            .on_notification(&build_start_reply(cursor, 512, 244, 1))
-            .unwrap_err();
-        assert_eq!(m.state(), OtaMachineState::Failed);
-        assert_eq!(err, OtaMachineError::UnexpectedResumeCursor { cursor });
-    }
+    // M-5: 依据 E-13，关闭 require_fresh_session 在构造阶段即 fail-closed 拒收，避免死开关误导调用方。
+    let err = BleFf15OtaMachine::new(
+        fot,
+        OtaMachineConfig {
+            require_fresh_session: false,
+            ..OtaMachineConfig::default()
+        },
+    )
+    .unwrap_err();
+    assert_eq!(err, OtaMachineError::UnsupportedResumeMode);
 }
 
 #[test]
@@ -264,13 +256,20 @@ fn ble_ff15_ota_rejects_bad_block_ack_seq_device_errors_and_wrong_final_commit()
         m
     };
 
-    // 1. 畸形 ACK 与错序 ACK。
+    // 1. 畸形 ACK、尾随多余字节 ACK（M-5）与错序 ACK。
     let mut bad_ack_m = start_streaming();
     assert!(matches!(
         bad_ack_m.on_notification(&[0x91, 0x02, 0x00]),
         Err(OtaMachineError::InvalidBlockAck { block: 0, .. })
     ));
     assert_eq!(bad_ack_m.state(), OtaMachineState::Failed);
+
+    let mut trailing_ack_m = start_streaming();
+    assert!(matches!(
+        trailing_ack_m.on_notification(&[0x90, 0x02, 0x00, 0xFF]),
+        Err(OtaMachineError::InvalidBlockAck { block: 0, .. })
+    ));
+    assert_eq!(trailing_ack_m.state(), OtaMachineState::Failed);
 
     let mut bad_seq_m = start_streaming();
     assert!(matches!(

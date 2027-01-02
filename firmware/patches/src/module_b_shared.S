@@ -55,19 +55,8 @@ v2_hid_30_lr_fix:
     c.li a1, 1
     jal  ra, v2_hid_op
     c.bnez a5, 1f
-    c.beqz a1, 2f
-    lbu  a3, 0(a0)
-    c.li a4, 2
-    bgeu a3, a4, 2f
-    c.li a5, 1                         /* 默认 persist=1 */
-    bltu a1, a4, 3f
-    lbu  a5, 1(a0)
-    bgeu a5, a4, 2f
-3:
-    c.mv a0, a3
-    c.mv a1, a5
+    jal  ra, v2_hid_parse_bool_persist
     c.jal .Lset_lr_rev
-2:
     j    stock_hid_return
 1:
     lui  a5, SYS_HI

@@ -162,15 +162,6 @@ v2_acm_unmute_guarded:
 .Lc18_ret:
     ret
 
-/* i2s_exit thunk 钩子 (0x1001D73C)：硬杀 I2SCON0=0 前先完成软静音斜坡 */
-.globl v2_i2s_exit_safe
-v2_i2s_exit_safe:
-    jalr t0, tp, 0x8c
-    c.jal v2_acm_soft_mute_delay
-    jal  ra, stock_i2s_exit
-.Lc18_ret_ra:
-    jalr zero, tp, 0xc2
-
 /* stock_acm_i2s_reinit 钩子 (0x1001D6DA)：翻转顺序并支持嵌套 POP_DEFER_UNMUTE 所有权 */
 .globl v2_acm_i2s_reinit_safe
 v2_acm_i2s_reinit_safe:
@@ -223,17 +214,21 @@ v2_hw_unmute_sync_acm:
     c.andi a3, POP_ACM_MUTED
     c.beqz a3, .Lc18_ret_ra
     c.jal v2_acm_init_unmute_gate
-    c.j  .Lc18_ret_ra
+.Lc18_ret_ra:
+    jalr zero, tp, 0xc2
 
 /* ============================================================================
- * Cave C19 (0x1002F628..0x1002F6FF, 216 B)：4 路模式包装、静音跳播与 BLE USB 保活
+ * Cave C19 (0x1002F628..0x1002F6FF, 216 B)：4 路模式包装、静音跳播与共享 PEQ 校验
  * ============================================================================ */
 .section .cave_c19, "ax"
 
-/* 4 路模式退出软静音包装 */
+/* 4 路模式退出软静音包装（USB 退出时同步清除易失 POP_BLE_USB_KA_TMP，防止单次 BLE 切 USB 永久锁死保活，M-1） */
 .globl v2_pop_usb_exit
 v2_pop_usb_exit:
     jalr t0, tp, 0x8c
+    c.li a4, 0
+    c.li a5, ~POP_BLE_USB_KA_TMP
+    jal  t1, v2_pop_flags_mod_t1
     jal  ra, v2_acm_soft_mute_delay
     jal  ra, stock_usb_uac_stop
     c.j  .Lc19_ret_ra
@@ -291,7 +286,17 @@ v2_mp3_mute_skip:
 .Lmp3_skip_loop:
     j    stock_mp3_play_restore
 
+/* i2s_exit thunk 钩子 (0x1001D73C)：硬杀 I2SCON0=0 前先完成软静音斜坡（全三档共享，落 C21 尾部） */
+.section .cave_c21_shared, "ax"
+.globl v2_i2s_exit_safe
+v2_i2s_exit_safe:
+    jalr t0, tp, 0x8c
+    jal  ra, v2_acm_soft_mute_delay
+    jal  ra, stock_i2s_exit
+    jalr zero, tp, 0xc2
+
 #ifdef V2_ENABLE_FULL
+.section .cave_c11_acm, "ax"
 /* ACM8625S Page 00 / Page 04 切换助手（s3=chip，确保每次 P04 写完必归位 P00:00=0） */
 .globl v2_acm_p0
 v2_acm_p0:
@@ -305,6 +310,7 @@ v2_acm_p4:
     c.li a1, 0
     j    stock_acm_i2c_write_reg
 
+.section .cave_c20_full, "ax"
 /* BLE F23 SET USB 自动置位独立易失 RAM POP_BLE_USB_KA_TMP (0x0002BBDF |= 0x08，绝不污染 0x2BBE3 持久镜像) */
 .globl v2_f23_ble_usb_keepalive
 v2_f23_ble_usb_keepalive:
@@ -454,7 +460,7 @@ v2_pop_reinit_if_dirty:
     j    stock_acm_dirty_tail          /* 0x1001D71E */
 
 #ifdef V2_ENABLE_FULL
-.section .cave_c20_full, "ax"
+.section .cave_c14, "ax"
 /* 静音窗内无爆音恢复 L/R 平衡与单声道下混（仅在 POP_DEFER_UNMUTE==1 下调用，归位 P00:00=0） */
 .globl v2_pop_reapply_amp_state
 v2_pop_reapply_amp_state:

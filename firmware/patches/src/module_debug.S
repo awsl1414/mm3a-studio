@@ -227,12 +227,10 @@ v2_dbg_acm_i2c_dispatch:
     lbu  a4, 3(s0)                     /* in_len */
     c.li a5, 5
     bltu a4, a5, .Li2c_blk
-    lbu  s1, 5(s0)                     /* s1 = chip */
-    li   a5, ACM_RIGHT_ADDR
-    beq  s1, a5, 1f
-    li   a5, ACM_LEFT_ADDR
-    bne  s1, a5, .Li2c_blk
-1:
+    lbu  s1, 5(s0)                     /* s1 = chip (仅允许 0x58 / 0x5C) */
+    addi a5, s1, -ACM_RIGHT_ADDR
+    andi a0, a5, -5
+    c.bnez a0, .Li2c_blk
     lbu  s2, 6(s0)                     /* s2 = page */
     c.li a5, ACM_MAX_PAGE + 1
     bgeu s2, a5, .Li2c_blk
@@ -310,11 +308,9 @@ v2_dbg_acm_i2c_dispatch:
     addi a5, s0, 9
     c.mv a1, a3
 5:
-    li   a0, 0x0F
-    beq  a4, a0, 6f
-    li   a0, 0x10
-    bne  a4, a0, 7f
-6:
+    addi a0, a4, -0x0F
+    sltiu a0, a0, 2
+    c.beqz a0, 7f
     lbu  a0, 0(a5)
     li   t0, ACM_VOL_CEILING_VAL
     bltu t0, a0, .Li2c_blk
@@ -354,9 +350,9 @@ v2_dbg_i2c_grd_ok:
     c.addi s0, 1
     c.addi s2, -1
     bnez s2, .Lwr_lp
+    c.jal .Ldbg_p0                     /* L-1: 恢复 P00:00 = 0 (Page-0 卫生不变量) */
     li   a0, V2_DBG_EVT_I2C_WRITE
-    jal  ra, v2_dbg_ring_push
-    c.j  .Li2c_ret
+    c.j  .Li2c_log_ret
 
 .Li2c_rd_chk:
     /* sub 0x80 READ：要求 OP == 0x80 */
@@ -383,11 +379,13 @@ v2_dbg_i2c_grd_ok:
     c.addi s0, 1
     c.addi s2, -1
     bnez s2, .Lrd_lp
+    c.jal .Ldbg_p0                     /* L-1: 恢复 P00:00 = 0 (Page-0 卫生不变量) */
     li   a0, V2_DBG_EVT_I2C_READ
     jal  ra, v2_dbg_ring_push
     j    stock_hid_send
 
 .Li2c_nack_evt:
+    c.jal .Ldbg_p0                     /* L-1: NACK 路径同样尝试恢复 P00:00 = 0 */
     li   a0, V2_DBG_EVT_I2C_NACK
     c.j  .Li2c_log_ret
 .globl v2_dbg_i2c_blk
@@ -398,6 +396,12 @@ v2_dbg_i2c_blk:
     jal  ra, v2_dbg_ring_push
 .Li2c_ret:
     j    stock_hid_return
+
+.Ldbg_p0:
+    c.mv a0, s1
+    c.li a1, 0
+    c.li a2, 0
+    j    stock_acm_i2c_write_reg
 
 /* ===== 洞位 C15 调试尾部（仅 v2-debug 链接）：P04 区间分派（0x20..0x2F / 0x7C..0x83） ===== */
 .section .cave_c15_dbg, "ax"

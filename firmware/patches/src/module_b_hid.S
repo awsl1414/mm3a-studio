@@ -145,12 +145,9 @@ v2_hid_hi_dispatch:
     j    v2_hid_3e_debug_agent
 #endif
 
-/* HID 0x39 (AUTO_SLEEP, Hub Gu() LEN=1；SET 支持 [en] 或 [en, persist]) */
-.Lh39:
-    c.li a1, 1
-    c.jal v2_hid_op
-    /* v2_read_sleep_3b 写 [auto_sleep, tmo_lo, tmo_hi]，LEN=1 仅发首字节 */
-    c.bnez a5, .Lrd_slp_snd
+/* 公共 [en(0|1), persist?(0|1, 默认1)] 解析助手：非法直接跳 .Lhid_ret；合法返 a0=en, a1=persist */
+.globl v2_hid_parse_bool_persist
+v2_hid_parse_bool_persist:
     c.beqz a1, .Lhid_ret
     lbu  a3, 0(a0)
     c.li a4, 2
@@ -162,6 +159,15 @@ v2_hid_hi_dispatch:
 1:
     c.mv a0, a3
     c.mv a1, a5
+    ret
+
+/* HID 0x39 (AUTO_SLEEP, Hub Gu() LEN=1；SET 支持 [en] 或 [en, persist]) */
+.Lh39:
+    c.li a1, 1
+    c.jal v2_hid_op
+    /* v2_read_sleep_3b 写 [auto_sleep, tmo_lo, tmo_hi]，LEN=1 仅发首字节 */
+    c.bnez a5, .Lrd_slp_snd
+    c.jal v2_hid_parse_bool_persist
     jal  ra, v2_set_auto_sleep
     c.j  .Lhid_ret
 

@@ -558,15 +558,55 @@ def check_7_peq_18band_end_to_end(xcod_125: bytes, fot_125: bytes) -> dict:
             (0xFFFF, 4096, 0, 360),  # slot 9: lh 有符号负频
         ]
         emu.u.mem_write(0x17FB8, b"".join(struct.pack(">HHBh", f, q, t, g) for f, q, t, g in dirty_ext_cases))
-        emu.u.mem_write(0x24FF4, struct.pack(">HHBh", 1000, 0, 0, 360) + struct.pack(">HHBh", 0, 4096, 2, 0))
+        # H-1: 同步验证极端 gain (±32768 / ±1441) 与 q==0/freq==0 在 v2_peq_biquad_safe 中全部输出精确单位传递
+        emu.u.mem_write(
+            0x24FF4,
+            struct.pack(">HHBh", 1000, 0, 0, 360)
+            + struct.pack(">HHBh", 0, 4096, 2, 0)
+            + struct.pack(">HHBh", 1000, 4096, 0, -32768)
+            + struct.pack(">HHBh", 1000, 4096, 0, 32767),
+        )
         ipc_captures.clear()
         emu.run(FLASH + 0x26746, stop=DONE, max_insns=8000000, seed_sentinels=True)
         dirty_blob = ipc_captures[0][4]
-        for s_idx in range(12):  # R2 全部 10 槽 + base 前 2 槽
+        for s_idx in range(14):  # R2 全部 10 槽 + base 前 4 槽 (含 ±32768)
             fw_w = struct.unpack_from("<5i", dirty_blob, 4 + s_idx * 20)
             assert fw_w == (0x08000000, 0, 0, 0, 0), f"脏 RAM 槽 {s_idx} 未被 v2_peq_biquad_safe 兜底：{fw_w}"
             _assert_biquad_stable(fw_w, f"{pname}/dirty48k/slot={s_idx}")
             total_boundary_cases += 1
+
+        # H-1 入站拦截：USB HID 0x09 与 BLE GAIA F5 0x0A06 严拒 |gain| > 24.0 dB (±32768 / ±1441 / ±6145)
+        emu.u.mem_write(0x24FF0, saved_ram_base)
+        emu.u.mem_write(0x17FB4, saved_ram_ext)
+        for bad_g_q88 in (-32768, -6145, 6145, 32767):
+            bad_pkt = (
+                bytes([HID_REPORT_ID, HID_OP_WRITE, 0x09, 0x0B, 0x00, 2, 0x01, 0x00])
+                + struct.pack("<HhhB", 1000, 256, bad_g_q88, 2)
+            )
+            r_bg, m_bg = send_hid(bad_pkt)
+            assert r_bg is None and not m_bg, f"H-1 HID 0x09 漏放极端 gain_q88={bad_g_q88}"
+        assert bytes(emu.u.mem_read(0x24FF0, 60)) == saved_ram_base
+        for bad_g_60 in (-32768, -1441, 1441, 32767):
+            bad_f5_g = (
+                bytes([0x00, 0x1D, 0x0A, 0x06, 2, 2])
+                + struct.pack(">h", 0)
+                + struct.pack(">HHBh", 1000, 4096, 0, bad_g_60)
+            )
+            assert send_gaia(bad_f5_g) == [bytes([0x00, 0x1D, 0x0B, 0x86, 0x05])], (
+                f"H-1 BLE F5 0x0A06 漏放极端 gain_60={bad_g_60}"
+            )
+        assert bytes(emu.u.mem_read(0x24FF0, 60)) == saved_ram_base
+        # 边界 ±24.0 dB (±1440 in 1/60 dB) 允许入站（且 96 kHz freq=25000 Hz 保留 RAM、落盘 0x800 时清洗）
+        ok_f5_g = (
+            bytes([0x00, 0x1D, 0x0A, 0x06, 2, 2])
+            + struct.pack(">h", 0)
+            + struct.pack(">HHBh", 25000, 4096, 0, 1440)
+        )
+        assert send_gaia(ok_f5_g) == []
+        assert bytes(emu.u.mem_read(0x24FF4 + 2 * 7, 7)) == struct.pack(">HHBh", 25000, 4096, 0, 1440)
+        emu.u.mem_write(0x24FF0, saved_ram_base)
+        emu.u.mem_write(0x17FB4, saved_ram_ext)
+        emu.u.mem_write(0x17FB8, b"".join(struct.pack(">HHBh", f, q, t, g) for f, q, t, g in dirty_ext_cases))
 
         # 96 kHz (SYS+0x52 == 10)：24 kHz 合法 (< 48 kHz Nyquist) 正常计算且稳定，48 kHz (Nyquist) 兜底单位传递
         emu.write_u(0x4E53E, 10, 1)

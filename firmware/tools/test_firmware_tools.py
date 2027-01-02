@@ -640,24 +640,27 @@ Idx Name              Size     VMA      Type
             anchors = {chunk["anchor"]: chunk for chunk in b1["patches"] if chunk.get("anchor")}
             self.assertIn("ota_wdt_hard_reset", anchors, f"{pname} 缺少 .hook_01b6ca 硬复位钩子")
             self.assertIn("peq_18band_biquad_safe", anchors, f"{pname} 缺少全三档共享 .hook_026918 Biquad 安全护栏")
+            self.assertIn("peq_cm_save_800_safe", anchors, f"{pname} 缺少全三档共享 .hook_0269a2 Page 8 落盘清洗钩子")
             for pop_anchor in ("pop_sr_set_safe", "pop_msg793_safe", "pop_acm_reinit_dirty", "pop_usb_enter_settle"):
                 self.assertIn(pop_anchor, anchors, f"{pname} 缺少全三档共享防爆音钩子 {pop_anchor}")
             self.assertIn("C20", b1["requiredCaves"], f"{pname} 必须启用全三档共享洞位 C20")
             biquad_safe_hook = anchors["peq_18band_biquad_safe"]
             self.assertEqual(biquad_safe_hook["xcodOffset"], 0x026918)
             self.assertEqual(len(biquad_safe_hook["patchBytes"]), 4)
+            cm_save_safe_hook = anchors["peq_cm_save_800_safe"]
+            self.assertEqual(cm_save_safe_hook["xcodOffset"], 0x0269A2)
+            self.assertEqual(len(cm_save_safe_hook["patchBytes"]), 4)
+            c19_hex = "".join(
+                chunk["patchBytesHex"] for chunk in b1["patches"] if chunk.get("cave") == "C19"
+            )
+            self.assertIn(
+                "03e81000000000",
+                c19_hex,
+                f"{pname} C19 缺少全三档共享 Page 8 0x800 安全直通段模板 Peaking(1000Hz, Q=1.0, 0dB)",
+            )
             if pname == "v2-lite":
                 for isolated_cave in ("R2", "C16", "C17", "C7", "C10", "C15"):
                     self.assertNotIn(isolated_cave, b1["requiredCaves"])
-            else:
-                c12_hex = "".join(
-                    chunk["patchBytesHex"] for chunk in b1["patches"] if chunk.get("cave") == "C12"
-                )
-                self.assertIn(
-                    "03e81000000000",
-                    c12_hex,
-                    f"{pname} C12 缺少 Page 8 0x800 安全直通段模板 Peaking(1000Hz, Q=1.0, 0dB)",
-                )
             hard_rst = anchors["ota_wdt_hard_reset"]
             self.assertEqual(hard_rst["xcodOffset"], 0x01B6CA)
             self.assertEqual(len(hard_rst["patchBytes"]), 14)
@@ -668,7 +671,7 @@ Idx Name              Size     VMA      Type
             )
             c3_chunks = [chunk for chunk in b1["patches"] if chunk.get("cave") == "C3"]
             c3_total = sum(len(chunk["patchBytes"]) for chunk in c3_chunks)
-            expected_c3 = 36 if pname == "v2-lite" else 502
+            expected_c3 = 112 if pname == "v2-lite" else 504
             self.assertEqual(
                 c3_total,
                 expected_c3,
@@ -1167,6 +1170,47 @@ class TestUpstreamChecksAndDiff(unittest.TestCase):
         y_unity = _simulate_biquad_cascade([unity_words] * 18, imp_4096)
         self.assertAlmostEqual(y_unity[0], imp_4096[0], places=12)
         self.assertEqual(max(abs(v) for v in y_unity[1:]), 0.0)
+
+    def test_ram_reloc_vma_dual_window_and_cache_key_and_dup_xres(self) -> None:
+        # M-4: 低窗口 (0x00014C00..0x00017FFF, 含 R2) 与高窗口 (0x00024000..0x0002BBFF, 含 R0/R1) 双向精确映射
+        self.assertEqual(build_patch._vma_to_xcod_offset(0x00014C00), 0x000000)
+        self.assertEqual(build_patch._vma_to_xcod_offset(0x00017FB4), 0x0033B4)
+        self.assertEqual(build_patch._vma_to_xcod_offset(0x00017FFF), 0x0033FF)
+        self.assertEqual(build_patch._vma_to_xcod_offset(0x00024000), 0x003400)
+        self.assertEqual(build_patch._vma_to_xcod_offset(0x0002BB90), 0x00AF90)
+        self.assertEqual(build_patch._vma_to_xcod_offset(0x10019A14), 0x019A14)
+        self.assertEqual(build_patch._xcod_offset_to_runtime_va(0x0033B4), 0x00017FB4)
+        self.assertEqual(build_patch._xcod_offset_to_runtime_va(0x00AF90), 0x0002BB90)
+        self.assertEqual(build_patch._xcod_offset_to_runtime_va(0x019A14), 0x10019A14)
+        for bad_vma in (0x00014BFF, 0x00018000, 0x00023FFF, 0x0002BC00):
+            with self.assertRaises(ValueError):
+                build_patch._vma_to_xcod_offset(bad_vma)
+
+        # L-4: 缓存键必须覆盖 build_patch.py 与 manifest_loader.py
+        prof = build_patch.load_profile(
+            Path("firmware/patches/profiles/v2-lite.toml"), self.manifest
+        )
+        orig_sha = build_patch._file_sha256
+        loader_path = Path(manifest_loader.__file__).resolve()
+        key_a = build_patch._compute_asm_cache_key(prof, self.manifest, "clang", "ld.lld")
+        with mock.patch.object(
+            build_patch,
+            "_file_sha256",
+            side_effect=lambda p: "0" * 64 if p.resolve() == loader_path else orig_sha(p),
+        ):
+            key_b = build_patch._compute_asm_cache_key(prof, self.manifest, "clang", "ld.lld")
+        self.assertNotEqual(key_a, key_b)
+
+        # M-2: Python parse_xres 与 Rust 同步拒绝重复目录项名称
+        bad_xres = bytearray(fot_tool.XRES_SIZE)
+        bad_xres[:4] = fot_tool.XRES_MAGIC
+        struct.pack_into("<I", bad_xres, fot_tool.XRES_ENTRY_COUNT_OFFSET, 2)
+        for idx in range(2):
+            off = fot_tool.XRES_DIR_HEADER_SIZE + idx * fot_tool.XRES_ENTRY_SIZE
+            bad_xres[off : off + 7] = b"dup.bin"
+            struct.pack_into("<II", bad_xres, off + fot_tool.XRES_ENTRY_NAME_LEN, fot_tool.XRES_BASE_ADDR + 0x1000, 16)
+        with self.assertRaises(ValueError):
+            fot_tool.parse_xres(bytes(bad_xres))
 
 
 if __name__ == "__main__":

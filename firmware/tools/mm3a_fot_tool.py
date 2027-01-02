@@ -651,12 +651,16 @@ def parse_xres(xres: bytes) -> list[XresEntry]:
         raise ValueError(f"XRES 目录被截断：count={count}，size={len(xres)}")
 
     entries: list[XresEntry] = []
+    seen_names: set[str] = set()
     for idx in range(count):
         entry_off = XRES_DIR_HEADER_SIZE + idx * XRES_ENTRY_SIZE
         raw_name = xres[entry_off : entry_off + XRES_ENTRY_NAME_LEN]
         flash_addr = struct.unpack_from("<I", xres, entry_off + XRES_ENTRY_NAME_LEN)[0]
         size = struct.unpack_from("<I", xres, entry_off + XRES_ENTRY_SIZE_OFFSET)[0]
         name = raw_name.split(b"\x00", 1)[0].decode("ascii", errors="replace")
+        if name in seen_names:
+            raise ValueError(f"XRES 目录项 {idx} 存在重复名称：{name!r}")
+        seen_names.add(name)
         offset = flash_addr - XRES_BASE_ADDR
         if offset < 0 or offset + size > len(xres):
             raise ValueError(f"XRES 目录项 {idx}（{name}）越界：{flash_addr:#x} + {size}")

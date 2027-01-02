@@ -10,11 +10,11 @@ use serde::{Deserialize, Serialize};
 use crate::crypto::sha256_hex;
 use crate::layout::{
     CODE_SIZE, FOT_BLOCK_SIZE, FOT_SIZE, FotError, XRES_DIR_HEADER_SIZE, XRES_ENTRY_ADDR_OFFSET,
-    XRES_ENTRY_SIZE, XRES_ENTRY_SIZE_OFFSET, XRES_HIFI4_PROTECTED_ENTRIES,
-    XRES_SILENT_PROMPT_TARGETS, XRES_SILENT_TARGET_FLASH_ADDR, XRES_SILENT_TARGET_NAME,
-    XRES_SILENT_TARGET_SIZE, XRES_SIZE,
+    XRES_ENTRY_SIZE, XRES_ENTRY_SIZE_OFFSET, XRES_EXPECTED_ENTRY_COUNT,
+    XRES_HIFI4_PROTECTED_LAYOUT, XRES_SILENT_PROMPT_TARGETS, XRES_SILENT_TARGET_FLASH_ADDR,
+    XRES_SILENT_TARGET_NAME, XRES_SILENT_TARGET_SIZE, XRES_SIZE,
 };
-use crate::manifest::baseline_manifest;
+use crate::manifest::{BaselineManifest, baseline_manifest};
 use crate::repack::repack_fot;
 use crate::unpack::unpack_fot;
 use crate::xres::parse_xres;
@@ -28,6 +28,29 @@ const FORBIDDEN_PATCH_TOKENS: [&str; 7] = [
     "wired_ota",
     "0x3a",
     "0xf0",
+];
+
+/// `v2-debug` 专属代码洞（`v2-lite` 与 `v2-full` 严禁触碰）。
+const DEBUG_ONLY_CAVES: [&str; 3] = ["C7", "C10", "C15"];
+/// `v2-full` 及以上专属代码洞（`v2-lite` 严禁触碰）。
+const FULL_ONLY_CAVES: [&str; 12] = [
+    "R0", "R2", "C4", "C6", "C8", "C9", "C11", "C12", "C13", "C14", "C16", "C17",
+];
+
+/// `lock_code_fota` iCache 锁定区间（`0x01B200..0x01BC00`），仅允许 `C3` 洞位与 3 处显式 Module D 锚点。
+const LOCK_CODE_FOTA_RANGE: (usize, usize) = (0x0001_B200, 0x0001_BC00);
+const LOCK_CODE_FOTA_ALLOWED_ANCHORS: [(usize, usize); 3] = [
+    (0x0001_B6B6, 0x0001_B6BC), // ota_wdt_delay_250ms
+    (0x0001_B6CA, 0x0001_B6D8), // ota_wdt_hard_reset
+    (0x0001_B702, 0x0001_B706), // ota_disc_guard
+];
+
+/// 双片 ACM8625S 初始化表受保护前 3,689 B（分频 biquad 与 DRC/AGL 严禁触碰，仅末字节 `P00:04` 允许修正）。
+const ACM_PROTECTED_TABLE_INTERIORS: [(usize, usize); 4] = [
+    (0x0008_ECCC, 0x0008_FB35),
+    (0x0008_FB38, 0x0009_09A1),
+    (0x0009_09A4, 0x0009_180D),
+    (0x0009_1810, 0x0009_2679),
 ];
 
 /// 单条声明式 `XCOD` 字节级补丁块（带原字节 `expect_bytes` 防盲打核验）。
@@ -88,6 +111,14 @@ pub fn apply_xres_silent_pack(xres: &[u8]) -> Result<Vec<u8>, FotError> {
     }
 
     let entries_before = parse_xres(xres)?;
+    if entries_before.len() != XRES_EXPECTED_ENTRY_COUNT {
+        return Err(FotError::InvalidXres {
+            reason: format!(
+                "XRES 目录条目数异常：实际 {}，期望 {XRES_EXPECTED_ENTRY_COUNT}",
+                entries_before.len()
+            ),
+        });
+    }
 
     let silent_entry = entries_before
         .iter()
@@ -106,15 +137,25 @@ pub fn apply_xres_silent_pack(xres: &[u8]) -> Result<Vec<u8>, FotError> {
         });
     }
 
-    let protected_before: Vec<(String, usize, u32, usize)> = XRES_HIFI4_PROTECTED_ENTRIES
-        .iter()
-        .filter_map(|name| {
-            entries_before
-                .iter()
-                .find(|e| e.name == *name)
-                .map(|e| (e.name.clone(), e.index, e.flash_addr, e.size))
-        })
-        .collect();
+    let mut protected_before: Vec<(&str, usize, u32, usize)> =
+        Vec::with_capacity(XRES_HIFI4_PROTECTED_LAYOUT.len());
+    for &(name, expected_addr, expected_size) in &XRES_HIFI4_PROTECTED_LAYOUT {
+        let entry = entries_before
+            .iter()
+            .find(|e| e.name == name)
+            .ok_or_else(|| FotError::InvalidXres {
+                reason: format!("缺少受保护 DSP 固件条目 `{name}`"),
+            })?;
+        if entry.flash_addr != expected_addr || entry.size != expected_size {
+            return Err(FotError::InvalidXres {
+                reason: format!(
+                    "受保护 DSP 条目 `{name}` 布局异常：实际 (0x{:08X}, {} B)，期望 (0x{expected_addr:08X}, {expected_size} B)",
+                    entry.flash_addr, entry.size
+                ),
+            });
+        }
+        protected_before.push((name, entry.index, entry.flash_addr, entry.size));
+    }
 
     let mut out = xres.to_vec();
     for target_name in XRES_SILENT_PROMPT_TARGETS {
@@ -132,6 +173,17 @@ pub fn apply_xres_silent_pack(xres: &[u8]) -> Result<Vec<u8>, FotError> {
     }
 
     let entries_after = parse_xres(&out)?;
+    verify_xres_silent_pack_postconditions(xres, &out, &entries_before, &entries_after, &protected_before)?;
+    Ok(out)
+}
+
+fn verify_xres_silent_pack_postconditions(
+    xres_before: &[u8],
+    xres_after: &[u8],
+    entries_before: &[crate::layout::XresEntry],
+    entries_after: &[crate::layout::XresEntry],
+    protected_before: &[(&str, usize, u32, usize)],
+) -> Result<(), FotError> {
     if entries_after.len() != entries_before.len() {
         return Err(FotError::PatchRejected {
             reason: format!(
@@ -141,7 +193,7 @@ pub fn apply_xres_silent_pack(xres: &[u8]) -> Result<Vec<u8>, FotError> {
             ),
         });
     }
-    for (before, after) in entries_before.iter().zip(&entries_after) {
+    for (before, after) in entries_before.iter().zip(entries_after) {
         if before.index != after.index || before.name != after.name {
             return Err(FotError::PatchRejected {
                 reason: format!(
@@ -165,7 +217,7 @@ pub fn apply_xres_silent_pack(xres: &[u8]) -> Result<Vec<u8>, FotError> {
             });
         }
     }
-    for (name, idx, flash_addr, size) in protected_before {
+    for &(name, idx, flash_addr, size) in protected_before {
         let Some(after) = entries_after.get(idx) else {
             return Err(FotError::PatchRejected {
                 reason: format!("受保护条目 `{name}` 索引失效"),
@@ -177,14 +229,13 @@ pub fn apply_xres_silent_pack(xres: &[u8]) -> Result<Vec<u8>, FotError> {
             });
         }
         let off = after.offset;
-        if out[off..off + size] != xres[off..off + size] {
+        if xres_after[off..off + size] != xres_before[off..off + size] {
             return Err(FotError::PatchRejected {
                 reason: format!("安全阻断：受保护 DSP 条目 `{name}` 净载荷遭到篡改"),
             });
         }
     }
-
-    Ok(out)
+    Ok(())
 }
 
 /// 对官方基线 `.fot` 执行与 `build_patch.py` 同构的 6 重静态安全门禁并生成补丁 `.fot`。
@@ -236,7 +287,7 @@ pub fn apply_patch_bundle(
     // 门禁 2：拦截永久禁止的 HID 0x3A / MSC 0xF0 有线刷机（勘误 E-15）。
     verify_forbidden_command_guards(profile_id, &spec.patches)?;
 
-    // 门禁 3：从内嵌 manifest.json 校验全部声明洞位存在、互不重叠且在基线 XCOD 中 100% 全零。
+    // 门禁 3：从内嵌 manifest.json 校验全部声明洞位存在、档位隔离、互不重叠且在基线 XCOD 中 100% 全零。
     let mut cave_ranges: Vec<(&str, usize, usize)> = Vec::with_capacity(spec.required_caves.len());
     let mut seen_caves: BTreeSet<&str> = BTreeSet::new();
     for cid in &spec.required_caves {
@@ -245,6 +296,7 @@ pub fn apply_patch_bundle(
                 reason: format!("required_caves 包含重复洞位 ID：`{cid}`"),
             });
         }
+        verify_cave_allowed_for_profile(profile_id, cid)?;
         let cave = manifest
             .cave_by_id(cid)
             .ok_or_else(|| FotError::PatchRejected {
@@ -275,8 +327,9 @@ pub fn apply_patch_bundle(
         }
     }
 
-    // 门禁 4：校验补丁合法性、无重叠、逐字节核验 expect_bytes 后应用至 XCOD 副本。
+    // 门禁 4：校验补丁合法性、洞位与受保护区隔离、无重叠、逐字节核验 expect_bytes 后应用至 XCOD 副本。
     validate_patch_chunks(&spec.patches)?;
+    verify_patch_regions_and_caves(profile_id, manifest, &seen_caves, &spec.patches)?;
 
     let mut patched_xcod = baseline.xcod.clone();
     let mut modified_xcod_bytes = 0_usize;
@@ -347,6 +400,95 @@ pub fn apply_patch_bundle(
         modified_xcod_bytes,
         xres_silent_pack_applied: spec.enable_xres_silent_pack,
     })
+}
+
+fn verify_cave_allowed_for_profile(profile_id: &str, cave_id: &str) -> Result<(), FotError> {
+    if profile_id != "v2-debug" && DEBUG_ONLY_CAVES.contains(&cave_id) {
+        return Err(FotError::PatchRejected {
+            reason: format!("档位隔离拦截：`{profile_id}` 严禁使用调试专属洞位 `{cave_id}`"),
+        });
+    }
+    if profile_id == "v2-lite" && FULL_ONLY_CAVES.contains(&cave_id) {
+        return Err(FotError::PatchRejected {
+            reason: format!("档位隔离拦截：`v2-lite` 严禁使用高档专属洞位 `{cave_id}`"),
+        });
+    }
+    Ok(())
+}
+
+fn verify_patch_regions_and_caves(
+    profile_id: &str,
+    manifest: &BaselineManifest,
+    declared_caves: &BTreeSet<&str>,
+    patches: &[PatchChunk],
+) -> Result<(), FotError> {
+    let mut all_caves: Vec<(&str, usize, usize)> = Vec::with_capacity(manifest.code_caves.len());
+    for cave in &manifest.code_caves {
+        let (c_start, c_end_incl) = cave.xcod_range()?;
+        all_caves.push((cave.id.as_str(), c_start, c_end_incl));
+    }
+
+    for chunk in patches {
+        let start = chunk.xcod_offset as usize;
+        let end = start + chunk.patch_bytes.len();
+        let mut inside_declared_c3 = false;
+
+        // 1. 任意命中代码洞的补丁块必须落入已声明且符合档位隔离的单个洞位边界内（禁止跨洞溢出或越权写入未声明洞位）。
+        for &(cid, c_start, c_end_incl) in &all_caves {
+            let c_end_excl = c_end_incl + 1;
+            if start < c_end_excl && end > c_start {
+                if !declared_caves.contains(cid) {
+                    return Err(FotError::PatchRejected {
+                        reason: format!(
+                            "安全阻断：补丁 `{}` (0x{start:06X}..0x{end:06X}) 命中未在 required_caves 声明的代码洞 `{cid}`",
+                            chunk.id
+                        ),
+                    });
+                }
+                verify_cave_allowed_for_profile(profile_id, cid)?;
+                if start < c_start || end > c_end_excl {
+                    return Err(FotError::PatchRejected {
+                        reason: format!(
+                            "安全阻断：补丁 `{}` (0x{start:06X}..0x{end:06X}) 越出代码洞 `{cid}` 边界 (0x{c_start:06X}..0x{c_end_excl:06X})",
+                            chunk.id
+                        ),
+                    });
+                }
+                if cid == "C3" {
+                    inside_declared_c3 = true;
+                }
+            }
+        }
+
+        // 2. 保护 lock_code_fota (0x01B200..0x01BC00)：仅允许 C3 洞位与 3 处显式 Module D 锚点。
+        let (fota_start, fota_end) = LOCK_CODE_FOTA_RANGE;
+        if start < fota_end && end > fota_start && !inside_declared_c3 {
+            let allowed_anchor = LOCK_CODE_FOTA_ALLOWED_ANCHORS
+                .iter()
+                .any(|&(a_start, a_end)| start >= a_start && end <= a_end);
+            if !allowed_anchor {
+                return Err(FotError::PatchRejected {
+                    reason: format!(
+                        "安全阻断：补丁 `{}` (0x{start:06X}..0x{end:06X}) 越权触碰 lock_code_fota 受保护区间",
+                        chunk.id
+                    ),
+                });
+            }
+        }
+
+        // 3. 保护双片 ACM8625S 初始化表前 3,689 B（分频 biquad / DRC 禁改，仅末字节 P00:04 允许修正）。
+        for &(tbl_start, tbl_end) in &ACM_PROTECTED_TABLE_INTERIORS {
+            if start < tbl_end && end > tbl_start {
+                return Err(FotError::PatchRejected {
+                    reason: format!(
+                        "安全阻断：补丁 `{}` (0x{start:06X}..0x{end:06X}) 触碰 ACM8625S 受保护分频/DRC 表 (0x{tbl_start:06X}..0x{tbl_end:06X})",
+                        chunk.id
+                    ),
+                });
+            }
+        }
+    }
+    Ok(())
 }
 
 fn contains_forbidden_token(text: &str) -> Option<&'static str> {
@@ -528,6 +670,7 @@ pub fn detect_fot_profile_from_bytes(
         return Ok((Some("stock-1.2.5"), xres_silent));
     }
 
+    let manifest = baseline_manifest()?;
     for profile in ["v2-debug", "v2-full", "v2-lite"] {
         let bundle = builtin_patch_bundle(profile, false)?;
         let all_matched = bundle.patches.iter().all(|chunk| {
@@ -540,10 +683,44 @@ pub fn detect_fot_profile_from_bytes(
                 .get(start..end)
                 .is_some_and(|slice| slice == chunk.patch_bytes.as_slice())
         });
-        if all_matched {
+        if all_matched && uncovered_cave_bytes_are_zero(&image.xcod, manifest, &bundle)? {
             return Ok((Some(profile), xres_silent));
         }
     }
 
     Ok((None, xres_silent))
+}
+
+fn uncovered_cave_bytes_are_zero(
+    xcod: &[u8],
+    manifest: &BaselineManifest,
+    bundle: &PatchBundleSpec,
+) -> Result<bool, FotError> {
+    for cave in &manifest.code_caves {
+        let (c_start, c_end_incl) = cave.xcod_range()?;
+        let c_end_excl = c_end_incl + 1;
+        let mut covered: Vec<(usize, usize)> = bundle
+            .patches
+            .iter()
+            .filter_map(|chunk| {
+                let p_start = chunk.xcod_offset as usize;
+                let p_end = p_start.checked_add(chunk.patch_bytes.len())?;
+                let lo = p_start.max(c_start);
+                let hi = p_end.min(c_end_excl);
+                (lo < hi).then_some((lo, hi))
+            })
+            .collect();
+        covered.sort_unstable_by_key(|&(lo, _)| lo);
+        let mut cursor = c_start;
+        for (lo, hi) in covered {
+            if cursor < lo && xcod[cursor..lo].iter().any(|&b| b != 0) {
+                return Ok(false);
+            }
+            cursor = cursor.max(hi);
+        }
+        if cursor < c_end_excl && xcod[cursor..c_end_excl].iter().any(|&b| b != 0) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }

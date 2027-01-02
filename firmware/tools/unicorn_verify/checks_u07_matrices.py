@@ -513,6 +513,7 @@ def run_u07_matrix_b_persist(_make_harness, _hid, _f31, _cold_boot) -> tuple[int
     ):
         st_p["nvram"][0xC0] = c0_blob
         st_p["nvram"][0xD0] = d0_blob
+        st_p["nvram"][0xEB] = b"\x00"
         st_p["nvram"][0xF7] = b"\x01"
         emu_p.calls.clear()
         _cold_boot(emu_p, st_p)

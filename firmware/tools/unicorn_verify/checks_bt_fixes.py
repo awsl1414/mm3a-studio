@@ -132,7 +132,35 @@ def _verify_a2_no_nvram_c0_leak(xcod: bytes) -> dict[str, object]:
     assert fot_tool.verify_v2_cfg_bytes(c0_blob)
     assert (c0_blob[3] & 0x20) == 0x00, f"A2 NVRAM 0xC0 泄漏了 usb_keepalive bit5：flags={c0_blob[3]:#x}"
 
-    # 5) 冷启（清零 0x2BBDF 与 0x2BBF0..0x2BBFF，从 NVRAM 0xC0 重载）-> usb_keepalive 仍为 0 且 is_background(19)==0
+    # 5) M-1a: 退出 USB 模式 (0x1001FCCC -> v2_pop_usb_exit) 必须自动清除易失 0x2BBDF bit3，防永久粘滞
+    emu.custom_hooks[FLASH + 0x89910] = lambda e, _a: (e.record("usb_uac_stop"), e.ret(0), True)[2]
+    emu.custom_hooks[0x00026FE0] = lambda e, _a: (e.ret(0), True)[1]
+    emu.run(FLASH + 0x1FCCC, stop=FLASH + 0x1FCD0, check_callee_saved=True)
+    assert (emu.read_u(0x0002BBDF) & 0x08) == 0x00, "M-1: v2_pop_usb_exit 未清除易失 POP_BLE_USB_KA_TMP"
+    emu.u.reg_write(A5, 19)
+    emu.run(FLASH + 0x242E0, stop=DONE, seed_sentinels=True)
+    assert emu.u.reg_read(T1) == 0, "M-1: 退出 USB 后 is_background(19) 应归零"
+
+    # 6) M-1b: 重新经 BLE F23 SET USB 置位 bit3；无关 HID 0x29 (仅改 PROMPT_MUTE) 保持 bit3，
+    #          而显式 HID 0x29 (mask=0x20, val=0x00, persist=0) 关闭 usb_keepalive 必须立即清除 bit3！
+    emu.write_u(0x4E557, 0, 1)
+    emu.write_u(0x4E4C0, 4, 1)
+    emu.u.mem_write(0x38004, pdu)
+    emu.run(FLASH + 0x28176, stop=DONE, args=(0x38004, len(pdu), 1), seed_sentinels=True)
+    assert (emu.read_u(0x0002BBDF) & 0x08) == 0x08
+    unrelated_29 = bytes([0x4B, 0x01, 0x29, 0x04, 0xFF, 0x08, 0x08, 0x00])
+    emu.u.mem_write(0x64000, unrelated_29.ljust(64, b"\x00"))
+    emu.run(FLASH + 0x0C048, stop=DONE, args=(0x64000, 64), seed_sentinels=True)
+    assert (emu.read_u(0x0002BBDF) & 0x08) == 0x08, "M-1: 仅改 PROMPT_MUTE 不得误清活动中的 POP_BLE_USB_KA_TMP"
+    clear_ka_29 = bytes([0x4B, 0x01, 0x29, 0x04, 0xFF, 0x20, 0x00, 0x00])
+    emu.u.mem_write(0x64000, clear_ka_29.ljust(64, b"\x00"))
+    emu.run(FLASH + 0x0C048, stop=DONE, args=(0x64000, 64), seed_sentinels=True)
+    assert (emu.read_u(0x0002BBDF) & 0x08) == 0x00, "M-1: 显式关闭 usb_keepalive 未清除 POP_BLE_USB_KA_TMP"
+    emu.u.reg_write(A5, 19)
+    emu.run(FLASH + 0x242E0, stop=DONE, seed_sentinels=True)
+    assert emu.u.reg_read(T1) == 0, "M-1: 显式关闭 usb_keepalive 后 is_background(19) 必须立即归零"
+
+    # 7) 冷启（清零 0x2BBDF 与 0x2BBF0..0x2BBFF，从 NVRAM 0xC0 重载）-> usb_keepalive 仍为 0 且 is_background(19)==0
     emu.write_u(0x0002BBDF, 0x00, 1)
     emu.u.mem_write(0x0002BBF0, b"\x00" * 16)
     emu.u.reg_write(S1, 0x4E4EC)
@@ -141,7 +169,7 @@ def _verify_a2_no_nvram_c0_leak(xcod: bytes) -> dict[str, object]:
     emu.u.reg_write(A5, 19)
     emu.run(FLASH + 0x242E0, stop=DONE, seed_sentinels=True)
     assert emu.u.reg_read(T1) == 0, "A2 冷启后未开启持久 usb_keepalive 时 is_background(19) 必须为 0"
-    return {"a2_no_nvram_c0_leak_ok": True}
+    return {"a2_no_nvram_c0_leak_ok": True, "m1_tmp_ka_clear_on_exit_and_disable_ok": True}
 
 
 def _verify_a3_warm_bt_restart_and_b2_floor(xcod: bytes) -> dict[str, object]:

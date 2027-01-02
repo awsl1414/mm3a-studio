@@ -296,6 +296,7 @@ def create_v2_harness(xcod: bytes) -> tuple[RV32Emulator, dict[str, object]]:
         "nvram": {
             0xC0: fot_tool.encode_v2_cfg(fot_tool.V2Cfg()),
             0xD0: fot_tool.encode_v2_cfg_ext(fot_tool.V2CfgExt()),
+            0xEB: b"\x00",
             0xF7: b"\x01",
             0x04: b"\x08",
         },
@@ -469,7 +470,7 @@ def create_v2_harness(xcod: bytes) -> tuple[RV32Emulator, dict[str, object]]:
     emu.custom_hooks[FLASH + 0x0E46E] = on_hid_send
     emu.custom_hooks[FLASH + 0x58EB4] = on_ble_send
     emu.custom_hooks[0x2B0D8] = lambda e, _a: (e.ret(1), True)[1]
-    emu.custom_hooks[FLASH + 0x24B30] = lambda e, _a: (e.ret(0), True)[1]
+    # H-3: 严禁桩掉 0x10024B30 (stock_prompt_nvram_load)，让真实 cm_read(0x4E54C, 0xEB, 1) 运行！
     emu.custom_hooks[FLASH + 0x30868] = on_cm_read
     emu.custom_hooks[FLASH + 0x308CA] = on_cm_write
     emu.custom_hooks[FLASH + 0x307B8] = on_cm_sync

@@ -49,40 +49,14 @@ v2_set_eq_custom:
     sb   a4, EQ_ACTIVE_LO(a5)
     ret
 
+.section .cave_c16_helpers, "ax"
+
 /* 计算 R2 75 B 的 CRC-8/SMBUS（入参 s0=0x17FB4，尾调 v2_crc8） */
 .globl v2_peq_r2_crc
 v2_peq_r2_crc:
     c.mv a0, s0
     li   a1, 75
     j    v2_crc8
-
-.section .cave_c5_peq, "ax"
-
-/* 校验段头 4 B 中 freq (ptr[0..1]) 与 q (ptr[2..3]) 均非零（字节序无关）：
- * 入参 t0 = ptr；出参 a4 == 0 表示非法（freq==0 || q==0），非 0 表示合法；
- * 零栈消耗，仅改写 a4/a5，保持 a0..a3/t0/s0..s11 完好。
- */
-.globl v2_peq_chk_fq
-v2_peq_chk_fq:
-    lbu  a4, 0(t0)
-    lbu  a5, 1(t0)
-    c.or a4, a5
-    c.beqz a4, 1f
-    lbu  a4, 2(t0)
-    lbu  a5, 3(t0)
-    c.or a4, a5
-1:
-    ret
-
-.section .cave_c6_vu, "ax"
-
-/* GAIA F5 0x05 INVALID_PARAMETER 错误回复尾部（供 C17 .Lf5_err_param 尾调） */
-.globl v2_peq_f5_err_tail
-v2_peq_f5_err_tail:
-    c.li a4, 5
-    sb   a4, 8(sp)
-    c.li a1, 9
-    j    stock_gaia_f5_send
 
 .section .cave_c8_peq, "ax"
 
@@ -93,7 +67,28 @@ v2_peq_hid09_tail:
     lbu  a5, 9(s0)
     j    stock_hid09_set_resume - 4
 
-.section .cave_c11_acm, "ax"
+.section .cave_c5_peq, "ax"
+
+/* USB HID 0x09 SET 非 Off 段入参校验（小端 in[8..13]：freq!=0, q!=0, -6144 <= gain_q88 <= +6144 (±24 dB)）：
+ * 入参 s0 = 4B 对齐 HID in_buf；出参 a4 != 0 合法，a4 == 0 非法；保持 a0..a3/s0..s11 完好。
+ */
+.globl v2_hid09_chk_params
+v2_hid09_chk_params:
+    lhu  a4, 8(s0)
+    c.beqz a4, 1f
+    lhu  a4, 10(s0)
+    c.beqz a4, 1f
+    lh   a4, 12(s0)                    /* 有符号 Q8.8 gain (1/256 dB) */
+    c.lui a5, 2                        /* 0x2000 */
+    addi a5, a5, -0x800                /* 0x1800 = 6144 (+24.00 dB) */
+    c.add a4, a5                       /* [-6144, +6144] -> [0, 12288] */
+    c.slli a5, 1                       /* 0x3000 = 12288 */
+    c.addi a5, 1                       /* 12289 */
+    sltu a4, a4, a5
+1:
+    ret
+
+.section .cave_c8_peq, "ax"
 
 /* 同步刷盘并按 tp+0xbe 恢复 (ra, s0) 返回（供 v2_peq_save_all_sync 尾调） */
 .globl v2_peq_sync_ret
@@ -101,7 +96,7 @@ v2_peq_sync_ret:
     jal  ra, stock_cm_sync
     jalr zero, tp, 0xbe
 
-.section .cave_c12_led, "ax"
+.section .cave_c9_helpers, "ax"
 
 /* USB HID 0x09 SET 触发条件（0x1001FF5A）：band==7 || band==17 || in[6]==1 投递 0x794 */
 .globl v2_hid09_trigger_hook
@@ -114,44 +109,6 @@ v2_hid09_trigger_hook:
     j    stock_hid09_epilogue
 1:
     j    stock_hid09_post_794
-
-/* 将原厂 1.2.5 100% 安全的零增益直通段 Peaking (1000 Hz, Q=1.0, 0 dB) 写入 s0[0..6]（尾调 v2_copy_bytes） */
-.globl v2_peq_fill_flat
-v2_peq_fill_flat:
-    c.mv a0, s0
-    la   a1, .Lflat_band_1k_q1
-    c.li a2, 7
-    j    v2_copy_bytes
-.Lflat_band_1k_q1:
-    .byte 0x03, 0xE8, 0x10, 0x00, 0x00, 0x00, 0x00
-
-.section .cave_c19_peq, "ax"
-
-/* 遍历 60 B 栈副本中的段 0..7 (buf[4..59])：凡 type_internal > 4 (含 0xFF Off) 或 freq==0 或 q==0
- * 均规范化为原厂 1.2.5 精确单位直通 Peaking (1000 Hz, Q=1.0, 0 dB)，返回 a0=buf, a2=60。
- * 绝不修改 RAM 0x24FF0 本体，仅保护落盘 NVRAM Page 8 0x800 的跨轨回滚安全性（E-20）。
- */
-.globl v2_peq_sanitize_8bands
-v2_peq_sanitize_8bands:
-    jalr t0, tp, 0x84                  /* push ra, s0 */
-    addi s0, a0, 4                     /* band 0 ptr */
-    c.li a3, 8                         /* 8 bands */
-.Lsan_loop:
-    lbu  a4, 4(s0)                     /* type_internal */
-    c.li a5, 5
-    bgeu a4, a5, .Lsan_fix             /* type > 4 (含 0xFF Off) */
-    c.mv t0, s0
-    jal  ra, v2_peq_chk_fq             /* freq == 0 || q == 0 -> a4 == 0 */
-    c.bnez a4, .Lsan_next
-.Lsan_fix:
-    jal  ra, v2_peq_fill_flat
-.Lsan_next:
-    c.addi s0, 7
-    c.addi a3, -1
-    c.bnez a3, .Lsan_loop
-    addi a0, s0, -60                   /* 还原 buf 首址 (buf + 4 + 8*7 - 60) */
-    li   a2, 60
-    jalr zero, tp, 0xbe                /* pop ra, s0, ret */
 
 /* ===== 洞位 C16（0x1002FCD8..0x1002FDFF，296 B）：公共段址 + 段校验 + HID 0x09 SET + Page 8 NVRAM ===== */
 .section .cave_c16, "ax"
@@ -173,7 +130,7 @@ v2_peq_band_base:
     mul  a1, a1, a4
     ret
 
-/* 校验大端 7 B 段（type_internal ∈ {0..4, 0xFF}；非 Off 时要求 freq != 0 && q != 0）：
+/* 校验大端 7 B 段（type_internal ∈ {0..4, 0xFF}；非 Off 时要求 freq != 0 && q != 0 && |gain| <= 24 dB）：
  * 入参 t0 = band_ptr；出参 a4 != 0 表示合法，a4 == 0 表示非法；不改写 a0..a3/s0..s11。
  */
 .globl v2_peq_chk_band
@@ -184,14 +141,15 @@ v2_peq_chk_band:
     c.beqz a4, 2f
     c.li a5, 6
     bgeu a4, a5, 3f
-    j    v2_peq_chk_fq
+    c.lui a5, 0x10                     /* 65536：允许 1..65535 Hz (96 kHz 实播)，但仍严拦 freq==0/q==0/|gain|>24 dB */
+    j    v2_peq_chk_be7
 3:
     c.li a4, -1                        /* 落入 2f 加 1 得 0 (非法) */
 2:
     c.addi a4, 1                       /* Off (0 -> 1 合法) / 非法 (-1 -> 0) */
     ret
 
-/* USB HID 0x09 SET（0x1001FEE8）：严格校验 band<18、in[3]==11、in[6]<=1、filter<=5 及非 Off 时 freq/q!=0 */
+/* USB HID 0x09 SET（0x1001FEE8）：严格校验 band<18、in[3]==11、in[6]<=1、filter<=5 及非 Off 时 freq/q!=0 & |gain|<=24 dB */
 .globl v2_hid09_set_hook
 v2_hid09_set_hook:
     c.li a4, V2_PEQ_MAX_BANDS
@@ -205,9 +163,8 @@ v2_hid09_set_hook:
     lbu  a4, 0xE(s0)
     c.li a5, 6
     bgeu a4, a5, .Lhid09_rej
-    c.beqz a4, 1f                      /* filter_hid == 0 (Off) 允许 freq/q 为 0 */
-    addi t0, s0, 8
-    jal  ra, v2_peq_chk_fq
+    c.beqz a4, 1f                      /* filter_hid == 0 (Off) 允许 freq/q/gain 为 0 */
+    jal  ra, v2_hid09_chk_params
     c.beqz a4, .Lhid09_rej
 1:
     jal  ra, v2_set_eq_custom
@@ -342,7 +299,10 @@ v2_gaia_f5_0a05_hook:
     lbu  a4, 7(sp)
     ori  a4, a4, 0x80
     sb   a4, 7(sp)
-    j    v2_peq_f5_err_tail
+    c.li a4, 5
+    sb   a4, 8(sp)
+    c.li a1, 9
+    j    stock_gaia_f5_send
 
 /* BLE GAIA F5 0x0A06（0x10027FDC）：先检 s1 >= 15 防短帧越界读，再严格校验 0..=17 + 纯 RAM 写入（0 Flash 写） */
 .globl v2_gaia_f5_0a06_hook
@@ -425,22 +385,5 @@ v2_gaia_f5_0a06_hook:
     jal  ra, stock_eq_apply
 .Lf5_ret0:
     j    stock_gaia_f5_ret0
-
-/* 64 B 对齐栈副本安全落盘 Page 8 0x800 (60 B)：保留 RAM 0x24FF0，仅清洗写盘副本中的 0xFF/零频/零Q（E-20） */
-.globl v2_peq_write_800_safe
-v2_peq_write_800_safe:
-    jalr t0, tp, 0x8c                  /* push ra */
-    addi sp, sp, -64
-    c.mv a1, a0                        /* src = 0x24FF0 */
-    c.mv a0, sp                        /* dst = sp */
-    li   a2, 60
-    jal  ra, v2_copy_bytes
-    c.mv a0, sp
-    jal  ra, v2_peq_sanitize_8bands    /* 返 a0 = sp, a2 = 60 */
-    c.li a1, 1
-    c.slli a1, 11                      /* 0x800 */
-    jal  ra, stock_cm_write
-    addi sp, sp, 64
-    jalr zero, tp, 0xc2                /* pop ra, ret */
 
 #endif

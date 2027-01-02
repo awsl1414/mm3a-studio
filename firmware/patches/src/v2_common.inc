@@ -44,6 +44,9 @@
 .equ V2_PEQ_EXT_MAGIC_U16,    0x4550   /* "PE" */
 .equ V2_PEQ_EXT_SCHEMA_VER,   1
 .equ V2_PEQ_MAX_BANDS,        18
+.equ V2_PEQ_ROLLBACK_MAX_FREQ, 23999   /* 48 kHz Nyquist 上界：Page 8 0x800 仅落盘 freq < 24000 Hz */
+.equ V2_PEQ_MAX_GAIN_60,      1440     /* 内部 1/60 dB 增益绝对值上限：±24.00 dB */
+.equ V2_PEQ_MAX_GAIN_Q88,     6144     /* USB HID 0x09 Q8.8 (1/256 dB) 增益绝对值上限：±24.00 dB */
 .equ V2_CAP_PEQ_18BAND,       0x01     /* HID 0x26 page=1 p[12] bit0 */
 .equ V2_CAP_FINE_VOL_100,     0x02     /* HID 0x26 page=1 p[12] bit1 */
 .equ V2_COMPACT_CAP_PEQ_18,   0x10     /* GAIA F31 op 0x07 p[15] bit4 */
@@ -79,6 +82,7 @@
 .equ V2_VOL_NVRAM_KEY,        0x04     /* 原厂 Page 0 0x04: master volume */
 .equ V2_NVRAM_KEY,            0xC0     /* Page 0 0xC0..0xCF: v2_cfg_t (16 B) */
 .equ V2_NVRAM_EXT_KEY,        0xD0     /* Page 0 0xD0..0xDF: v2_cfg_ext (16 B) */
+.equ V2_PROMPT_NVRAM_KEY,     0xEB     /* 原厂 Page 0 0xEB: PROMPT_MUTE (1 B, SSOT) */
 .equ V2_LDAC_NVRAM_KEY,       0xF7     /* 原厂 Page 0 0xF7: LDAC enable */
 .equ V2_NVRAM_SIZE,           16
 .equ V2_MAGIC_U16,            0x3256   /* "V2" */
