@@ -92,8 +92,11 @@ export const firmware = {
   bundledStatus: {
     bundledBadge: (tag: string) => `本机内置固件：${tag}`,
     upToDateBadge: '已是最新',
+    unverifiedBadge: '版本待核验',
     earlyBuildLabel: '早期版本',
     buildRevShort: (rev: number) => `r${rev}`,
+    versionDiffPill: (installedRevLabel: string, bundledTag: string) =>
+      `${installedRevLabel} → ${bundledTag}`,
     comparisonLine: (
       currentTrack: string,
       installedRevLabel: string,
@@ -103,8 +106,15 @@ export const firmware = {
       `当前音箱：${currentTrack}（${installedRevLabel}） → 最新内置：${latestTrack}（${bundledTag}）`,
     upToDateLine: (currentTrack: string, bundledTag: string) =>
       `当前音箱：${currentTrack}（${bundledTag}）`,
+    updateAvailableTitle: (tag: string) => `发现新版固件（${tag}）`,
+    unverifiedTitle: (tag: string) => `本机已内置新版固件（${tag}）`,
+    unverifiedHint:
+      '当前处于有线输入蓝牙控制态，切至蓝牙模式或恢复 USB 连接可自动比对音箱版本；也可查看本次更新直接覆盖升级。',
     whatsNewTitle: (tag: string) => `本版内置固件更新要点（${tag}）`,
     oneClickBuildButton: (track: string, tag: string) => `一键生成最新 ${track}（${tag}）`,
+    sameTrackUpToDateInlineNote: (target: string) =>
+      `音箱已是最新 ${target}，如需调整静音提示音包等高级选项仍可重新生成覆盖刷写。`,
+    sameTrackStockInlineNote: '音箱当前已是原厂 1.2.5，通常无需重复刷写。',
     highlights: [
       '高采样率音频切换与 18 段参数均衡保真修复',
       '提示音静音状态与旋钮自动解除静音行为修正',
@@ -141,10 +151,12 @@ export const firmware = {
     blueLedTipTitle: '刚刷完固件但蓝灯常亮连不上？',
     blueLedTipBody:
       '首次从原厂 1.2.5 升级完成后，音箱会停留在蓝灯常亮待机态并断开蓝牙（短按无效）。请长按音箱旋钮 2–3 秒重新开机即可直接进入新版固件，无需重刷。',
+    blockingHintLabel: (reason: string) => `待处理：${reason}`,
     checks: {
       ble_link: {
         passed: '蓝牙升级通道已就绪',
         failed: '尚未建立蓝牙升级连接',
+        notInBluetoothMode: '蓝牙已连接，但音箱未处于蓝牙模式，请先切至蓝牙模式',
       },
       usb_unplugged: {
         passed: 'USB-C 数据线已断开',
@@ -197,8 +209,10 @@ export const firmware = {
       `当前在线：${liveStatus}。新固件已正常启动，可返回主控台继续使用。`,
     footerWaitingHint: '音箱重启期间请稍候，完成后可返回主控台或准备其他固件',
     footerReconnectedHint: '音箱已重新上线，可返回主控台继续使用或准备其他固件',
+    footerFailedHint: '升级已中断，请确认蓝牙稳定后返回连接预检重试',
     returnToConsoleButton: '返回主控台',
     restartWizardButton: '重新准备 / 升级其他固件',
+    retryPreflightButton: '返回连接预检重试',
     previewSimulatedBanner: '界面预览模拟完成，未写入真实硬件。',
     failedBanner: (detail: string) => `升级中断：${detail}`,
   },

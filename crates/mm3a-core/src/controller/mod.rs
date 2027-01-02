@@ -586,4 +586,80 @@ impl Mm3aController {
             .await;
         self.finish_ble_op(st, res).await
     }
+
+    /// 当已连接的自定义 `v2` 设备尚未核验 `firmware_build_rev`（例如此前在非蓝牙背景态经纯 BLE 探测跳过 `F23 op 0x03`）时，
+    /// 安全补探构建修订号并回写控制器能力缓存：
+    /// - 优先经健康 USB HID 读取 `HID 0x26 page=1` 尾部构建信息（零 ATT 风险）；
+    /// - 否则仅在 BLE 在线且最近实测输入源确认为 [`InputSource::Bluetooth`] 时发送单次 `F23 op 0x03`，
+    ///   避免非蓝牙背景态触发旧版 Guard v2 ATT `0x08` 断连，并将断连类错误经 `finish_ble_op` 安全清理与透传。
+    pub async fn probe_ble_build_rev_if_unverified(
+        &self,
+        observed_source: Option<InputSource>,
+    ) -> Result<Option<u16>, CoreError> {
+        self.session.verify_current_live()?;
+        if self.needs_capability_probe() {
+            return Ok(None);
+        }
+        {
+            let caps = self.capabilities();
+            if caps.track == FirmwareTrack::Stock125 {
+                return Ok(None);
+            }
+            if let Some(rev) = caps.firmware_build_rev {
+                return Ok(Some(rev));
+            }
+        }
+        let st = self.lock_session_state().await;
+        self.session.verify_current_live()?;
+        if self.needs_capability_probe() {
+            return Ok(None);
+        }
+        let caps = self.capabilities();
+        if caps.track == FirmwareTrack::Stock125 {
+            return Ok(None);
+        }
+        if let Some(rev) = caps.firmware_build_rev {
+            return Ok(Some(rev));
+        }
+
+        if let Some(hid) = st.hid.as_deref() {
+            match probe::probe_usb_v2_build_rev_once(hid, self.timing.hid_read_timeout_ms).await {
+                Ok(Some(rev)) => {
+                    self.capabilities
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .firmware_build_rev = Some(rev);
+                    return Ok(Some(rev));
+                }
+                Ok(None) => {}
+                Err(err)
+                    if commands::is_recoverable_hid_transport_error(&err)
+                        && observed_source == Some(InputSource::Bluetooth)
+                        && st.ble.as_ref().is_some_and(|b| b.is_connected()) => {}
+                Err(err) => return Err(err),
+            }
+        }
+
+        if observed_source != Some(InputSource::Bluetooth) {
+            return Ok(None);
+        }
+        let Some(ble) = st.ble.as_deref() else {
+            return Ok(None);
+        };
+        if !ble.is_connected() {
+            return self
+                .finish_ble_op(st, Err(CoreError::Transport(TransportError::Disconnected)))
+                .await;
+        }
+        let mandatory_timeout_ms =
+            probe::ble_mandatory_read_timeout_ms(self.timing.hid_read_timeout_ms);
+        let res = probe::probe_ble_v2_build_rev(ble, mandatory_timeout_ms).await;
+        if let Ok(Some(rev)) = res {
+            self.capabilities
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .firmware_build_rev = Some(rev);
+        }
+        self.finish_ble_op(st, res).await
+    }
 }

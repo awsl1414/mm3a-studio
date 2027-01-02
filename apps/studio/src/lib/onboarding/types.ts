@@ -11,7 +11,6 @@ export const ONBOARDING_GUIDE_IDS = [
   'console-everyday-tips',
   'eq-workbench-tips',
   'light-sleep-grouping-guide',
-  'firmware-calm-overview',
   'automation-example-guide',
   'mobile-dock-scrub-hint',
   'tray-first-use-hint',
@@ -62,6 +61,8 @@ export interface OnboardingEvalContext {
   isOtaLocked: boolean;
   hasFirmwareUpdateBanner: boolean;
   hasFirmwareUpdateAvailable: boolean;
+  hasBluetoothAdvisory?: boolean;
+  hasViewBanner?: boolean;
   firmwareActiveStep?: number;
 }
 

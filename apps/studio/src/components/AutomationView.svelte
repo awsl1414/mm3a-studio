@@ -170,7 +170,7 @@ async function handleSimulateForeground(): Promise<void> {
     </div>
   {/if}
 
-  <ContextualGuideSlot view="automation" />
+  <ContextualGuideSlot view="automation" hasViewBanner={isWaylandFallback} />
 
   <div class="grid grid-cols-1 gap-4 lg:grid-cols-12 lg:items-start">
     <SectionCard headingLevel="h2" title={m.automation.hotkeys.title} class="lg:col-span-7">

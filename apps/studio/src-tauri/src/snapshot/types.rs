@@ -20,6 +20,8 @@ pub enum FirmwareUpdateState {
     UpToDate,
     /// 已连接自定义 `v2` 固件，且存在更高构建修订号的同轨道内置更新。
     UpdateAvailable,
+    /// 已连接自定义 `v2` 固件，但当前处于纯蓝牙非蓝牙输入背景态，尚未安全核验构建修订号。
+    UnverifiedInBackground,
     /// 已连接原厂 `1.2.5` 固件：可选体验自定义固件，但绝不标记为 `update_available`。
     StockOptionalUpgrade,
     /// 当前未连接设备，仍暴露本机内置固件修订摘要供固件页展示。
@@ -79,10 +81,11 @@ impl FirmwareUpdateStatusDto {
         }
 
         // 纯 BLE 非蓝牙背景态会跳过 F23 op 0x03 以避开旧版 Guard v2 ATT 0x08 断连，
-        // 此时 `installed_build_rev` 为 `None`（未核验），严禁误判为 `UpdateAvailable` 骚扰已是最新 r2 的设备。
+        // 此时 `installed_build_rev` 为 `None`（未核验），诚实暴露 `UnverifiedInBackground`
+        // 且保持 `update_available = false`，既不误报红点骚扰已是最新 r2 的设备，也不冒充已是最新。
         let Some(rev) = installed_build_rev else {
             return Self {
-                state: FirmwareUpdateState::UnknownDisconnected,
+                state: FirmwareUpdateState::UnverifiedInBackground,
                 update_available: false,
                 installed_build_rev: None,
                 bundled_build_rev,

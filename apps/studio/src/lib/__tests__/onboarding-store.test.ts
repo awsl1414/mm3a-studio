@@ -160,10 +160,10 @@ describe('onboarding 注册表、自动弹出守卫与清单纯函数', () => {
       resolveActiveGuideForView('console', { ...v2Ctx, hasFirmwareUpdateBanner: true }, []),
     ).toBeNull();
 
-    // 固件页仅 Step 1 且无同轨更新提醒时显示 firmware-calm-overview
+    // 固件页已移除冗余三步说明横幅，任意步骤均返回 null
     expect(
-      resolveActiveGuideForView('firmware', makeEvalCtx({ firmwareActiveStep: 1 }), [])?.id,
-    ).toBe('firmware-calm-overview');
+      resolveActiveGuideForView('firmware', makeEvalCtx({ firmwareActiveStep: 1 }), []),
+    ).toBeNull();
     expect(
       resolveActiveGuideForView('firmware', makeEvalCtx({ firmwareActiveStep: 2 }), []),
     ).toBeNull();
@@ -173,6 +173,23 @@ describe('onboarding 注册表、自动弹出守卫与清单纯函数', () => {
         makeEvalCtx({ firmwareActiveStep: 1, hasFirmwareUpdateAvailable: true }),
         [],
       ),
+    ).toBeNull();
+
+    // 设备偏好页在蓝牙组合特性或待机提示可见时主动让位，无提示时才显示 light-sleep-grouping-guide
+    expect(
+      resolveActiveGuideForView('light_sleep', makeEvalCtx({ hasBluetoothAdvisory: false }), [])
+        ?.id,
+    ).toBe('light-sleep-grouping-guide');
+    expect(
+      resolveActiveGuideForView('light_sleep', makeEvalCtx({ hasBluetoothAdvisory: true }), []),
+    ).toBeNull();
+
+    // 自动化页在 Wayland 警告横幅可见时主动让位，保持单视图至多 1 条提示
+    expect(
+      resolveActiveGuideForView('automation', makeEvalCtx({ hasViewBanner: false }), [])?.id,
+    ).toBe('automation-example-guide');
+    expect(
+      resolveActiveGuideForView('automation', makeEvalCtx({ hasViewBanner: true }), []),
     ).toBeNull();
 
     // 移动端底栏手势微提示在原生 iOS TabBar 激活时隐藏

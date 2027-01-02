@@ -1178,3 +1178,64 @@ async fn pure_ble_skips_vu_when_main_hidden_and_manual_refresh_invalidates_stati
     assert_eq!(cmd_err.code, ErrorCode::InvalidArgs);
     assert_eq!(cmd_err.detail_reason(), Some("bt_stack_powered_down"));
 }
+
+#[tokio::test]
+async fn pure_ble_v2_unverified_in_usb_auto_reprobes_build_rev_on_bt_switch() {
+    use crate::snapshot::FirmwareUpdateState;
+    use mm3a_transport::InMemoryMockTransport;
+
+    // 1. 旧版 v2-full（rev=0）在 USB 非蓝牙态下通过纯 BLE 接入 -> UnverifiedInBackground。
+    let ble_old =
+        Arc::new(InMemoryMockTransport::new(FirmwareTrack::V2Full).with_firmware_build_rev(0));
+    ble_old.set_input_source_for_test(InputSource::Usb);
+    let (_ctrl_old, state_old) =
+        new_ble_or_usb_studio(None, Some(ble_old.clone()), "auto-reprobe-old");
+
+    let snap_usb = state_old.refresh_snapshot_async().await.unwrap();
+    assert!(snap_usb.connected);
+    assert_eq!(snap_usb.firmware_track, FirmwareTrack::V2Full);
+    assert_eq!(snap_usb.capabilities.firmware_build_rev, None);
+    assert_eq!(
+        snap_usb.firmware_update.state,
+        FirmwareUpdateState::UnverifiedInBackground
+    );
+    assert!(!snap_usb.firmware_update.update_available);
+
+    // 切至蓝牙模式后，下一次快照刷新应自动补探 F23 op 0x03，立刻呈现 UpdateAvailable。
+    ble_old.set_input_source_for_test(InputSource::Bluetooth);
+    let snap_bt = state_old.refresh_snapshot_async().await.unwrap();
+    assert_eq!(snap_bt.input_source, InputSource::Bluetooth);
+    assert_eq!(snap_bt.capabilities.firmware_build_rev, Some(0));
+    assert_eq!(
+        snap_bt.firmware_update.state,
+        FirmwareUpdateState::UpdateAvailable
+    );
+    assert!(snap_bt.firmware_update.update_available);
+
+    // 2. 最新版 v2-full（rev=2）在 USB 非蓝牙态接入 -> 切至蓝牙后自动收敛为 UpToDate。
+    let ble_latest = Arc::new(
+        InMemoryMockTransport::new(FirmwareTrack::V2Full)
+            .with_firmware_build_rev(mm3a_fot::bundled_v2_build_revision()),
+    );
+    ble_latest.set_input_source_for_test(InputSource::Usb);
+    let (_ctrl_latest, state_latest) =
+        new_ble_or_usb_studio(None, Some(ble_latest.clone()), "auto-reprobe-latest");
+
+    let snap_latest_usb = state_latest.refresh_snapshot_async().await.unwrap();
+    assert_eq!(
+        snap_latest_usb.firmware_update.state,
+        FirmwareUpdateState::UnverifiedInBackground
+    );
+
+    ble_latest.set_input_source_for_test(InputSource::Bluetooth);
+    let snap_latest_bt = state_latest.refresh_snapshot_async().await.unwrap();
+    assert_eq!(
+        snap_latest_bt.capabilities.firmware_build_rev,
+        Some(mm3a_fot::bundled_v2_build_revision())
+    );
+    assert_eq!(
+        snap_latest_bt.firmware_update.state,
+        FirmwareUpdateState::UpToDate
+    );
+    assert!(!snap_latest_bt.firmware_update.update_available);
+}

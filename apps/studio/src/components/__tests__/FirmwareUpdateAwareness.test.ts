@@ -292,22 +292,49 @@ describe('同轨道自定义固件更新感知 UI 端到端行为回归', () => 
     ).toContain('本机内置固件：v2-r2');
   });
 
-  it('纯 BLE 非蓝牙背景态未核验构建号（installedBuildRev=null）不误报可升级红点也不伪造已是最新', () => {
+  it('纯 BLE 非蓝牙背景态未核验构建号（installedBuildRev=null）诚实展示 UnverifiedInBackground 卡片与展开的更新要点，且绝不重复渲染或误报红点', () => {
     const status = createFirmwareUpdateStatus(true, 'V2Full', null);
-    expect(status.state).toBe('unknown_disconnected');
+    expect(status.state).toBe('unverified_in_background');
     expect(status.updateAvailable).toBe(false);
     expect(status.installedBuildRev).toBeNull();
 
-    deviceStore.snapshot = makeConnectedSnapshot('V2Full', null);
+    deviceStore.snapshot = makeConnectedSnapshot('V2Full', null, {
+      transportMode: 'ble_gaia',
+      inputSource: 'Usb',
+    });
+    const prepareSpy = vi.spyOn(otaStore, 'prepareOfficialFirmware').mockResolvedValue(null);
 
     instance = mount(FirmwareView, { target: host });
     flushSync();
+
+    // 严禁重复渲染更新要点卡，且移除冗余三步引导与大蓝同轨重刷横幅
+    expect(host.querySelectorAll('[data-testid="firmware-update-highlights-card"]')).toHaveLength(
+      1,
+    );
+    expect(
+      host.querySelector('[data-testid="onboarding-guide-firmware-calm-overview"]'),
+    ).toBeNull();
+    expect(host.querySelector('[data-testid="firmware-same-track-notice-banner"]')).toBeNull();
     expect(host.querySelector('[data-testid="firmware-current-update-badge"]')).toBeNull();
     expect(host.querySelector('[data-testid="firmware-current-uptodate-badge"]')).toBeNull();
+    expect(
+      host.querySelector('[data-testid="firmware-current-unverified-badge"]')?.textContent,
+    ).toContain('版本待核验');
     expect(host.querySelector('[data-testid="firmware-one-click-same-track-btn"]')).toBeNull();
+    expect(
+      host.querySelector('[data-testid="firmware-unverified-background-hint"]')?.textContent,
+    ).toContain('切至蓝牙模式');
+    const highlightsList = host.querySelector('[data-testid="firmware-whats-new-list"]');
+    expect(highlightsList).not.toBeNull();
+    expect(highlightsList?.querySelectorAll('li').length).toBe(4);
     expect(
       host.querySelector('[data-testid="firmware-bundled-version-badge"]')?.textContent,
     ).toContain('本机内置固件：v2-r2');
+
+    // 支持直接一键生成最新 v2-full 覆盖升级
+    host.querySelector<HTMLButtonElement>('[data-testid="firmware-unverified-build-btn"]')?.click();
+    flushSync();
+    expect(prepareSpy).toHaveBeenCalledTimes(1);
 
     void unmount(instance);
     instance = null;
@@ -322,5 +349,104 @@ describe('同轨道自定义固件更新感知 UI 端到端行为回归', () => 
     instance = mount(App, { target: host });
     flushSync();
     expect(host.querySelector('[data-testid="firmware-nav-update-dot"]')).toBeNull();
+  });
+
+  it('FirmwareView Step 1 永不重复渲染更新要点卡，Step 2 准确展示非蓝牙模式阻断提示且隐藏无关蓝灯提示，Step 3 失败态提供一键返回预检重试且无重复状态条', () => {
+    // 1. UpdateAvailable 态下更新要点卡严格只出现 1 次
+    deviceStore.snapshot = makeConnectedSnapshot('V2Full', 0);
+    instance = mount(FirmwareView, { target: host });
+    flushSync();
+    expect(host.querySelectorAll('[data-testid="firmware-update-highlights-card"]')).toHaveLength(
+      1,
+    );
+    expect(host.querySelector('[data-testid="firmware-update-diff-pill"]')?.textContent).toContain(
+      '早期版本 → v2-r2',
+    );
+
+    // 2. Step 2：蓝牙已连接但处于 USB 输入源（not_in_bluetooth_mode）-> 准确提示「未处于蓝牙模式」且隐藏无关蓝灯长按提示
+    otaStore.inspectedPatch = {
+      valid: true,
+      fileName: 'MM3A-v2-full.fot',
+      path: '/tmp/MM3A-v2-full.fot',
+      sizeBytes: 857088,
+      sha256: 'abc',
+      romProductId: '0xC6A3A868',
+      bootTag: 'MM3A',
+      crcValid: true,
+      magicValid: true,
+      rejectionReason: null,
+      detectedProfile: 'v2-full',
+      xresSilentPack: false,
+    };
+    otaStore.preflight = {
+      ready: false,
+      fotPath: '/tmp/MM3A-v2-full.fot',
+      bleConnected: true,
+      usbDisconnected: true,
+      gaiaCoreVerified: true,
+      batteryOrAcStable: true,
+      fotVerified: true,
+      blockingReason: 'not_in_bluetooth_mode',
+      warnings: [],
+      checks: [
+        { id: 'ble_link', passed: false, detail: 'not in bt' },
+        { id: 'usb_unplugged', passed: true, detail: 'ok' },
+        { id: 'gaia_core', passed: true, detail: 'ok' },
+        { id: 'ac_power', passed: true, detail: 'ok' },
+        { id: 'fot_gate', passed: true, detail: 'ok' },
+      ],
+    };
+    flushSync();
+    host
+      .querySelector<HTMLButtonElement>(
+        '[data-testid="firmware-wizard-stepper"] button[data-wizard-step="2"]',
+      )
+      ?.click();
+    flushSync();
+
+    expect(host.querySelector('[data-testid="firmware-step-2"]')?.textContent).toContain(
+      '蓝牙已连接，但音箱未处于蓝牙模式',
+    );
+    expect(
+      host.querySelector('[data-testid="firmware-preflight-blocking-hint"]')?.textContent,
+    ).toContain('音箱未处于蓝牙模式');
+    expect(host.querySelector('[data-testid="firmware-step2-blue-led-tip"]')).toBeNull();
+
+    // 3. Step 3：失败终态不重复渲染 firmware-ota-status-notice，且提供「返回连接预检重试」一键恢复
+    otaStore.preflight = {
+      ...otaStore.preflight,
+      ready: true,
+      blockingReason: null,
+      checks: otaStore.preflight.checks.map((c) => ({ ...c, passed: true })),
+    };
+    flushSync();
+    host
+      .querySelector<HTMLButtonElement>(
+        '[data-testid="firmware-wizard-stepper"] button[data-wizard-step="3"]',
+      )
+      ?.click();
+    flushSync();
+
+    otaStore.preflight = null;
+    otaStore.syncOtaStatus({
+      phase: 'failed',
+      blocksSent: 120,
+      totalBlocks: 1674,
+      minPostCommitHoldMs: 5000,
+      holdRemainingMs: 0,
+      lastError: 'BLE link dropped',
+    });
+    flushSync();
+
+    expect(host.querySelector('[data-testid="firmware-ota-progress-card"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="firmware-ota-status-notice"]')).toBeNull();
+    const retryBtn = host.querySelector<HTMLButtonElement>(
+      '[data-testid="firmware-ota-retry-preflight-btn"]',
+    );
+    expect(retryBtn?.textContent).toContain('返回连接预检重试');
+    retryBtn?.click();
+    flushSync();
+    expect(otaStore.otaProgress.phase).toBe('idle');
+    expect(host.querySelector('[data-testid="firmware-step-2"]')).not.toBeNull();
   });
 });

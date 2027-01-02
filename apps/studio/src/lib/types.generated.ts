@@ -541,7 +541,11 @@ export type FilterType = 'Off' | 'LowShelf' | 'Peaking' | 'HighShelf' | 'LowPass
 export type FirmwareTrack = 'Stock125' | 'V2Lite' | 'V2Full' | 'V2Debug';
 
 export type FirmwareUpdateState =
-  'up_to_date' | 'update_available' | 'stock_optional_upgrade' | 'unknown_disconnected';
+  | 'up_to_date'
+  | 'update_available'
+  | 'unverified_in_background'
+  | 'stock_optional_upgrade'
+  | 'unknown_disconnected';
 
 export interface FirmwareUpdateStatusDto {
   bundledBuildRev: number;

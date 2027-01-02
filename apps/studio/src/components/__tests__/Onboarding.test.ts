@@ -6,6 +6,7 @@ import { deviceStore, i18nStore, onboardingStore, otaStore, themeStore } from '.
 import { glossaryStore } from '../../lib/stores/glossary.svelte';
 import { createIdleOtaProgress } from '../../lib/stores/ota.svelte';
 import GlossaryModal from '../GlossaryModal.svelte';
+import LightSleepView from '../LightSleepView.svelte';
 import ContextualGuideSlot from '../onboarding/ContextualGuideSlot.svelte';
 import OnboardingChecklistModal from '../onboarding/OnboardingChecklistModal.svelte';
 import SidebarHelpBar from '../onboarding/SidebarHelpBar.svelte';
@@ -267,5 +268,53 @@ describe('渐进式新手引导组件挂载黑盒交互验证', () => {
     flushSync();
     expect(host.querySelector('[data-testid="sidebar-onboarding-dot"]')).toBeNull();
     themeStore.pureMonitorMode = false;
+  });
+
+  it('LightSleepView 在蓝牙特性或待机提示可见时自动隐藏 light-sleep-grouping-guide，杜绝双横幅叠放', () => {
+    const baseSnap = createDisconnectedSnapshot();
+    // 1. 蓝牙在线且无风险组合开关 -> 仅显示设备偏好导览，无蓝牙提示堆栈
+    deviceStore.snapshot = {
+      ...baseSnap,
+      connected: true,
+      connectionPhase: 'connected',
+      transportMode: 'ble_gaia',
+      firmwareTrack: 'V2Full',
+      inputSource: 'Bluetooth',
+      btGameMode: false,
+      multipointEnabled: false,
+    };
+    trackMount(mount(LightSleepView, { target: host }));
+
+    expect(
+      host.querySelector('[data-testid="onboarding-guide-light-sleep-grouping-guide"]'),
+    ).not.toBeNull();
+    expect(host.querySelector('[data-testid="bt-advisory-stack"]')).toBeNull();
+
+    // 2. 切入 USB 蓝牙待机态 -> 蓝牙待机提示显示，顶部导览卡立即让位
+    deviceStore.snapshot = {
+      ...deviceStore.snapshot,
+      transportMode: 'usb_hid',
+      canControlOffTimer: true,
+      inputSource: 'Usb',
+    };
+    flushSync();
+    expect(host.querySelector('[data-testid="bt-advisory-stack"]')).not.toBeNull();
+    expect(
+      host.querySelector('[data-testid="onboarding-guide-light-sleep-grouping-guide"]'),
+    ).toBeNull();
+
+    // 3. 切回蓝牙并开启低延迟游戏模式 -> 蓝牙特性提示显示，顶部导览卡保持隐藏
+    deviceStore.snapshot = {
+      ...deviceStore.snapshot,
+      transportMode: 'ble_gaia',
+      canControlOffTimer: false,
+      inputSource: 'Bluetooth',
+      btGameMode: true,
+    };
+    flushSync();
+    expect(host.querySelector('[data-testid="bt-advisory-stack"]')).not.toBeNull();
+    expect(
+      host.querySelector('[data-testid="onboarding-guide-light-sleep-grouping-guide"]'),
+    ).toBeNull();
   });
 });

@@ -238,7 +238,10 @@ async function handleOffTimerToggle(checked: boolean): Promise<void> {
 </script>
 
 <PageContainer>
-  <ContextualGuideSlot view="light_sleep" />
+  <ContextualGuideSlot
+    view="light_sleep"
+    hasBluetoothAdvisory={lightState.btStandbyInUsb || lightState.btAdvisories.length > 0}
+  />
   <div class="grid grid-cols-1 gap-4 lg:grid-cols-2">
     <!-- 左列：面板指示灯 + 声音与启动 -->
     <div class="space-y-4">

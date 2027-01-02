@@ -99,8 +99,11 @@ export const firmware = {
   bundledStatus: {
     bundledBadge: (tag: string) => `Bundled: ${tag}`,
     upToDateBadge: 'Up to Date',
+    unverifiedBadge: 'Unverified',
     earlyBuildLabel: 'Early build',
     buildRevShort: (rev: number) => `r${rev}`,
+    versionDiffPill: (installedRevLabel: string, bundledTag: string) =>
+      `${installedRevLabel} -> ${bundledTag}`,
     comparisonLine: (
       currentTrack: string,
       installedRevLabel: string,
@@ -110,8 +113,16 @@ export const firmware = {
       `Speaker: ${currentTrack} (${installedRevLabel}) -> Bundled: ${latestTrack} (${bundledTag})`,
     upToDateLine: (currentTrack: string, bundledTag: string) =>
       `Speaker: ${currentTrack} (${bundledTag})`,
+    updateAvailableTitle: (tag: string) => `New Firmware Available (${tag})`,
+    unverifiedTitle: (tag: string) => `Bundled Firmware Ready (${tag})`,
+    unverifiedHint:
+      'Controlling via Bluetooth while on a wired input. Switch to Bluetooth mode or reconnect USB to verify version, or review changes and update directly.',
     whatsNewTitle: (tag: string) => `Bundled Firmware Highlights (${tag})`,
     oneClickBuildButton: (track: string, tag: string) => `Build Latest ${track} (${tag})`,
+    sameTrackUpToDateInlineNote: (target: string) =>
+      `Speaker already runs the latest ${target}. You can still rebuild anytime to change advanced options such as the silent prompt pack.`,
+    sameTrackStockInlineNote:
+      'Speaker already runs Stock 1.2.5; reflashing is normally unnecessary.',
     highlights: [
       'High-sample-rate audio switching and 18-band parametric EQ fidelity fixes',
       'Prompt tone mute state and rotary knob auto-unmute behavior fixes',
@@ -149,10 +160,12 @@ export const firmware = {
     blueLedTipTitle: 'Stuck on a solid blue LED after flashing?',
     blueLedTipBody:
       'After the first upgrade from Stock 1.2.5, the speaker stays in solid-blue standby and disconnects Bluetooth (short press has no effect). Press and hold the speaker knob for 2-3 seconds to power on directly into the new firmware without re-flashing.',
+    blockingHintLabel: (reason: string) => `Action needed: ${reason}`,
     checks: {
       ble_link: {
         passed: 'Bluetooth upgrade link ready',
         failed: 'Bluetooth upgrade link not connected',
+        notInBluetoothMode: 'Bluetooth connected, but speaker is not in Bluetooth input mode',
       },
       usb_unplugged: {
         passed: 'USB-C cable disconnected',
@@ -209,8 +222,10 @@ export const firmware = {
     footerWaitingHint:
       'Wait for the speaker to restart, then return to Console or prepare another image',
     footerReconnectedHint: 'Speaker is back online; return to Console or prepare another image',
+    footerFailedHint: 'Upgrade stopped; confirm stable Bluetooth and return to Precheck to retry',
     returnToConsoleButton: 'Back to Console',
     restartWizardButton: 'Prepare Another Firmware',
+    retryPreflightButton: 'Back to Precheck & Retry',
     previewSimulatedBanner: 'Preview simulation complete; no hardware written.',
     failedBanner: (detail: string) => `Upgrade stopped: ${detail}`,
   },

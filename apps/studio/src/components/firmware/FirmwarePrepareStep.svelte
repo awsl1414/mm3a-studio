@@ -110,9 +110,15 @@ let installedTargetProfile = $derived(
     : null,
 );
 let isLegacyV2Device = $derived(isLegacyV2VolumeDevice(deviceStore.snapshot));
-let hasInstalledUpdateAvailable = $derived(
-  isLegacyV2Device ||
-    (!deviceStore.isPreviewMode && hasSameTrackFirmwareUpdate(deviceStore.snapshot)),
+let hasBundledSameTrackUpdate = $derived(
+  !deviceStore.isPreviewMode && hasSameTrackFirmwareUpdate(deviceStore.snapshot),
+);
+let hasInstalledUpdateAvailable = $derived(isLegacyV2Device || hasBundledSameTrackUpdate);
+let isUpToDateSameTrack = $derived(
+  deviceStore.snapshot.connected &&
+    deviceStore.snapshot.firmwareUpdate.state === 'up_to_date' &&
+    installedTargetProfile === otaStore.selectedTarget &&
+    !isStockTarget,
 );
 let currentTrackDisplayLabel = $derived(
   m.common.firmwareTracks[deviceStore.snapshot.firmwareTrack].label,
@@ -125,6 +131,12 @@ let upgradeNoticeKind = $derived(
     masterVolumeMax: deviceStore.snapshot.masterVolumeMax,
     selectedTarget: otaStore.selectedTarget,
   }),
+);
+let isSameTrackStock = $derived(upgradeNoticeKind === 'same_track_stock_reflash');
+let legacyVolumeInlineNote = $derived(
+  upgradeNoticeKind === 'legacy_v2_upgrade'
+    ? m.firmware.upgradeHint.legacyV2Body(currentTrackDisplayLabel, otaStore.selectedTarget)
+    : null,
 );
 let fotErrorMessage = $derived(
   otaStore.fotCheck?.errorCode
@@ -282,7 +294,7 @@ async function handleOneClickPrepareSameTrack(target: OtaTargetProfile): Promise
     {/snippet}
   </LiquidCardSelector>
 
-  {#if upgradeNoticeKind === 'legacy_v2_upgrade'}
+  {#if upgradeNoticeKind === 'legacy_v2_upgrade' && !hasBundledSameTrackUpdate}
     <StatusBanner
       variant="warning"
       compact
@@ -296,54 +308,14 @@ async function handleOneClickPrepareSameTrack(target: OtaTargetProfile): Promise
         {m.firmware.upgradeHint.legacyV2Body(currentTrackDisplayLabel, otaStore.selectedTarget)}
       </p>
     </StatusBanner>
-  {:else if upgradeNoticeKind === 'same_track_v2_reflash'}
-    <StatusBanner
-      variant="info"
-      compact
-      title={m.firmware.upgradeHint.sameTrackV2Title}
-      testId="firmware-same-track-notice-banner"
-    >
-      {#snippet icon()}
-        <Info class="mt-0.5 h-4 w-4 text-accent-cyan" />
-      {/snippet}
-      <p class="text-studio-ink">
-        {m.firmware.upgradeHint.sameTrackV2Body(otaStore.selectedTarget)}
-      </p>
-    </StatusBanner>
-  {:else if upgradeNoticeKind === 'same_track_stock_reflash'}
-    <StatusBanner
-      variant="info"
-      compact
-      title={m.firmware.upgradeHint.sameTrackStockTitle}
-      testId="firmware-same-track-notice-banner"
-    >
-      {#snippet icon()}
-        <Info class="mt-0.5 h-4 w-4 text-accent-cyan" />
-      {/snippet}
-      <p class="text-studio-ink">{m.firmware.upgradeHint.sameTrackStockBody}</p>
-    </StatusBanner>
   {/if}
 
   <FirmwareUpdateHighlightsCard
     {controlsDisabled}
     {isMobileFormFactor}
+    legacyVolumeNote={hasBundledSameTrackUpdate ? legacyVolumeInlineNote : null}
     onOneClickPrepareSameTrack={(target) => void handleOneClickPrepareSameTrack(target)}
   />
-
-  {#if !isStockTarget}
-    <StatusBanner
-      variant="warning"
-      compact
-      role="note"
-      title={m.firmware.riskNotice.step1Title}
-      testId="firmware-step1-risk-notice"
-    >
-      {#snippet icon()}
-        <AlertTriangle class="mt-0.5 h-4 w-4 text-accent-amber" />
-      {/snippet}
-      <p class="text-studio-ink">{m.firmware.riskNotice.step1Summary}</p>
-    </StatusBanner>
-  {/if}
 
   <div class={supportsBuild ? 'w-full max-w-md' : 'w-full max-w-xs'} data-testid="firmware-source-mode">
     <LiquidGlassSegment
@@ -356,7 +328,9 @@ async function handleOneClickPrepareSameTrack(target: OtaTargetProfile): Promise
       accent="cyan"
       disabled={controlsDisabled}
       trackClass="gap-1 rounded-full p-1 [--lg-seg-track-radius:9999px] [--lg-seg-thumb-radius:9999px]"
-      itemClass="flex items-center justify-center rounded-full px-3 py-1.5 text-xs font-medium"
+      itemClass={isMobileFormFactor
+        ? 'flex min-h-[44px] items-center justify-center rounded-full px-3 py-2 text-xs font-medium'
+        : 'flex items-center justify-center rounded-full px-3 py-1.5 text-xs font-medium'}
       onChange={(next) => (sourceMode = next)}
     >
       {#snippet item({ item: entry, active })}
@@ -393,6 +367,22 @@ async function handleOneClickPrepareSameTrack(target: OtaTargetProfile): Promise
       {#if hasCachedBaseline && !isStockTarget}
         <p class="text-[11px] text-accent-emerald">
           {m.firmware.autoFetch.cachedHint(otaStore.officialCacheStatus?.baselineVersion ?? OFFICIAL_BASELINE_VERSION)}
+        </p>
+      {/if}
+
+      {#if isUpToDateSameTrack}
+        <p
+          data-testid="firmware-same-track-inline-note"
+          class="text-[11px] leading-relaxed text-studio-muted"
+        >
+          {m.firmware.bundledStatus.sameTrackUpToDateInlineNote(otaStore.selectedTarget)}
+        </p>
+      {:else if isSameTrackStock}
+        <p
+          data-testid="firmware-same-track-inline-note"
+          class="text-[11px] leading-relaxed text-studio-muted"
+        >
+          {m.firmware.bundledStatus.sameTrackStockInlineNote}
         </p>
       {/if}
 
@@ -474,13 +464,7 @@ async function handleOneClickPrepareSameTrack(target: OtaTargetProfile): Promise
         </div>
       {/if}
 
-      <FirmwareUpdateHighlightsCard
-    {controlsDisabled}
-    {isMobileFormFactor}
-    onOneClickPrepareSameTrack={(target) => void handleOneClickPrepareSameTrack(target)}
-  />
-
-  {#if !isStockTarget}
+      {#if !isStockTarget}
         <div class="rounded-[var(--studio-radius-control)] border border-[var(--studio-card-border)] bg-studio-panel/60">
           <button
             type="button"
@@ -653,6 +637,17 @@ async function handleOneClickPrepareSameTrack(target: OtaTargetProfile): Promise
         {/if}
       {/snippet}
     </StatusBanner>
+  {/if}
+
+  {#if !isStockTarget}
+    <p
+      role="note"
+      data-testid="firmware-step1-risk-notice"
+      class="flex items-start gap-2 text-[11px] leading-relaxed text-studio-muted"
+    >
+      <AlertTriangle class="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent-amber/80" aria-hidden="true" />
+      <span class="min-w-0">{m.firmware.riskNotice.step1Summary}</span>
+    </p>
   {/if}
 
   {#if !isMobileFormFactor}

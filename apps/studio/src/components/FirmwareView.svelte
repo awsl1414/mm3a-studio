@@ -16,6 +16,7 @@ import { untrack } from 'svelte';
 import { formatCommandError } from '../lib/i18n';
 import {
   formatOtaDetectedProfileLabel,
+  formatOtaPreflightBlockingReason,
   formatOtaPreflightCheckDetail,
   formatOtaPreparedSourceLabel,
   formatOtaSafetySteps,
@@ -35,7 +36,6 @@ import { useViewI18n } from '../lib/view-active-context';
 import FirmwareCurrentStatusHeader from './firmware/FirmwareCurrentStatusHeader.svelte';
 import FirmwareOtaProgressCard from './firmware/FirmwareOtaProgressCard.svelte';
 import FirmwarePrepareStep from './firmware/FirmwarePrepareStep.svelte';
-import ContextualGuideSlot from './onboarding/ContextualGuideSlot.svelte';
 import { PageContainer, SectionCard, StatusBanner } from './ui';
 
 let wizardState = $state(createInitialOtaWizardState());
@@ -66,6 +66,7 @@ let wizard = $derived(deriveOtaWizard(wizardInputs, wizardState.activeStep));
 let activeStep = $derived(wizardState.activeStep);
 let isOtaLocked = $derived(wizard.isOtaLocked);
 let isOtaCompleted = $derived(otaStore.otaProgress.phase === 'completed');
+let isOtaFailed = $derived(otaStore.otaProgress.phase === 'failed');
 let isChecklistReadOnly = $derived(isOtaLocked || isOtaCompleted);
 let safetySteps = $derived(
   formatOtaSafetySteps(
@@ -78,6 +79,12 @@ let safetySteps = $derived(
 let remainingSafetyChecks = $derived(wizard.remainingSafetyChecks);
 let step1Ready = $derived(wizard.step1Ready);
 let step2Ready = $derived(wizard.step2Ready);
+let showStep2BlueLedTip = $derived(!step2Ready && !(otaStore.preflight?.bleConnected ?? false));
+let preflightBlockingHint = $derived(
+  otaStore.preflight && !otaStore.preflight.ready && otaStore.preflight.blockingReason
+    ? formatOtaPreflightBlockingReason(otaStore.preflight.blockingReason, m)
+    : null,
+);
 let wizardSteps = $derived(
   wizard.steps.map((desc) => ({
     ...desc,
@@ -194,7 +201,7 @@ let showStep3 = $derived(wizard.showStep3);
 
 function selectStep(step: OtaWizardStep): void {
   if (isOtaLocked) return;
-  if (step < 3 && isOtaCompleted) {
+  if (step < 3 && (isOtaCompleted || isOtaFailed)) {
     otaStore.resetTerminalProgressIfIdle();
     lastPreflightError = null;
     const resetState = { activeStep: step, lastAutoPreflightKey: '' };
@@ -203,6 +210,20 @@ function selectStep(step: OtaWizardStep): void {
     return;
   }
   const result = transitionOtaWizard(wizardState, { type: 'select_step', step }, wizardInputs);
+  wizardState = result.state;
+}
+
+function handleRetryPreflightAfterFailure(): void {
+  if (isOtaLocked) return;
+  otaStore.resetTerminalProgressIfIdle();
+  lastPreflightError = null;
+  if (isMobileFormFactor) {
+    wizardState = { activeStep: 2, lastAutoPreflightKey: '' };
+    void handleRunPreflight();
+    return;
+  }
+  const resetState = { activeStep: 2 as OtaWizardStep, lastAutoPreflightKey: '' };
+  const result = transitionOtaWizard(resetState, { type: 'select_step', step: 2 }, wizardInputs);
   wizardState = result.state;
 }
 
@@ -284,8 +305,6 @@ async function handleStartOta(): Promise<void> {
       {/each}
     </div>
   </SectionCard>
-
-  <ContextualGuideSlot view="firmware" firmwareStep={activeStep} />
 
   <!-- 已完成/折叠步骤的一行摘要条（桌面聚焦模式下可随时点击回改） -->
   {#if !isMobileFormFactor && activeStep > 1}
@@ -451,18 +470,28 @@ async function handleStartOta(): Promise<void> {
 
           <div class="grid grid-cols-1 gap-1.5 sm:grid-cols-2 sm:[&>:last-child:nth-child(odd)]:col-span-2">
             {#each otaStore.preflight.checks as chk (chk.id)}
-              <div class="flex items-center gap-2 rounded-[var(--studio-radius-control)] border border-[var(--studio-card-border-soft)] bg-studio-panel px-2.5 py-1.5">
+              <div class="flex items-start gap-2 rounded-[var(--studio-radius-control)] border border-[var(--studio-card-border-soft)] bg-studio-panel px-2.5 py-1.5">
                 {#if chk.passed}
-                  <CheckCircle2 class="h-3.5 w-3.5 shrink-0 text-accent-emerald" />
+                  <CheckCircle2 class="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent-emerald" />
                 {:else}
-                  <XCircle class="h-3.5 w-3.5 shrink-0 text-accent-rose" />
+                  <XCircle class="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent-rose" />
                 {/if}
-                <span class="truncate text-[11px] text-studio-ink">
-                  {formatOtaPreflightCheckDetail(chk, m)}
+                <span class="min-w-0 text-[11px] leading-snug text-studio-ink break-words">
+                  {formatOtaPreflightCheckDetail(chk, m, otaStore.preflight.blockingReason)}
                 </span>
               </div>
             {/each}
           </div>
+
+          {#if preflightBlockingHint}
+            <p
+              data-testid="firmware-preflight-blocking-hint"
+              class="flex items-center gap-1.5 pt-0.5 text-[11px] font-medium text-accent-amber"
+            >
+              <AlertTriangle class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span>{m.firmware.preflight.blockingHintLabel(preflightBlockingHint)}</span>
+            </p>
+          {/if}
         </div>
       {:else}
         <p class="rounded-[var(--studio-radius-inner)] border-0 bg-studio-surface px-3.5 py-3 text-xs text-studio-muted">
@@ -470,7 +499,7 @@ async function handleStartOta(): Promise<void> {
         </p>
       {/if}
 
-      {#if !step2Ready}
+      {#if showStep2BlueLedTip}
         <StatusBanner
           variant="info"
           compact
@@ -552,14 +581,14 @@ async function handleStartOta(): Promise<void> {
 
       <div
         data-testid="firmware-post-flash-recovery-card"
-        class="mt-3 rounded-[var(--studio-radius-inner)] border border-accent-cyan/35 bg-accent-cyan/8 px-3.5 py-3 text-xs leading-relaxed"
+        class="mt-3 rounded-[var(--studio-radius-inner)] border border-[var(--studio-card-border-soft)] bg-studio-surface/75 px-3.5 py-3 text-xs leading-relaxed"
       >
         <p class="font-semibold text-studio-ink">{m.firmware.step2.postFlashRecoveryTitle}</p>
-        <p class="mt-1 text-studio-muted">{m.firmware.step2.postFlashRecoveryBody}</p>
+        <p class="mt-1 text-[11.5px] text-studio-muted">{m.firmware.step2.postFlashRecoveryBody}</p>
         {#if showRollbackPeqCleanNote}
           <p
             data-testid="firmware-rollback-peq-note"
-            class="mt-2 border-t border-accent-cyan/25 pt-2 text-studio-ink"
+            class="mt-2 border-t border-studio-border-soft pt-2 text-[11.5px] text-studio-ink"
           >
             {m.firmware.step2.rollbackPeqCleanNote}
           </p>
@@ -570,7 +599,7 @@ async function handleStartOta(): Promise<void> {
         <FirmwareOtaProgressCard />
       {/if}
 
-      {#if statusMessage && !isOtaCompleted}
+      {#if statusMessage && !showProgressCard}
         <div
           data-testid="firmware-ota-status-notice"
           class="mt-3 rounded-[var(--studio-radius-inner)] border-0 bg-studio-surface px-3 py-2 text-xs text-studio-ink tabular-nums"
@@ -638,6 +667,42 @@ async function handleStartOta(): Promise<void> {
             >
               <ArrowLeft class="h-4 w-4" />
               <span>{m.firmware.progress.returnToConsoleButton}</span>
+            </button>
+          </div>
+        {:else if isOtaFailed && !wizard.canStartFlash}
+          <div class="flex items-center gap-2 text-xs text-studio-muted">
+            <AlertTriangle class="h-4 w-4 shrink-0 text-accent-rose" />
+            <span>{m.firmware.progress.footerFailedHint}</span>
+          </div>
+
+          <div
+            data-testid="firmware-ota-failed-actions"
+            class={`flex flex-wrap items-center gap-2.5 ${
+              isMobileFormFactor ? 'w-full flex-col items-stretch' : ''
+            }`}
+          >
+            <button
+              type="button"
+              data-testid="firmware-ota-restart-btn"
+              onclick={handlePostOtaRestart}
+              class={`studio-btn-glass studio-focus-ring inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-full border border-[var(--studio-card-border)] bg-studio-surface px-4 text-xs font-medium text-studio-ink hover:bg-studio-elevated ${
+                isMobileFormFactor ? 'w-full py-2.5' : 'py-2'
+              }`}
+            >
+              <RotateCcw class="h-3.5 w-3.5" />
+              <span>{m.firmware.progress.restartWizardButton}</span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="firmware-ota-retry-preflight-btn"
+              onclick={handleRetryPreflightAfterFailure}
+              class={`studio-btn-primary studio-focus-ring inline-flex min-h-[44px] items-center justify-center gap-2 rounded-full border border-transparent bg-accent-amber px-5 text-xs font-semibold text-studio-on-accent ${
+                isMobileFormFactor ? 'w-full py-2.5' : 'py-2'
+              }`}
+            >
+              <ShieldCheck class="h-4 w-4" />
+              <span>{m.firmware.progress.retryPreflightButton}</span>
             </button>
           </div>
         {:else}

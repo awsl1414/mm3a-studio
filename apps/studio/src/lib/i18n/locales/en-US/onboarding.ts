@@ -122,24 +122,20 @@ export const onboarding = {
       glossaryAction: 'Open Glossary',
     },
     eqWorkbenchTips: {
-      title: 'EQ & Community Quick Tips',
+      title: 'EQ Workbench Tips',
       desktopBody:
-        'Drag nodes on the curve to adjust, and press B or click Bypass to compare raw audio. Community Preview runs temporarily so you can audition safely before writing or pinning to Console.',
+        'Drag nodes to tune and press B for raw Bypass; Community Preview runs temporarily until you write.',
       mobileBody:
-        'Tap a band pill to fine-tune frequency and gain, and tap Bypass to compare raw audio. Community Preview runs temporarily before you choose to write.',
+        'Tap a band to tune and Bypass to compare raw sound; Community Preview runs temporarily.',
       glossaryAction: 'About Bypass & Preview',
     },
     lightSleepGrouping: {
-      title: 'Device Preferences Overview',
-      body: 'Settings are grouped into LED, Sound & Boot, Power & Sleep, and Wireless. Auto-Sleep saves power after silence, while Off Timer powers down on a countdown. Wireless combination notes appear automatically when enabled.',
-    },
-    firmwareCalmOverview: {
-      title: 'Three-Step Wireless Update',
-      body: '1. Auto-fetch and verify image -> 2. Run connection preflight -> 3. Confirm and transfer over Bluetooth. Same-track reinstalls are supported, and Stock 1.2.5 rollback remains available whenever Bluetooth is reachable.',
+      title: 'Device Preferences',
+      body: 'Auto-Sleep saves power after silence; Off Timer powers down on a countdown.',
     },
     automationExample: {
       title: 'Automation Example',
-      body: 'For example, switch automatically to Game EQ with low latency when launching a game, then return to Monitor when switching back to a music player. On v2 USB mode, OS volume keys sync automatically.',
+      body: 'Auto-switch EQ and low latency by active app; OS volume keys sync automatically in v2 USB mode.',
     },
     mobileDockScrub: {
       textDefault: 'Press and slide across the dock to switch tabs',

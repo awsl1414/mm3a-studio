@@ -103,7 +103,6 @@ let waitingIndicatorLabel = $derived(
         <Clock class="mt-0.5 h-4 w-4 animate-pulse text-accent-rose" />
       {/snippet}
       <p class="text-studio-ink">{m.firmware.progress.holdWarning}</p>
-      <p class="mt-1 text-[11px] text-studio-muted">{m.firmware.step2.postFlashRecoveryBody}</p>
     </StatusBanner>
   {:else if otaStore.otaProgress.phase === 'completed'}
     <div

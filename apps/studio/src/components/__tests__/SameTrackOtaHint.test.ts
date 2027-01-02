@@ -193,10 +193,16 @@ describe('同轨道重刷与旧版 v2（16 档音量）升级提示回归', () =
     expect(host.querySelector('[data-testid="firmware-legacy-v2-upgrade-banner"]')).toBeNull();
   });
 
-  it('FirmwareView 在最新版 v2-full（100 档）与原厂 1.2.5 同轨道选择时分别展示温和重刷提示', () => {
+  it('FirmwareView 在最新版 v2-full（100 档）与原厂 1.2.5 同轨道选择时展示克制的单行内联说明而非大横幅', () => {
     deviceStore.snapshot = makeSnapshot('V2Full', {
       firmwareVersion: '1.2.5',
       masterVolumeMax: 100,
+      firmwareUpdate: {
+        ...createDisconnectedSnapshot().firmwareUpdate,
+        state: 'up_to_date',
+        updateAvailable: false,
+        installedBuildRev: 2,
+      },
     });
     otaStore.selectTarget('v2-full');
 
@@ -206,42 +212,53 @@ describe('同轨道重刷与旧版 v2（16 档音量）升级提示回归', () =
     expect(host.querySelector('[data-testid="firmware-legacy-v2-upgrade-banner"]')).toBeNull();
     expect(host.querySelector('[data-testid="firmware-current-update-badge"]')).toBeNull();
     expect(host.querySelector('[data-testid="firmware-track-update-badge"]')).toBeNull();
+    expect(host.querySelector('[data-testid="firmware-same-track-notice-banner"]')).toBeNull();
 
-    const v2Notice = host.querySelector('[data-testid="firmware-same-track-notice-banner"]');
+    const v2Notice = host.querySelector('[data-testid="firmware-same-track-inline-note"]');
     expect(v2Notice).not.toBeNull();
-    expect(v2Notice?.textContent).toContain('同轨道重刷提示');
-    expect(v2Notice?.textContent).toContain('v2-full');
+    expect(v2Notice?.textContent).toContain('音箱已是最新 v2-full');
 
     i18nStore.setLocale('en-US');
     flushSync();
-    expect(v2Notice?.textContent).toContain('Same-track reflash');
+    expect(v2Notice?.textContent).toContain('Speaker already runs the latest v2-full');
 
     // 原厂 1.2.5 选中原厂 1.2.5
     i18nStore.setLocale('zh-CN');
     deviceStore.snapshot = makeSnapshot('Stock125', {
       firmwareVersion: '1.2.5',
       masterVolumeMax: 16,
+      firmwareUpdate: {
+        ...createDisconnectedSnapshot().firmwareUpdate,
+        state: 'stock_optional_upgrade',
+        updateAvailable: false,
+        installedBuildRev: null,
+      },
     });
     otaStore.selectRollbackStock125();
     flushSync();
 
-    const stockNotice = host.querySelector('[data-testid="firmware-same-track-notice-banner"]');
+    expect(host.querySelector('[data-testid="firmware-same-track-notice-banner"]')).toBeNull();
+    const stockNotice = host.querySelector('[data-testid="firmware-same-track-inline-note"]');
     expect(stockNotice).not.toBeNull();
-    expect(stockNotice?.textContent).toContain('同版本提示');
     expect(stockNotice?.textContent).toContain('原厂 1.2.5');
 
     i18nStore.setLocale('en-US');
     flushSync();
-    expect(stockNotice?.textContent).toContain('Same-version notice');
-    expect(stockNotice?.textContent).toContain('stock 1.2.5');
+    expect(stockNotice?.textContent).toContain('Stock 1.2.5');
 
     // 若音箱为更新的原厂 1.2.6，不误报「已是原厂 1.2.5」
     deviceStore.snapshot = makeSnapshot('Stock125', {
       firmwareVersion: '1.2.6',
       masterVolumeMax: 16,
+      firmwareUpdate: {
+        ...createDisconnectedSnapshot().firmwareUpdate,
+        state: 'stock_optional_upgrade',
+        updateAvailable: false,
+        installedBuildRev: null,
+      },
     });
     flushSync();
-    expect(host.querySelector('[data-testid="firmware-same-track-notice-banner"]')).toBeNull();
+    expect(host.querySelector('[data-testid="firmware-same-track-inline-note"]')).toBeNull();
     expect(host.querySelector('[data-testid="firmware-newer-device-stock-banner"]')).not.toBeNull();
   });
 

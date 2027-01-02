@@ -582,9 +582,9 @@ fn firmware_update_status_covers_all_four_states_and_disconnected_bundled_metada
         assert_eq!(latest.installed_build_rev, Some(bundled_rev));
 
         // 5. 纯 BLE 非蓝牙背景态跳过 F23 op 0x03 时 installed_build_rev == None：
-        //    绝不对已是最新 r2 的设备误报 update_available == true，亦不伪造 UpToDate。
+        //    诚实标记为 UnverifiedInBackground，绝不对已是最新 r2 的设备误报 update_available == true，亦不伪造 UpToDate。
         let deferred = FirmwareUpdateStatusDto::evaluate(true, track, None);
-        assert_eq!(deferred.state, FirmwareUpdateState::UnknownDisconnected);
+        assert_eq!(deferred.state, FirmwareUpdateState::UnverifiedInBackground);
         assert!(!deferred.update_available);
         assert_eq!(deferred.installed_build_rev, None);
         assert_eq!(deferred.bundled_build_rev, bundled_rev);

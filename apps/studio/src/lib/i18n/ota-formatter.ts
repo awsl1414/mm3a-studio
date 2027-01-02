@@ -123,7 +123,11 @@ export function formatOtaPreflightBlockingReason(reason: string, m: Messages): s
 export function formatOtaPreflightCheckDetail(
   check: { id: string; passed: boolean; detail: string },
   m: Messages,
+  blockingReason?: string | null,
 ): string {
+  if (check.id === 'ble_link' && !check.passed && blockingReason === 'not_in_bluetooth_mode') {
+    return m.firmware.preflight.checks.ble_link.notInBluetoothMode;
+  }
   const dict = m.firmware.preflight.checks as Record<string, { passed: string; failed: string }>;
   const localized = dict[check.id];
   if (localized) {

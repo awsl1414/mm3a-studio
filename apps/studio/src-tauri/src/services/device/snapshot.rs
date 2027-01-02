@@ -207,7 +207,7 @@ impl StudioState {
         if has_ble {
             clear_proactive_ble_discovery();
         }
-        let Some(caps) = self
+        let Some(mut caps) = self
             .probe_or_reuse_controller_capabilities(ctrl, opts.allow_native_discovery)
             .await?
         else {
@@ -222,6 +222,28 @@ impl StudioState {
         let (hw_snap, vu, hydrated_peq, polled_vu) = self
             .read_controller_telemetry_and_peq(ctrl, &caps, transport_mode, epoch_before)
             .await?;
+        // 此前在非蓝牙背景态经纯 BLE 探测跳过 F23 op 0x03 导致 firmware_build_rev == None 时，
+        // 一旦恢复 USB HID 或观测到音箱切入蓝牙输入源，立刻单次安全补探构建修订号以解锁真实版本比对。
+        if caps.track != FirmwareTrack::Stock125 && caps.firmware_build_rev.is_none() {
+            let observed_source = hw_snap.as_ref().map(|s| s.source);
+            if has_hid || observed_source == Some(mm3a_protocol::InputSource::Bluetooth) {
+                match ctrl
+                    .probe_ble_build_rev_if_unverified(observed_source)
+                    .await
+                {
+                    Ok(Some(rev)) => {
+                        caps.firmware_build_rev = Some(rev);
+                    }
+                    Ok(None) => {}
+                    Err(err) => {
+                        tracing::debug!(
+                            error = %err,
+                            "蓝牙/USB 延迟补探固件构建修订号未完成，将在下次刷新重试"
+                        );
+                    }
+                }
+            }
+        }
         let (post_has_hid, post_has_ble) = ctrl.transport_status().await;
         if !post_has_hid && !post_has_ble {
             return self.handle_empty_controller_transports();

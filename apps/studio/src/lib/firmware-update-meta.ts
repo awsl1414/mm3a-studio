@@ -39,10 +39,10 @@ export function createFirmwareUpdateStatus(
     };
   }
   // 纯 BLE 非蓝牙背景态下跳过 F23 op 0x03 核验时 `installedBuildRev` 为 `null`，
-  // 保持 `unknown_disconnected` 且 `updateAvailable = false`，避免对已升级 r2 设备误报红点。
+  // 诚实标记为 `unverified_in_background` 且 `updateAvailable = false`，既不误报红点也不伪装已是最新。
   if (installedBuildRev === null) {
     return {
-      state: 'unknown_disconnected',
+      state: 'unverified_in_background',
       updateAvailable: false,
       installedBuildRev: null,
       bundledBuildRev,

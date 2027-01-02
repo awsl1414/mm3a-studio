@@ -280,6 +280,21 @@ pub(crate) async fn probe_via_usb(
     })
 }
 
+pub(crate) async fn probe_usb_v2_build_rev_once(
+    hid: &dyn HidTransport,
+    timeout_ms: u64,
+) -> Result<Option<u16>, CoreError> {
+    let p1_req = hid::encode_status_snapshot_read(HID_SNAPSHOT_PAGE_VU)?;
+    match hid_exchange_locked(hid, &p1_req, timeout_ms).await {
+        Ok(Some(p1_buf)) => match hid::decode_hid26_p1_build_info(&p1_buf) {
+            Ok(Some(info)) => Ok(Some(info.build_revision)),
+            Ok(None) | Err(_) => Ok(Some(0)),
+        },
+        Ok(None) => Ok(Some(0)),
+        Err(err) => Err(err),
+    }
+}
+
 async fn probe_usb_v2_lite_build_rev(
     hid: &dyn HidTransport,
     timing: ControllerTiming,
@@ -287,19 +302,15 @@ async fn probe_usb_v2_lite_build_rev(
     if timing.query_gap_ms > 0 {
         tokio::time::sleep(Duration::from_millis(timing.query_gap_ms)).await;
     }
-    let p1_req = hid::encode_status_snapshot_read(HID_SNAPSHOT_PAGE_VU)?;
-    match hid_exchange_locked(hid, &p1_req, timing.hid_read_timeout_ms).await {
-        Ok(Some(p1_buf)) => match hid::decode_hid26_p1_build_info(&p1_buf) {
-            Ok(Some(info)) => Ok(Some(info.build_revision)),
-            Ok(None) | Err(_) => Ok(Some(0)),
-        },
+    match probe_usb_v2_build_rev_once(hid, timing.hid_read_timeout_ms).await {
+        Ok(rev) => Ok(rev),
         Err(err @ CoreError::HidCommandCollision { .. }) => Err(err),
         Err(err) if err.is_identity_rejected() => Err(err),
-        Ok(None) | Err(_) => Ok(Some(0)),
+        Err(_) => Ok(Some(0)),
     }
 }
 
-async fn probe_ble_v2_build_rev(
+pub(crate) async fn probe_ble_v2_build_rev(
     ble: &dyn BleTransport,
     timeout_ms: u64,
 ) -> Result<Option<u16>, CoreError> {

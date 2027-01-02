@@ -140,20 +140,8 @@ export const ONBOARDING_GUIDES: readonly ContextualGuideDescriptor[] = [
     view: 'light_sleep',
     priority: 10,
     tone: 'cyan',
-    when: (ctx) => ctx.hydrated && !ctx.isOtaLocked,
-    actions: [],
-  },
-  {
-    id: 'firmware-calm-overview',
-    view: 'firmware',
-    priority: 10,
-    tone: 'cyan',
-    // 同轨固件更新提醒展示时主动让位，保证固件准备页顶部最多 1 条引导横幅
-    when: (ctx) =>
-      ctx.hydrated &&
-      !ctx.isOtaLocked &&
-      ctx.firmwareActiveStep === 1 &&
-      !ctx.hasFirmwareUpdateAvailable,
+    // 蓝牙特性提示或待机提示可见时主动让位，杜绝设备偏好页出现双横幅叠放
+    when: (ctx) => ctx.hydrated && !ctx.isOtaLocked && !ctx.hasBluetoothAdvisory,
     actions: [],
   },
   {
@@ -161,7 +149,8 @@ export const ONBOARDING_GUIDES: readonly ContextualGuideDescriptor[] = [
     view: 'automation',
     priority: 10,
     tone: 'cyan',
-    when: (ctx) => ctx.hydrated && !ctx.isMobile && !ctx.isOtaLocked,
+    // Wayland 降级警告横幅可见时主动让位，保持单视图至多 1 条提示
+    when: (ctx) => ctx.hydrated && !ctx.isMobile && !ctx.isOtaLocked && !ctx.hasViewBanner,
     actions: [],
   },
   {

@@ -329,3 +329,90 @@ async fn finish_ble_op_evicts_dead_ble_handle_even_on_ok() {
         "陈旧断连 BLE 句柄不得继续滞留于 st.ble，实际错误：{next_err:?}"
     );
 }
+
+#[tokio::test]
+async fn probe_ble_build_rev_if_unverified_resolves_after_bt_switch_and_caches() {
+    use mm3a_protocol::InputSource;
+
+    // 1. 纯 BLE 在 USB 非蓝牙背景态初始化探测 -> firmware_build_rev 必须为 None。
+    for (rev, expected_rev) in [(0u16, 0u16), (2u16, 2u16)] {
+        let ble = Arc::new(
+            InMemoryMockTransport::new(FirmwareTrack::V2Full).with_firmware_build_rev(rev),
+        );
+        ble.set_input_source_for_test(InputSource::Usb);
+        let ctrl = Mm3aController::with_timing(
+            None,
+            Some(ble.clone()),
+            ControllerTiming::fast_for_tests(),
+        );
+        let caps = ctrl.probe_capabilities().await.unwrap();
+        assert_eq!(caps.track, FirmwareTrack::V2Full);
+        assert_eq!(caps.firmware_build_rev, None);
+
+        // 非蓝牙源下补探必须安全跳过，不发 F23 op 0x03，维持 None。
+        assert_eq!(
+            ctrl.probe_ble_build_rev_if_unverified(Some(InputSource::Usb))
+                .await
+                .unwrap(),
+            None
+        );
+        assert_eq!(ctrl.capabilities().firmware_build_rev, None);
+
+        // 切至蓝牙输入源后首次补探应精确解析并写回能力缓存。
+        ble.set_input_source_for_test(InputSource::Bluetooth);
+        assert_eq!(
+            ctrl.probe_ble_build_rev_if_unverified(Some(InputSource::Bluetooth))
+                .await
+                .unwrap(),
+            Some(expected_rev)
+        );
+        assert_eq!(ctrl.capabilities().firmware_build_rev, Some(expected_rev));
+
+        // 已核验后再次调用直接命中缓存，即便传入非蓝牙源也返回已缓存修订号。
+        assert_eq!(
+            ctrl.probe_ble_build_rev_if_unverified(Some(InputSource::Usb))
+                .await
+                .unwrap(),
+            Some(expected_rev)
+        );
+    }
+
+    // 2. Stock125 恒返回 None，绝不伪造 v2 构建号。
+    let stock_ble = Arc::new(InMemoryMockTransport::new(FirmwareTrack::Stock125));
+    let stock_ctrl =
+        Mm3aController::with_timing(None, Some(stock_ble), ControllerTiming::fast_for_tests());
+    let _ = stock_ctrl.probe_capabilities().await.unwrap();
+    assert_eq!(
+        stock_ctrl
+            .probe_ble_build_rev_if_unverified(Some(InputSource::Bluetooth))
+            .await
+            .unwrap(),
+        None
+    );
+
+    // 3. 纯 BLE 背景态后热插拔挂载健康 USB HID -> 即使仍在 USB 源也可通过 HID 0x26 page=1 核验修订号。
+    let ble_usb =
+        Arc::new(InMemoryMockTransport::new(FirmwareTrack::V2Full).with_firmware_build_rev(2));
+    ble_usb.set_input_source_for_test(InputSource::Usb);
+    let dual_ctrl =
+        Mm3aController::with_timing(None, Some(ble_usb), ControllerTiming::fast_for_tests());
+    assert_eq!(
+        dual_ctrl
+            .probe_capabilities()
+            .await
+            .unwrap()
+            .firmware_build_rev,
+        None
+    );
+    let hid =
+        Arc::new(InMemoryMockTransport::new(FirmwareTrack::V2Full).with_firmware_build_rev(2));
+    dual_ctrl.attach_hid(hid).await;
+    assert_eq!(
+        dual_ctrl
+            .probe_ble_build_rev_if_unverified(Some(InputSource::Usb))
+            .await
+            .unwrap(),
+        Some(2)
+    );
+    assert_eq!(dual_ctrl.capabilities().firmware_build_rev, Some(2));
+}

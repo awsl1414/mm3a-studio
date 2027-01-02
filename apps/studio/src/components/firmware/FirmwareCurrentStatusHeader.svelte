@@ -7,7 +7,6 @@ import {
   isV2FirmwareTrack,
 } from '../../lib/stores/ota.svelte';
 import { useViewI18n } from '../../lib/view-active-context';
-import { StatusBanner } from '../ui';
 
 const viewI18n = useViewI18n();
 let m = $derived(viewI18n.m);
@@ -23,6 +22,9 @@ let hasSameTrackUpdate = $derived(
 );
 let isUpToDate = $derived(
   isV2Online && !hasSameTrackUpdate && firmwareUpdate.state === 'up_to_date',
+);
+let isUnverifiedInBackground = $derived(
+  isV2Online && !hasSameTrackUpdate && firmwareUpdate.state === 'unverified_in_background',
 );
 
 let displayedFirmwareVersion = $derived(
@@ -76,6 +78,13 @@ let installedRevLabel = $derived.by(() => {
           >
             {m.firmware.bundledStatus.upToDateBadge}
           </span>
+        {:else if isUnverifiedInBackground}
+          <span
+            data-testid="firmware-current-unverified-badge"
+            class="rounded-full border border-accent-cyan/35 bg-accent-cyan/10 px-2 py-0.5 text-[10px] font-medium text-accent-cyan whitespace-nowrap"
+          >
+            {m.firmware.bundledStatus.unverifiedBadge}
+          </span>
         {/if}
       </div>
 
@@ -114,11 +123,12 @@ let installedRevLabel = $derived.by(() => {
       </span>
     {/if}
 
-    <StatusBanner variant="danger" compact class="w-full sm:w-auto">
-      {#snippet icon()}
-        <ShieldAlert class="h-3.5 w-3.5 text-accent-rose" />
-      {/snippet}
-      <span class="text-accent-rose">{m.firmware.bleOnlyWarningBanner}</span>
-    </StatusBanner>
+    <div
+      data-testid="firmware-ble-only-pill"
+      class="inline-flex w-full items-center gap-1.5 rounded-full border border-studio-border-soft bg-studio-surface px-2.5 py-1 text-[11px] text-studio-muted sm:w-auto"
+    >
+      <ShieldAlert class="h-3.5 w-3.5 shrink-0 text-accent-amber" aria-hidden="true" />
+      <span class="min-w-0 leading-snug">{m.firmware.bleOnlyWarningBanner}</span>
+    </div>
   </div>
 </div>

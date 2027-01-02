@@ -37,8 +37,8 @@ let {
 }: Props = $props();
 
 const TONE_CONTAINER: Record<OnboardingGuideTone, string> = {
-  cyan: 'border-accent-cyan/30 bg-accent-cyan/7',
-  amber: 'border-accent-amber/35 bg-accent-amber/8',
+  cyan: 'border-[var(--studio-card-border-soft)] bg-studio-panel/85',
+  amber: 'border-accent-amber/30 bg-accent-amber/7',
   neutral:
     'border-[var(--studio-card-border)] bg-studio-panel/90 shadow-[var(--studio-card-shadow)]',
 };
@@ -55,7 +55,7 @@ const TONE_ICON: Record<OnboardingGuideTone, string> = {
   data-testid={testId ?? `onboarding-guide-${guideId}`}
   data-onboarding-guide={guideId}
   class={`relative rounded-[var(--studio-radius-card)] border text-xs ${TONE_CONTAINER[tone]} ${
-    compact ? 'px-3 py-2.5' : 'px-4 py-3'
+    compact ? 'px-3 py-2' : 'px-3.5 py-2.5'
   }`}
 >
   <div class="flex items-start justify-between gap-2.5">

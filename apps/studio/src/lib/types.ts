@@ -245,7 +245,7 @@ const VALID_EQ_PRESETS = wordSet('Monitor Music Cinema Game HiddenFlat4 HiddenFl
 const VALID_FILTER_TYPES = wordSet('Off LowShelf Peaking HighShelf LowPass HighPass');
 const VALID_FIRMWARE_TRACKS = wordSet('Stock125 V2Lite V2Full V2Debug');
 const VALID_FIRMWARE_UPDATE_STATES = wordSet(
-  'up_to_date update_available stock_optional_upgrade unknown_disconnected',
+  'up_to_date update_available unverified_in_background stock_optional_upgrade unknown_disconnected',
 );
 const VALID_THEMES = wordSet('starlight-monitor sakura-sky vdsf-overdrive');
 const VALID_AMBIENT_EFFECTS = wordSet(

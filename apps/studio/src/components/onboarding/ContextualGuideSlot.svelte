@@ -17,9 +17,17 @@ interface Props {
   view: OnboardingViewId;
   firmwareStep?: number;
   hasFirmwareUpdateBanner?: boolean;
+  hasBluetoothAdvisory?: boolean;
+  hasViewBanner?: boolean;
 }
 
-let { view, firmwareStep = 1, hasFirmwareUpdateBanner }: Props = $props();
+let {
+  view,
+  firmwareStep = 1,
+  hasFirmwareUpdateBanner,
+  hasBluetoothAdvisory = false,
+  hasViewBanner = false,
+}: Props = $props();
 
 const viewI18n = useViewI18n();
 let guidesCopy = $derived(viewI18n.m.onboarding.guides);
@@ -53,6 +61,8 @@ let evalCtx = $derived<OnboardingEvalContext>({
   hasFirmwareUpdateAvailable: Boolean(
     deviceStore.snapshot.firmwareUpdate.updateAvailable && !deviceStore.isPreviewMode,
   ),
+  hasBluetoothAdvisory,
+  hasViewBanner,
   firmwareActiveStep: firmwareStep,
 });
 
@@ -158,12 +168,6 @@ function resolveGuidePresentation(id: OnboardingGuideId): GuidePresentation {
       return {
         title: g.lightSleepGrouping.title,
         body: g.lightSleepGrouping.body,
-        actions: [],
-      };
-    case 'firmware-calm-overview':
-      return {
-        title: g.firmwareCalmOverview.title,
-        body: g.firmwareCalmOverview.body,
         actions: [],
       };
     case 'automation-example-guide':
