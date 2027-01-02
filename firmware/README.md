@@ -64,7 +64,8 @@ done
 - **`firmware/tools/build_patch.py`**：调用 `clang --target=riscv32 -march=rv32imc -mabi=ilp32` + `ld.lld` + `llvm-objcopy` 编译声明式 Profile，执行 6 重静态安全门禁，支持 `--xres-silent-pack` 与 `--export-bundle <bundle.json>`（导出与 Rust `mm3a-fot::patcher` `PatchBundleSpec` 对齐的确定性纯 JSON 补丁包）。
 - **`firmware/tools/mm3a_unicorn_verify.py`**：Unicorn RV32IMC + Capstone 离线仿真门禁入口（模块包位于 `firmware/tools/unicorn_verify/`），覆盖原厂 **Check 1..8** 与补丁 **Case `U-01..U-07` + `U-09` + `U-10` + `U-12` + `U-RT`（1,674 块双槽往返 + XRES 静音包 + 18 段 PEQ + 切模式防爆音与 BLE 保活 + 跨轨道 NVRAM 降级实跑官方 `1.2.5` 真二进制、全极点 `|z| < 0.9999` 与 4,096 采样点时域冲激/噪声稳定校验 + 全三档 `0..100` 精细音量与 200 ms BLE ADV / 双连低延迟 `+40 ms` 保护校验）**。
 - **`firmware/tools/check_upstream_firmware.py`**：官方固件目录巡检与差分工具（由每日 `.github/workflows/upstream-firmware-watch.yml` 定时执行，仅拉取公开 JSON 元数据，严禁在 CI 下载 `.fot`；详见 [baselines/UPSTREAM_UPDATE_SOP.md](baselines/UPSTREAM_UPDATE_SOP.md)）。
-- **`firmware/tools/test_firmware_tools.py`**：纯离线 `unittest` 回归套件（零官方固件依赖）。
+- **`firmware/tools/mm3a_re.py`**：Agent-First **Ghidra 12.2** 预索引 SQLite + FTS5 逆向查询与亚秒级补丁对比 CLI（配套 `re_toolkit/` 与 `ghidra_scripts/mm3a_{setup_memory,export_index}.java`；缓存落 gitignored `.cache/re/`）。支持 `make re-status` / `make re-index` / `decompile` / `xrefs` / `callgraph` / `search` / `info` / `disasm` / `diff-patched` / `live-ghidra`，用于修改补丁或编写 Unicorn 桩前的毫秒级 C 伪代码与交叉引用取证。
+- **`firmware/tools/test_firmware_tools.py` & `firmware/tools/test_re_toolkit.py`**：纯离线 `unittest` 回归套件（零官方固件与 Ghidra/rizin 依赖，可在 CI 全量运行）。
 
 ```bash
 # 1. 纯离线校验全部 Profile、语法与单元测试

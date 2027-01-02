@@ -34,4 +34,4 @@ globs: ["**/*"]
 ## 3. 核心命令与三层规则导航
 
 - **命令**：`make sync`（同步多 Agent）｜`make check`（零漂移检）｜`make sync-dto` / `make check-dto`（DTO 零漂移）｜`make spec-validate`｜`uv sync --group sim`｜`make verify`（全量门禁含 DTO 校验）。
-- **分层按需加载**：领域硬红线由 Layer 2 路径规则自动按文件匹配加载（`.agents/rules/` 与 `.claude/rules/`：`rust-tauri-svelte`、`performance-and-decoupling`、`mm3a-hardware-safety`、`firmware-research-maintenance`、`openspec-workflow`、`ui-copy-standards`、`ui-theme-and-acg-design`）；深度实战手册按需调用 Layer 3 技能（`.agents/skills/` 与 `.claude/skills/`：`fullstack-perf-architecture`、`liquid-glass-motion`、`studio-agent-debug`、`project-context`）。
+- **分层按需加载**：领域硬红线由 Layer 2 路径规则自动按文件匹配加载（`.agents/rules/` 与 `.claude/rules/`：`rust-tauri-svelte`、`performance-and-decoupling`、`mm3a-hardware-safety`、`firmware-research-maintenance`、`openspec-workflow`、`ui-copy-standards`、`ui-theme-and-acg-design`）；深度实战手册按需调用 Layer 3 技能（`.agents/skills/` 与 `.claude/skills/`：`fullstack-perf-architecture`、`liquid-glass-motion`、`studio-agent-debug`、`firmware-re-ghidra`、`project-context`）。

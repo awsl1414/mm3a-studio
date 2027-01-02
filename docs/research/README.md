@@ -56,3 +56,18 @@
 3. 运行 `python3 firmware/tools/check_upstream_firmware.py --diff-fot <旧基线.fot> <新版.fot>` 自动比对分区变化与全部代码洞（`R0..R2/C1..C21/M1..M5`，共 29 洞 / 84 锚点）占用情况。
 4. 在 `docs/research/reports/` 追加新版差分分析报告（如 `13-firmware-1.2.6-diff.md`），并同步更新 [manifest.json](../../firmware/baselines/manifest.json)、[HARDWARE_PROTOCOL_SPEC.md](../HARDWARE_PROTOCOL_SPEC.md) 与 [firmware/patches/](../../firmware/patches/)。
 5. 通过 Unicorn RV32IMC 离线仿真门禁与 `make verify` 后，再按需创建 OpenSpec 变更同步桌面/移动端协议层。
+
+## 五、Agent-First Ghidra 12.2 逆向查询平台（`mm3a_re.py`）
+
+修改固件补丁、排查硬件异常或向 Unicorn 仿真器新增桩函数前，优先通过 `firmware/tools/mm3a_re.py`（技能 `firmware-re-ghidra`）获取确定性反编译与交叉引用证据（全部索引缓存保存在 gitignored `.cache/re/<sha12>/`）：
+
+```bash
+make re-status                                                         # 检查 Ghidra 12.2、反汇编后端、基线与索引新鲜度
+make re-index                                                          # 一次性运行 Ghidra 12.2 Headless 生成 .gpr + index.sqlite
+uv run --group sim python firmware/tools/mm3a_re.py decompile stock_audio_i2s_reset
+uv run --group sim python firmware/tools/mm3a_re.py xrefs 0x1001D6DA
+uv run --group sim python firmware/tools/mm3a_re.py callgraph stock_acm_i2s_reinit --depth 2
+uv run --group sim python firmware/tools/mm3a_re.py diff-patched v2-full --addr 0x1001D6FC --text
+```
+
+> **防假绿灯铁律**：在 Unicorn 仿真中对任何原厂被调函数加桩前，必须先执行 `mm3a_re.py decompile <callee>` 与 `callgraph --depth 2` 核对真实副作用（避免遗漏类似 `0x100270EC` 内置 `stock_dac_spr_set(0)` 的隐性硬件操作）。

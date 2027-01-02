@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # 子 worktree 零拷贝初始化脚本：
-# 1. 复用主仓 .venv 与 firmware/assets/official（符号链接，零重复占用）
+# 1. 复用主仓 .venv、firmware/assets/official 与 .cache/re（符号链接，零重复占用）
 # 2. 补齐缺失的 rulesync 生成目录（.agents/.claude/.codex/.cursor，且不带入冗余 CLAUDE.md）
 # 3. 除非指定 --links-only，执行 pnpm install --prefer-offline
 
@@ -105,6 +105,7 @@ if [ "$MAIN_ROOT" != "$CURRENT_ROOT" ]; then
 
   link_if_missing ".venv"
   link_if_missing "firmware/assets/official"
+  link_if_missing ".cache/re"
 
   for dir in .agents .claude .codex .cursor; do
     sync_agent_dir_if_missing "$dir"

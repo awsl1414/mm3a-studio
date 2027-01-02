@@ -8,6 +8,7 @@
 	studio-debug-scenarios studio-debug-inspect studio-debug-matrix studio-tauri-dev-debug \
 	lint format tauri-dev tauri-build tauri-build-dev-dmg ios-check ios-sim-check ios-sim-build ios-sim-install install-udev bump-version check-version \
 	firmware-check firmware-test firmware-unicorn firmware-baseline-check firmware-upstream-check fot-interop \
+	re-status re-index re-index-force \
 	verify verify-unicorn verify-rust verify-web verify-firmware pre-release-check clean clean-artifacts clean-mobile-gen
 
 PYTHON := $(if $(wildcard .venv/bin/python3),.venv/bin/python3,python3)
@@ -249,6 +250,15 @@ firmware-upstream-check: ## 联网查询水月雨官方目录，探测未收录�
 
 fot-interop: ## 运行 Python ↔ Rust 跨语言 .fot 与 v2_cfg_t 互验
 	$(PYTHON) scripts/verify_fot_interop.py
+
+re-status: ## 检查 Ghidra 12.2 / RV32IMC 反汇编后端 / 基线 .fot 与预索引新鲜度
+	$(PYTHON) firmware/tools/mm3a_re.py status $(ARGS)
+
+re-index: ## 运行 Ghidra 12.2 Headless 全量分析并生成本地 SQLite 逆向索引（已最新则跳过）
+	$(PYTHON) firmware/tools/mm3a_re.py index $(ARGS)
+
+re-index-force: ## 强制重建 Ghidra 12.2 工程与 SQLite 逆向预索引
+	$(PYTHON) firmware/tools/mm3a_re.py index --force $(ARGS)
 
 ##@ 一站式验证与清理
 

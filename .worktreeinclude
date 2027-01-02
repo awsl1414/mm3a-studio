@@ -20,5 +20,6 @@ AGENTS.md
 rulesync.local.jsonc
 .rulesync.local/
 
-# 注意：切勿在此复制 .venv/ 或 firmware/assets/official/（体积大且易漂移）；
-# 两者由 scripts/worktree-setup.sh 在子 worktree 中通过符号链接零耗时复用主仓资产。
+# 注意：切勿在此深拷贝 .venv/、firmware/assets/official/ 或 .cache/re/（体积大且易漂移）；
+# 三者均由 scripts/worktree-setup.sh 在子 worktree 中通过符号链接零耗时复用主仓资产
+# （且 firmware/tools/mm3a_re.py 亦内置 git worktree 自动回退读取主仓 .cache/re/）。

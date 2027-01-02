@@ -63,13 +63,16 @@ bin/
 .env.local
 .env.*.local
 
-# Firmware binaries & temporary build artifacts (never commit proprietary stock firmware!)
+# Firmware binaries, Ghidra RE caches & temporary build artifacts (never commit proprietary stock firmware!)
+.cache/
 firmware/assets/
 firmware/out/
 *.fot
 *.bin
 *.elf
 *.o
+*.gpr
+*.rep/
 __pycache__/
 .venv
 
