@@ -22,7 +22,7 @@ use mm3a_protocol::{
 };
 use serde::{Deserialize, Serialize};
 
-pub use super::types::{ConnectionPhase, StudioOtaGuard};
+pub use super::types::{ConnectionPhase, FirmwareUpdateStatusDto, StudioOtaGuard};
 pub use crate::dto::PlatformCapabilities;
 
 #[cfg(test)]
@@ -238,6 +238,8 @@ pub struct StudioSnapshotDto {
     pub device_name: String,
     pub firmware_version: String,
     pub firmware_track: FirmwareTrack,
+    #[serde(default)]
+    pub firmware_update: FirmwareUpdateStatusDto,
     pub capabilities: DeviceCapabilities,
     pub platform: PlatformCapabilities,
     pub input_source: InputSource,
@@ -351,6 +353,7 @@ impl StudioSnapshotDto {
             device_name: "MOONDROP MM3A".to_owned(),
             firmware_version: String::new(),
             firmware_track: FirmwareTrack::Stock125,
+            firmware_update: FirmwareUpdateStatusDto::disconnected(),
             capabilities: DeviceCapabilities::for_track(FirmwareTrack::Stock125),
             platform,
             input_source: InputSource::Usb,
@@ -520,6 +523,15 @@ impl StudioSnapshotDto {
         }
     }
 
+    /// 依据当前连接态、固件轨道与实测 `capabilities.firmware_build_rev` 刷新同轨道固件更新状态。
+    pub fn refresh_firmware_update(&mut self) {
+        self.firmware_update = FirmwareUpdateStatusDto::evaluate(
+            self.connected,
+            self.firmware_track,
+            self.capabilities.firmware_build_rev,
+        );
+    }
+
     /// 将来自 `Mm3aController` 或 `mm3a-daemon` 的真实硬件快照与 `v2.1` VU 遥测投影到 UI DTO。
     pub fn apply_hardware_snapshot(
         &mut self,
@@ -556,6 +568,7 @@ impl StudioSnapshotDto {
         caps.master_vol_max = effective_max;
         self.firmware_track = hw.track;
         self.capabilities = caps;
+        self.refresh_firmware_update();
         if hw.firmware_version.trim().is_empty() {
             firmware_version_for_track(hw.track).clone_into(&mut self.firmware_version);
         } else {
@@ -619,9 +632,12 @@ impl StudioSnapshotDto {
             FirmwareTrack::Stock125 => (DEFAULT_MASTER_VOLUME_LEGACY, MASTER_VOL_MAX),
             FirmwareTrack::V2Lite | FirmwareTrack::V2Full | FirmwareTrack::V2Debug => {
                 capabilities.master_vol_max = MASTER_VOL_MAX_FINE;
+                capabilities.firmware_build_rev = Some(mm3a_fot::bundled_v2_build_revision());
                 (DEFAULT_MASTER_VOLUME_FINE, MASTER_VOL_MAX_FINE)
             }
         };
+        let firmware_update =
+            FirmwareUpdateStatusDto::evaluate(true, track, capabilities.firmware_build_rev);
         let mut snap = Self {
             revision: 1,
             connected: true,
@@ -636,6 +652,7 @@ impl StudioSnapshotDto {
             device_name: "MOONDROP MM3A".to_owned(),
             firmware_version: firmware_version_for_track(track).to_owned(),
             firmware_track: track,
+            firmware_update,
             capabilities,
             platform,
             input_source: InputSource::Usb,

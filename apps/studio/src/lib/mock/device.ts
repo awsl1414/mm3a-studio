@@ -1,8 +1,10 @@
 import {
   AUDIO_DEFAULTS,
   BT_CODEC_CODES,
+  BUNDLED_V2_FIRMWARE_META,
   capabilitiesForTrack,
   computeSteppedVolume,
+  createFirmwareUpdateStatus,
   I2C_LIMITS,
   LR_BALANCE_LIMITS,
   PEQ_LIMITS,
@@ -431,12 +433,15 @@ export function createDeviceHandlers(ctx: MockContext): DeviceHandlers {
         const prevMax = resolveMasterVolumeMax(s.masterVolumeMax);
         const nextMax =
           track === 'Stock125' ? PEQ_LIMITS.MASTER_VOL_MAX : PEQ_LIMITS.MASTER_VOL_MAX_FINE;
+        const nextBuildRev = track === 'Stock125' ? null : BUNDLED_V2_FIRMWARE_META.BUILD_REV;
         s.firmwareTrack = track;
         s.firmwareVersion = VERSION_BY_TRACK[track];
         s.capabilities = {
           ...capabilitiesForTrack(track),
           master_vol_max: nextMax,
+          firmware_build_rev: nextBuildRev,
         };
+        s.firmwareUpdate = createFirmwareUpdateStatus(s.connected, track, nextBuildRev);
         if (prevMax !== nextMax) {
           s.masterVolumeMax = nextMax;
           s.masterVolume = Math.max(
@@ -471,6 +476,7 @@ export function createDeviceHandlers(ctx: MockContext): DeviceHandlers {
         s.connected = false;
         s.transportMode = 'powered_off';
         s.canControlOffTimer = false;
+        s.firmwareUpdate = createFirmwareUpdateStatus(false, s.firmwareTrack, null);
         if (s.vu) s.vu = { ...s.vu, bt_state: 0, bt_link_count: 0 };
       });
     },

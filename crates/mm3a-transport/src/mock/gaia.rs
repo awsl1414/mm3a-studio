@@ -3,10 +3,11 @@
 use mm3a_protocol::constants::{
     BLE_ATT_ERR_INSUFFICIENT_AUTH, BOOT_SOURCE_FOLLOW_LAST, COMPACT_CAP_FINE_VOL_100,
     COMPACT_CAP_PEQ_18BAND, COMPACT_LDAC_HIRES_BIT, GAIA_ERR_INVALID_PARAMETER,
-    GAIA_F30_STATUS_TAG, GAIA_OP_ERROR_BIT, GAIA_PDU_HEADER_LEN, HID_ACOUSTIC_SUBOP_LR_BALANCE,
-    HID_ACOUSTIC_SUBOP_MONO_DOWNMIX, LR_BALANCE_MAX_STEPS, PEQ_BAND_COUNT, PEQ_BAND_COUNT_MAX,
-    Q12_SCALE_F64, SIXTIETH_DB_SCALE_F64, SLEEP_TIMEOUT_MAX_SEC, SLEEP_TIMEOUT_MIN_SEC,
-    SYS52_RATE_96K, V2_SNAPSHOT_PAGE0_MAGIC,
+    GAIA_ERR_NOT_SUPPORTED, GAIA_F30_STATUS_TAG, GAIA_OP_ERROR_BIT, GAIA_PDU_HEADER_LEN,
+    HID_ACOUSTIC_SUBOP_LR_BALANCE, HID_ACOUSTIC_SUBOP_MONO_DOWNMIX, LR_BALANCE_MAX_STEPS,
+    PEQ_BAND_COUNT, PEQ_BAND_COUNT_MAX, Q12_SCALE_F64, SIXTIETH_DB_SCALE_F64,
+    SLEEP_TIMEOUT_MAX_SEC, SLEEP_TIMEOUT_MIN_SEC, SYS52_RATE_96K, V2_COMPAT_FLAG_DEBUG_AGENT,
+    V2_COMPAT_FLAG_FINE_VOL_100, V2_COMPAT_FLAG_PEQ_18BAND, V2_SNAPSHOT_PAGE0_MAGIC,
 };
 use mm3a_protocol::{
     EqPreset, FirmwareTrack, GaiaFeature, InputSource, PeqBand, V2_EXT_FLAG_BT_GAME_MODE,
@@ -245,6 +246,32 @@ fn handle_gaia_basic_features(st: &mut MockState, feature: u8, op: u8, pdu: &[u8
                 }
                 // 对齐实机固件 mm3a_switch_gaia.S (.Lf23_set)：返回 4 字节空载荷 ACK (00 1D 2F 02)。
                 push_gaia_rsp(st, GaiaFeature::AudioResource, op, &[]);
+            }
+        }
+        (f, gaia_ops::F23_GET_BUILD_INFO)
+            if f == GaiaFeature::AudioResource.request_byte()
+                && st.track != FirmwareTrack::Stock125 =>
+        {
+            if st.firmware_build_rev == 0 {
+                push_gaia_err(st, GaiaFeature::AudioResource, op, GAIA_ERR_NOT_SUPPORTED);
+            } else {
+                let mut compat_flags = 0_u8;
+                if st.supports_18band() {
+                    compat_flags |= V2_COMPAT_FLAG_PEQ_18BAND;
+                }
+                if st.supports_fine_vol_100() {
+                    compat_flags |= V2_COMPAT_FLAG_FINE_VOL_100;
+                }
+                if st.track == FirmwareTrack::V2Debug {
+                    compat_flags |= V2_COMPAT_FLAG_DEBUG_AGENT;
+                }
+                let rev_le = st.firmware_build_rev.to_le_bytes();
+                push_gaia_rsp(
+                    st,
+                    GaiaFeature::AudioResource,
+                    op,
+                    &[st.profile_id(), rev_le[0], rev_le[1], compat_flags],
+                );
             }
         }
         // F30 L/R Reverse

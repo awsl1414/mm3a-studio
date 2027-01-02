@@ -172,6 +172,7 @@ pub(super) fn apply_refreshed_metadata_only(
     snap.firmware_track = data.track;
     firmware_version_for_track(data.track).clone_into(&mut snap.firmware_version);
     snap.capabilities = data.caps.clone();
+    snap.refresh_firmware_update();
     let max_vol = effective_master_volume_max(data.caps.master_vol_max);
     snap.master_volume_max = max_vol;
     snap.master_volume = snap.master_volume.min(max_vol);
@@ -194,6 +195,8 @@ pub(super) fn apply_refreshed_snapshot(snap: &mut StudioSnapshotDto, data: &Refr
             snap.vu = None;
         }
         snap.apply_hardware_snapshot(hw, data.vu, data.transport_mode, data.has_hid);
+        snap.capabilities.firmware_build_rev = data.caps.firmware_build_rev;
+        snap.refresh_firmware_update();
         snap.discovery_hint = resolve_connected_discovery_hint(data.has_hid, data.transport_mode);
         if data.caps.max_peq_bands > 0
             && hw.max_peq_bands.is_none()
@@ -216,6 +219,7 @@ pub(super) fn apply_refreshed_snapshot(snap: &mut StudioSnapshotDto, data: &Refr
         snap.firmware_track = data.track;
         firmware_version_for_track(data.track).clone_into(&mut snap.firmware_version);
         snap.capabilities = data.caps.clone();
+        snap.refresh_firmware_update();
         let max_vol = effective_master_volume_max(data.caps.master_vol_max);
         snap.master_volume_max = max_vol;
         snap.master_volume = snap.master_volume.min(max_vol);

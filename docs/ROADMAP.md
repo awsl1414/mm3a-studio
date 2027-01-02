@@ -63,7 +63,7 @@ flowchart LR
 
 ## S4：统一自定义固件 `v2` 与安全 OTA 刷机闭环（macOS + 实体 MM3A 真机已签收）
 
-- 已在 `firmware/` 落地声明式补丁配置 `firmware/patches/profiles/{v2-lite,v2-full,v2-debug}.toml`、`firmware/tools/build_patch.py` 静态安全门禁、动态加载 `manifest.json` 全部洞位（`R0..R2/C1..C24/M1..M5`，共 32 洞 / 93 锚点，`93/127/132` 补丁）的 `check_upstream_firmware.py` 与支持 `--patched-fot`/`--require-firmware` 的 `mm3a_unicorn_verify.py`（Check 1..8，含对称 18 段 PEQ Check 7、跨轨降级声学稳定 Check 8 `U-10`、切模式防杂音/高采样率保真重载/跨模静音/BLE `F23` RAM 保活 `Case U-09`、全三档 `0..100` 精细主音量 `Case U-12` 与双槽往返 `U-RT` 端到端仿真门禁）。
+- 已在 `firmware/` 落地声明式补丁配置 `firmware/patches/profiles/{v2-lite,v2-full,v2-debug}.toml`、`firmware/tools/build_patch.py` 静态安全门禁、动态加载 `manifest.json` 全部洞位（`R0..R2/C1..C24/M1..M5`，共 32 洞 / 93 锚点，`94/127/132` 补丁）的 `check_upstream_firmware.py` 与支持 `--patched-fot`/`--require-firmware` 的 `mm3a_unicorn_verify.py`（Check 1..8，含对称 18 段 PEQ Check 7、跨轨降级声学稳定 Check 8 `U-10`、切模式防杂音/高采样率保真重载/跨模静音/BLE `F23` RAM 保活 `Case U-09`、全三档 `0..100` 精细主音量 `Case U-12` 与双槽往返 `U-RT` 端到端仿真门禁）。
 - **实体 MM3A 真机验证进展**（详细签收摘要见 [REAL_DEVICE_VERIFICATION_SOP.md](./REAL_DEVICE_VERIFICATION_SOP.md)；未测平台与实验室探针仍保持诚实待填）：
   1. **Phase 0（原厂零写入）**：macOS 纯蓝牙 `F0`/`F5`/`F14`/`F16`/`F30` 只读探测与快照、USB-C 基线及 `1.2.5` 回滚对比已通过；
   2. **Phase 1（`v2-lite` 最小闭环）**：已完成实体 MM3A 6 跳真机 OTA 实测（含 `W78B` `v2-lite`/`v2-full`/`v2-debug` 与免按键 `sw_reset_kick(4)` 6–10 s 自动重启回连 + 原厂 `1.2.5` 回滚闭环）；

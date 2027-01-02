@@ -5,11 +5,9 @@ import {
   ArrowRight,
   CheckCircle2,
   Clock,
-  Cpu,
   Loader2,
   Power,
   RotateCcw,
-  ShieldAlert,
   ShieldCheck,
   UploadCloud,
   XCircle,
@@ -25,7 +23,6 @@ import {
   formatOtaTargetDisplayLabel,
 } from '../lib/i18n/ota-formatter';
 import { buildOtaLinkKey, deviceStore, otaStore } from '../lib/stores';
-import { isLegacyV2VolumeDevice } from '../lib/stores/ota.svelte';
 import {
   createInitialOtaWizardState,
   deriveOtaWizard,
@@ -35,6 +32,7 @@ import {
 } from '../lib/stores/ota-wizard-machine';
 import type { CommandError } from '../lib/types';
 import { useViewI18n } from '../lib/view-active-context';
+import FirmwareCurrentStatusHeader from './firmware/FirmwareCurrentStatusHeader.svelte';
 import FirmwareOtaProgressCard from './firmware/FirmwareOtaProgressCard.svelte';
 import FirmwarePrepareStep from './firmware/FirmwarePrepareStep.svelte';
 import { PageContainer, SectionCard, StatusBanner } from './ui';
@@ -143,13 +141,6 @@ $effect(() => {
   });
 });
 
-let trackCopy = $derived(m.common.firmwareTracks[deviceStore.snapshot.firmwareTrack]);
-let isLegacyV2Device = $derived(isLegacyV2VolumeDevice(deviceStore.snapshot));
-let displayedFirmwareVersion = $derived(
-  deviceStore.snapshot.connected && deviceStore.snapshot.firmwareVersion
-    ? deviceStore.snapshot.firmwareVersion
-    : m.common.connection.disconnected,
-);
 let statusMessage = $derived(
   otaStore.statusNotice
     ? formatOtaStatusNotice(otaStore.statusNotice, m, (n) => viewI18n.formatNumber(n))
@@ -243,45 +234,9 @@ async function handleStartOta(): Promise<void> {
 </script>
 
 <PageContainer>
-  <!-- 顶部当前固件状态 + 精简无线升级提醒 + 3 步水平向导进度条 -->
+  <!-- 顶部当前固件状态 + 内置版本摘要 + 精简无线升级提醒 + 3 步水平向导进度条 -->
   <SectionCard class="space-y-3.5">
-    <div class="flex flex-wrap items-center justify-between gap-3">
-      <div class="flex items-center gap-3">
-        <div class="flex h-10 w-10 shrink-0 items-center justify-center rounded-[var(--studio-radius-control)] border border-accent-cyan/35 bg-accent-cyan/10 text-accent-cyan">
-          <Cpu class="h-4.5 w-4.5" />
-        </div>
-        <div>
-          <div class="flex items-center gap-2">
-            <span class="text-xs text-studio-muted">{m.firmware.currentVersionLabel}</span>
-            {#if deviceStore.isOnline}
-              <span class="font-mono text-[11px] text-studio-subtle">
-                {m.firmware.versionLine(displayedFirmwareVersion)}
-              </span>
-            {/if}
-          </div>
-          <div class="flex flex-wrap items-center gap-2">
-            <h2 class="text-sm font-bold text-studio-ink">
-              {deviceStore.isOnline ? trackCopy.label : m.common.firmwareBadge.offlineLabel}
-            </h2>
-            {#if isLegacyV2Device}
-              <span
-                data-testid="firmware-current-update-badge"
-                class="rounded-full border border-accent-amber/45 bg-accent-amber/15 px-2 py-0.5 text-[10px] font-semibold text-accent-amber whitespace-nowrap"
-              >
-                {m.firmware.upgradeHint.updateAvailableBadge}
-              </span>
-            {/if}
-          </div>
-        </div>
-      </div>
-
-      <StatusBanner variant="danger" compact class="w-full sm:w-auto">
-        {#snippet icon()}
-          <ShieldAlert class="h-3.5 w-3.5 text-accent-rose" />
-        {/snippet}
-        <span class="text-accent-rose">{m.firmware.bleOnlyWarningBanner}</span>
-      </StatusBanner>
-    </div>
+    <FirmwareCurrentStatusHeader />
 
     <div
       data-testid="firmware-wizard-stepper"

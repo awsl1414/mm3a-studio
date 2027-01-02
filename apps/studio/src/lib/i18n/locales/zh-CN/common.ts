@@ -235,6 +235,8 @@ export const common = {
     hardwareSummary: (deviceName: string, version: string, transportLabel: string) =>
       `${deviceName} · 固件 ${version} · ${transportLabel}`,
     openFirmwareTooltip: (summary: string) => `${summary} · 点击查看连接与固件详情`,
+    navUpdateDotAriaLabel: '发现同轨道新版固件可升级',
+    updateAvailableAction: (tag: string) => `发现同轨道新版固件 (${tag}) · 前往升级`,
   },
   inputs: {
     Bluetooth: {

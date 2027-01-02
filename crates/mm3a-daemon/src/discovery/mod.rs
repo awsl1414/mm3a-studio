@@ -110,7 +110,13 @@ impl DeviceDiscoverySource for NativeDiscoverySource {
                 BleDiscoveryAction::PassiveCachedOnly
             };
             let (hid_list, mut ble_list) = tokio::join!(
-                discover_and_open_native_hid(),
+                async {
+                    if has_unquarantined_hid {
+                        discover_and_open_native_hid().await
+                    } else {
+                        Vec::new()
+                    }
+                },
                 discover_and_open_native_ble_for_action(initial_ble_action, ble_timeout),
             );
             // 若 USB 候选预挂载探活失败并进入隔离（hid_list 为空），且此前仅执行被动 BLE 检索未命中，
@@ -186,13 +192,16 @@ fn combine_discovered_transports(
 #[cfg(feature = "native-hid")]
 async fn discover_and_open_native_hid() -> Vec<OpenedNativeHid> {
     let Ok(candidates) = tokio::task::spawn_blocking(|| {
-        let Ok(devices) = mm3a_transport::native_hid::discover_mm3a_hid_devices() else {
+        let Ok(devices) = mm3a_transport::discover_and_open_mm3a_hid_devices() else {
             return Vec::new();
         };
         let present_keys: Vec<String> = devices
             .iter()
             .map(|dev| {
-                canonical_hid_quarantine_key(&dev.info.path, dev.info.serial_number.as_deref())
+                canonical_hid_quarantine_key(
+                    &dev.discovered.info.path,
+                    dev.discovered.info.serial_number.as_deref(),
+                )
             })
             .collect();
         observe_global_hid_present_keys(&present_keys);
@@ -202,30 +211,35 @@ async fn discover_and_open_native_hid() -> Vec<OpenedNativeHid> {
             if is_global_hid_quarantined(&quarantine_key) {
                 continue;
             }
-            if dev.identity.verify_usb_device_fail_closed().is_err() {
+            if dev
+                .discovered
+                .identity
+                .verify_usb_device_fail_closed()
+                .is_err()
+            {
                 continue;
             }
-            let Ok(transport) =
-                mm3a_transport::native_hid::NativeHidTransport::open_discovered(&dev)
-            else {
-                let _ = record_global_hid_failure(&quarantine_key);
-                continue;
-            };
-            let unit_key = dev.identity.hid_usb_ancestor_path.as_deref().map_or_else(
-                || format!("hid-path:{}", dev.info.path),
-                |p| format!("usb-path:{p}"),
-            );
+            let unit_key = dev
+                .discovered
+                .identity
+                .hid_usb_ancestor_path
+                .as_deref()
+                .map_or_else(
+                    || format!("hid-path:{}", dev.discovered.info.path),
+                    |p| format!("usb-path:{p}"),
+                );
             let advertised_name = dev
+                .discovered
                 .identity
                 .advertised_name
                 .clone()
-                .or_else(|| dev.info.product_string.clone());
+                .or_else(|| dev.discovered.info.product_string.clone());
             opened.push((
                 quarantine_key,
                 OpenedNativeHid {
                     unit_key,
                     advertised_name,
-                    transport: Arc::new(transport),
+                    transport: Arc::new(dev.transport),
                 },
             ));
         }

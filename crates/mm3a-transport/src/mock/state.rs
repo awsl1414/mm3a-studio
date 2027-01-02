@@ -24,10 +24,12 @@ pub(super) const MOCK_BT_LATENCY_GAME_MS: u16 = 60;
 pub(super) const MOCK_BT_LATENCY_NORMAL_MS: u16 = 280;
 pub(super) const MOCK_BT_CODEC_LDAC_SEID: u8 = 5;
 pub(super) const MOCK_BT_CODEC_AAC_SEID: u8 = 2;
+pub(super) const DEFAULT_MOCK_V2_BUILD_REV: u16 = 2;
 
 #[derive(Debug)]
 pub(super) struct MockState {
     pub(super) track: FirmwareTrack,
+    pub(super) firmware_build_rev: u16,
     pub(super) device_model_name: String,
     pub(super) firmware_version: String,
     pub(super) source: InputSource,
@@ -110,12 +112,19 @@ impl MockState {
                 MASTER_VOL_MAX_FINE
             }
         };
+        let firmware_build_rev = match track {
+            FirmwareTrack::Stock125 => 0,
+            FirmwareTrack::V2Lite | FirmwareTrack::V2Full | FirmwareTrack::V2Debug => {
+                DEFAULT_MOCK_V2_BUILD_REV
+            }
+        };
         let peq_bands: [PeqBand; PEQ_BAND_COUNT_MAX] = std::array::from_fn(|i| {
             #[allow(clippy::cast_possible_truncation)]
             PeqBand::flat(i as u8, 100 * (i as u16 + 1))
         });
         Self {
             track,
+            firmware_build_rev,
             device_model_name: "MOONDROP MM3A".to_owned(),
             firmware_version: version.to_owned(),
             source: InputSource::Usb,

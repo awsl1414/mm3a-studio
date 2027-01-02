@@ -1,5 +1,6 @@
 <script lang="ts">
 import {
+  ArrowUpCircle,
   ChevronDown,
   Cpu,
   Loader2,
@@ -29,6 +30,13 @@ let shouldShowRetry = $derived(!isOnline || Boolean(deviceStore.hardwareError));
 let isStock = $derived(deviceStore.showStockFlashGuard);
 let isFirmwareSection = $derived(deviceStore.activeSection === 'firmware');
 let isOtaNavLocked = $derived(otaStore.isOtaActive || otaStore.isPostCommitHolding);
+let hasFirmwareUpdate = $derived(
+  isOnline &&
+    !deviceStore.isPreviewMode &&
+    !isOtaNavLocked &&
+    deviceStore.snapshot.firmwareUpdate.updateAvailable &&
+    Boolean(deviceStore.snapshot.firmwareUpdate.bundledReleaseTag),
+);
 let linuxUsbDenied = $derived(
   !isOnline && !isConnecting && deviceStore.linuxUsbPermission?.state === 'permission_denied',
 );
@@ -187,9 +195,16 @@ function handleAuthorizeLinuxUsb(): void {
 
       <span
         data-testid="topbar-firmware-label"
-        class="min-w-0 flex-1 truncate text-center leading-snug"
+        class="inline-flex min-w-0 flex-1 items-center justify-center gap-1.5 leading-snug"
       >
-        {pillLabel}
+        <span class="truncate">{pillLabel}</span>
+        {#if hasFirmwareUpdate}
+          <span
+            data-testid="topbar-firmware-update-dot"
+            aria-label={m.common.firmwareBadge.navUpdateDotAriaLabel}
+            class="h-1.5 w-1.5 shrink-0 rounded-full bg-accent-amber"
+          ></span>
+        {/if}
       </span>
 
       <span
@@ -298,6 +313,23 @@ function handleAuthorizeLinuxUsb(): void {
             />
           {/if}
         </div>
+
+        {#if hasFirmwareUpdate}
+          <button
+            type="button"
+            data-testid="connection-popover-firmware-update-action"
+            disabled={isOtaNavLocked}
+            onclick={handleOpenFirmware}
+            class="studio-focus-ring flex w-full cursor-pointer items-center gap-2 rounded-[var(--studio-radius-inner)] border border-accent-amber/40 bg-accent-amber/10 px-3 py-2 text-left text-[11px] font-medium text-accent-amber transition-colors hover:bg-accent-amber/18"
+          >
+            <ArrowUpCircle class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span class="min-w-0 flex-1 truncate">
+              {m.common.firmwareBadge.updateAvailableAction(
+                deviceStore.snapshot.firmwareUpdate.bundledReleaseTag,
+              )}
+            </span>
+          </button>
+        {/if}
 
         <div class="flex flex-wrap items-center gap-2">
           {#if linuxUsbDenied}

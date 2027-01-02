@@ -241,6 +241,8 @@ export const common = {
       `${deviceName} · Firmware ${version} · ${transportLabel}`,
     openFirmwareTooltip: (summary: string) =>
       `${summary} · Click for connection & firmware details`,
+    navUpdateDotAriaLabel: 'Newer same-track firmware update available',
+    updateAvailableAction: (tag: string) => `Same-track firmware update (${tag}) · Open Firmware`,
   },
   inputs: {
     Bluetooth: {

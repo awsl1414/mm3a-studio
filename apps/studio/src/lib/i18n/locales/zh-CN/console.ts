@@ -1,4 +1,10 @@
 export const consoleMessages = {
+  firmwareUpdateStrip: {
+    summary: (track: string, tag: string) =>
+      `检测到音箱正在运行旧版 ${track}，本机已内置 ${tag} 稳定性更新`,
+    actionButton: '查看更新',
+    dismissAriaLabel: '暂时收起固件更新提示',
+  },
   offlineGuide: {
     linuxDeniedTitle: '已检测到 MM3A，需要 USB 访问权限',
     linuxDeniedBody: '通过系统弹窗一键授权后自动连接，无需重启。',

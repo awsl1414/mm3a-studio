@@ -119,32 +119,33 @@ pub(crate) async fn probe_via_usb(
                         tokio::time::sleep(Duration::from_millis(timing.query_gap_ms)).await;
                     }
                     let vu_req = hid::encode_status_snapshot_read(HID_SNAPSHOT_PAGE_VU)?;
-                    let (verified_18band, probed_vol_max) = match hid_exchange_locked(
-                        hid,
-                        &vu_req,
-                        timing.hid_read_timeout_ms,
-                    )
-                    .await?
-                    {
-                        Some(vu_buf) => match hid::decode_vu_telemetry_response(&vu_buf) {
-                            Ok(vu) => {
-                                #[allow(clippy::cast_possible_truncation)]
-                                let max_expected = PEQ_BAND_COUNT_MAX as u8;
-                                let has_18band = vu.max_peq_bands == Some(max_expected)
-                                    && (vu.ext_cap_bits.unwrap_or(0) & HID_CAP_PEQ_18BAND) != 0;
-                                let max_vol = vu.reported_master_vol_max();
-                                initial_vu = Some(vu);
-                                (has_18band, max_vol)
-                            }
-                            Err(ProtocolError::HidResponseMismatch {
-                                expected_cmd,
-                                actual_cmd,
-                                ..
-                            }) if expected_cmd == actual_cmd => (false, None),
-                            Err(err) => return Err(CoreError::Protocol(err)),
-                        },
-                        None => (false, None),
-                    };
+                    let (verified_18band, probed_vol_max, probed_build_rev) =
+                        match hid_exchange_locked(hid, &vu_req, timing.hid_read_timeout_ms).await? {
+                            Some(vu_buf) => match hid::decode_vu_telemetry_response(&vu_buf) {
+                                Ok(vu) => {
+                                    #[allow(clippy::cast_possible_truncation)]
+                                    let max_expected = PEQ_BAND_COUNT_MAX as u8;
+                                    let has_18band = vu.max_peq_bands == Some(max_expected)
+                                        && (vu.ext_cap_bits.unwrap_or(0) & HID_CAP_PEQ_18BAND) != 0;
+                                    let max_vol = vu.reported_master_vol_max();
+                                    // 0 额外 RTT：直接从已读取的 HID 0x26 page=1 帧尾部解码构建修订号。
+                                    let build_rev = match hid::decode_hid26_p1_build_info(&vu_buf) {
+                                        Ok(Some(info)) => Some(info.build_revision),
+                                        Ok(None) | Err(_) => Some(0),
+                                    };
+                                    initial_vu = Some(vu);
+                                    (has_18band, max_vol, build_rev)
+                                }
+                                Err(ProtocolError::HidResponseMismatch {
+                                    expected_cmd,
+                                    actual_cmd,
+                                    ..
+                                }) if expected_cmd == actual_cmd => (false, None, Some(0)),
+                                Err(err) => return Err(CoreError::Protocol(err)),
+                            },
+                            None => (false, None, Some(0)),
+                        };
+                    capabilities.firmware_build_rev = probed_build_rev;
                     #[allow(clippy::cast_possible_truncation)]
                     {
                         capabilities.max_peq_bands = if verified_18band {
@@ -200,6 +201,7 @@ pub(crate) async fn probe_via_usb(
         match hid::decode_auto_sleep_response(&sleep_buf) {
             Ok(_) => {
                 let mut capabilities = DeviceCapabilities::for_track(FirmwareTrack::V2Full);
+                capabilities.firmware_build_rev = Some(0);
                 #[allow(clippy::cast_possible_truncation)]
                 {
                     capabilities.max_peq_bands = PEQ_BAND_COUNT as u8;
@@ -238,8 +240,10 @@ pub(crate) async fn probe_via_usb(
         any_hid_response = true;
         match hid::decode_lr_reverse_v2_response(&lr_buf) {
             Ok(_) => {
+                let mut capabilities = DeviceCapabilities::for_track(FirmwareTrack::V2Lite);
+                capabilities.firmware_build_rev = probe_usb_v2_lite_build_rev(hid, timing).await?;
                 return Ok(ProbeOutcome {
-                    capabilities: DeviceCapabilities::for_track(FirmwareTrack::V2Lite),
+                    capabilities,
                     model_name,
                     firmware_version: probed_fw,
                     initial_snapshot: None,
@@ -273,6 +277,36 @@ pub(crate) async fn probe_via_usb(
         initial_snapshot: None,
         initial_snapshot_from_ble_compact: false,
     })
+}
+
+async fn probe_usb_v2_lite_build_rev(
+    hid: &dyn HidTransport,
+    timing: ControllerTiming,
+) -> Result<Option<u16>, CoreError> {
+    if timing.query_gap_ms > 0 {
+        tokio::time::sleep(Duration::from_millis(timing.query_gap_ms)).await;
+    }
+    let p1_req = hid::encode_status_snapshot_read(HID_SNAPSHOT_PAGE_VU)?;
+    match hid_exchange_locked(hid, &p1_req, timing.hid_read_timeout_ms).await {
+        Ok(Some(p1_buf)) => match hid::decode_hid26_p1_build_info(&p1_buf) {
+            Ok(Some(info)) => Ok(Some(info.build_revision)),
+            Ok(None) | Err(_) => Ok(Some(0)),
+        },
+        Err(err @ CoreError::HidCommandCollision { .. }) => Err(err),
+        Err(err) if err.is_identity_rejected() => Err(err),
+        Ok(None) | Err(_) => Ok(Some(0)),
+    }
+}
+
+async fn probe_ble_v2_build_rev(ble: &dyn BleTransport, timeout_ms: u64) -> Option<u16> {
+    let req = gaia::f23_get_build_info();
+    match ble_gaia_exchange_locked(ble, &req, timeout_ms).await {
+        Ok(Some(rsp)) => match gaia::decode_f23_build_info_response(&rsp) {
+            Ok(info) => Some(info.build_revision),
+            Err(_) => Some(0),
+        },
+        Ok(None) | Err(_) => Some(0),
+    }
 }
 
 struct BleF0CoreProbe {
@@ -389,6 +423,39 @@ async fn try_probe_f31_compact_snapshot_with_retry(
     try_probe_f31_compact_snapshot(ble, timeout_ms, fw_version, model_name, probed_fw).await
 }
 
+async fn try_probe_ble_f31_auto_sleep(
+    ble: &dyn BleTransport,
+    mandatory_timeout_ms: u64,
+    model_name: Option<&str>,
+    probed_fw: Option<&str>,
+) -> Result<Option<ProbeOutcome>, CoreError> {
+    let sleep_req = gaia::f31_get_auto_sleep();
+    if let Some(sleep_rsp) = ble_gaia_exchange_locked(ble, &sleep_req, mandatory_timeout_ms).await?
+        && gaia::decode_f31_auto_sleep_response(&sleep_rsp).is_ok()
+    {
+        let mut capabilities = DeviceCapabilities::for_track(FirmwareTrack::V2Full);
+        #[allow(clippy::cast_possible_truncation)]
+        {
+            capabilities.max_peq_bands = PEQ_BAND_COUNT as u8;
+        }
+        let vol_req = gaia::f31_get_master_vol();
+        if let Some(vol_rsp) = ble_gaia_exchange_locked(ble, &vol_req, mandatory_timeout_ms).await?
+            && let Ok((_, _, max_vol)) = gaia::decode_f31_master_vol_response(&vol_rsp)
+        {
+            capabilities.master_vol_max = max_vol;
+        }
+        capabilities.firmware_build_rev = probe_ble_v2_build_rev(ble, mandatory_timeout_ms).await;
+        return Ok(Some(ProbeOutcome {
+            capabilities,
+            model_name: model_name.map(str::to_owned),
+            firmware_version: probed_fw.map(str::to_owned),
+            initial_snapshot: None,
+            initial_snapshot_from_ble_compact: false,
+        }));
+    }
+    Ok(None)
+}
+
 /// 纯 BLE 通道能力探测（面向 iOS 及蓝牙无线模式）：
 /// 依次校验 `F0 CORE`（型号必须为 `"MOONDROP MM3A"` 与版本）、探测 `F31`（`V2Full`/`V2Debug`）、
 /// `F23`（`V2Lite`）与 `F30`（`Stock125`）。
@@ -429,7 +496,11 @@ pub(crate) async fn probe_via_ble(
         )
         .await
         {
-            Ok(Some(outcome)) => Ok(outcome),
+            Ok(Some(mut outcome)) => {
+                outcome.capabilities.firmware_build_rev =
+                    probe_ble_v2_build_rev(ble, mandatory_timeout_ms).await;
+                Ok(outcome)
+            }
             Err(err)
                 if matches!(err, CoreError::Transport(TransportError::Disconnected))
                     || err.is_identity_rejected() =>
@@ -440,7 +511,7 @@ pub(crate) async fn probe_via_ble(
         };
     }
 
-    if let Some(outcome) = try_probe_f31_compact_snapshot_with_retry(
+    if let Some(mut outcome) = try_probe_f31_compact_snapshot_with_retry(
         ble,
         mandatory_timeout_ms,
         timing,
@@ -450,32 +521,21 @@ pub(crate) async fn probe_via_ble(
     )
     .await?
     {
+        outcome.capabilities.firmware_build_rev =
+            probe_ble_v2_build_rev(ble, mandatory_timeout_ms).await;
         return Ok(outcome);
     }
 
     // 3. 备选探测 F31 op 0x01 自动休眠（无 op 0x07 能力位时保守按 8 段）。
-    let sleep_req = gaia::f31_get_auto_sleep();
-    if let Some(sleep_rsp) = ble_gaia_exchange_locked(ble, &sleep_req, mandatory_timeout_ms).await?
-        && gaia::decode_f31_auto_sleep_response(&sleep_rsp).is_ok()
+    if let Some(outcome) = try_probe_ble_f31_auto_sleep(
+        ble,
+        mandatory_timeout_ms,
+        model_name.as_deref(),
+        probed_fw.as_deref(),
+    )
+    .await?
     {
-        let mut capabilities = DeviceCapabilities::for_track(FirmwareTrack::V2Full);
-        #[allow(clippy::cast_possible_truncation)]
-        {
-            capabilities.max_peq_bands = PEQ_BAND_COUNT as u8;
-        }
-        let vol_req = gaia::f31_get_master_vol();
-        if let Some(vol_rsp) = ble_gaia_exchange_locked(ble, &vol_req, mandatory_timeout_ms).await?
-            && let Ok((_, _, max_vol)) = gaia::decode_f31_master_vol_response(&vol_rsp)
-        {
-            capabilities.master_vol_max = max_vol;
-        }
-        return Ok(ProbeOutcome {
-            capabilities,
-            model_name,
-            firmware_version: probed_fw,
-            initial_snapshot: None,
-            initial_snapshot_from_ble_compact: false,
-        });
+        return Ok(outcome);
     }
 
     // 4. 探测 F23 输入源直切（v2-lite 决定性特征）；原厂 1.2.5 对未知 F23 静默不回包。
@@ -483,8 +543,11 @@ pub(crate) async fn probe_via_ble(
     if let Some(src_rsp) = ble_gaia_exchange_locked(ble, &src_req, mandatory_timeout_ms).await? {
         match gaia::decode_f23_input_source_response(&src_rsp) {
             Ok(_) | Err(ProtocolError::GaiaOperationInProgress { .. }) => {
+                let mut capabilities = DeviceCapabilities::for_track(FirmwareTrack::V2Lite);
+                capabilities.firmware_build_rev =
+                    probe_ble_v2_build_rev(ble, mandatory_timeout_ms).await;
                 return Ok(ProbeOutcome {
-                    capabilities: DeviceCapabilities::for_track(FirmwareTrack::V2Lite),
+                    capabilities,
                     model_name,
                     firmware_version: probed_fw,
                     initial_snapshot: None,

@@ -111,6 +111,13 @@ impl InMemoryMockTransport {
         self
     }
 
+    /// 模拟指定自定义固件单调构建修订号（`0` 表示尚未自报修订号的早期 `v2`，`>= 1` 表示 `v2-r{n}`）。
+    #[must_use]
+    pub fn with_firmware_build_rev(self, rev: u16) -> Self {
+        self.lock_state().firmware_build_rev = rev;
+        self
+    }
+
     pub fn inject_ota_block_error(&self, block_index: usize, status_code: u8) {
         self.lock_state()
             .ota_error_injections

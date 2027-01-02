@@ -157,7 +157,7 @@ fn build_offline_patch_fot_enforces_stock_125_baseline_and_uses_full_builtin_bun
     let lite_bundle = mm3a_fot::builtin_patch_bundle("v2-lite", false).unwrap();
     let full_bundle = mm3a_fot::builtin_patch_bundle("v2-full", false).unwrap();
     let debug_bundle = mm3a_fot::builtin_patch_bundle("v2-debug", false).unwrap();
-    assert_eq!(lite_bundle.patches.len(), 93);
+    assert_eq!(lite_bundle.patches.len(), 94);
     assert_eq!(full_bundle.patches.len(), 127);
     assert_eq!(debug_bundle.patches.len(), 132);
 
@@ -203,7 +203,7 @@ fn build_offline_patch_fot_enforces_stock_125_baseline_and_uses_full_builtin_bun
         assert_eq!(built.sha256, expected_sha);
         assert_eq!(
             built.sha256,
-            "6d674e8cddf16e31b7427ad39042be1770f78a9e9fa126fa37a7dea80e2d4095"
+            "c50c1aa396e6c78154323a84ff464a7a9ca6de7e515faa8eb4a0e58ec9b33e43"
         );
     }
 

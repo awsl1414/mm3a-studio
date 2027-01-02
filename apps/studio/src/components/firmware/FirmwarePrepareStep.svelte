@@ -23,6 +23,7 @@ import { deviceStore, otaStore } from '../../lib/stores';
 import {
   deriveOtaTargetUpgradeNotice,
   firmwareTrackToOtaTarget,
+  hasSameTrackFirmwareUpdate,
   isFirmwareVersionGreater,
   isLegacyV2VolumeDevice,
   OFFICIAL_BASELINE_VERSION,
@@ -33,6 +34,7 @@ import {
 import { useViewI18n } from '../../lib/view-active-context';
 import { LiquidCardSelector, LiquidGlassSegment, SectionCard, StatusBanner } from '../ui';
 import FirmwareOfflineBuilderPanel from './FirmwareOfflineBuilderPanel.svelte';
+import FirmwareUpdateHighlightsCard from './FirmwareUpdateHighlightsCard.svelte';
 
 type FirmwareSourceMode = 'auto' | 'import' | 'build';
 
@@ -108,6 +110,10 @@ let installedTargetProfile = $derived(
     : null,
 );
 let isLegacyV2Device = $derived(isLegacyV2VolumeDevice(deviceStore.snapshot));
+let hasInstalledUpdateAvailable = $derived(
+  isLegacyV2Device ||
+    (!deviceStore.isPreviewMode && hasSameTrackFirmwareUpdate(deviceStore.snapshot)),
+);
 let currentTrackDisplayLabel = $derived(
   m.common.firmwareTracks[deviceStore.snapshot.firmwareTrack].label,
 );
@@ -176,6 +182,17 @@ async function handleFotFileChange(event: Event): Promise<void> {
 function switchToImportMode(): void {
   sourceMode = 'import';
 }
+
+async function handleOneClickPrepareSameTrack(target: OtaTargetProfile): Promise<void> {
+  if (controlsDisabled) return;
+  if (target === 'stock-1.2.5') {
+    otaStore.selectRollbackStock125();
+  } else {
+    otaStore.selectTarget(target);
+  }
+  sourceMode = 'auto';
+  await otaStore.prepareOfficialFirmware();
+}
 </script>
 
 <SectionCard headingLevel="h2" title={m.firmware.step1.title} testId="firmware-step-1" class="space-y-4">
@@ -234,7 +251,7 @@ function switchToImportMode(): void {
           {profile.title}
         </span>
         <div class="flex shrink-0 items-center gap-1">
-          {#if isLegacyV2Device && installedTargetProfile === profile.id}
+          {#if hasInstalledUpdateAvailable && installedTargetProfile === profile.id}
             <span
               data-testid="firmware-track-update-badge"
               class="rounded-full border border-accent-amber/50 bg-accent-amber/15 px-1.5 py-0.5 text-[10px] font-semibold text-accent-amber whitespace-nowrap"
@@ -306,6 +323,12 @@ function switchToImportMode(): void {
       <p class="text-studio-ink">{m.firmware.upgradeHint.sameTrackStockBody}</p>
     </StatusBanner>
   {/if}
+
+  <FirmwareUpdateHighlightsCard
+    {controlsDisabled}
+    {isMobileFormFactor}
+    onOneClickPrepareSameTrack={(target) => void handleOneClickPrepareSameTrack(target)}
+  />
 
   {#if !isStockTarget}
     <StatusBanner
@@ -451,7 +474,13 @@ function switchToImportMode(): void {
         </div>
       {/if}
 
-      {#if !isStockTarget}
+      <FirmwareUpdateHighlightsCard
+    {controlsDisabled}
+    {isMobileFormFactor}
+    onOneClickPrepareSameTrack={(target) => void handleOneClickPrepareSameTrack(target)}
+  />
+
+  {#if !isStockTarget}
         <div class="rounded-[var(--studio-radius-control)] border border-[var(--studio-card-border)] bg-studio-panel/60">
           <button
             type="button"

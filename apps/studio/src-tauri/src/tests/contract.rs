@@ -452,6 +452,7 @@ fn v2_lite_and_v2_debug_capabilities_match_protocol_ssot() {
     assert_eq!(snap.firmware_track, FirmwareTrack::V2Debug);
     let mut expected_debug_caps = DeviceCapabilities::for_track(FirmwareTrack::V2Debug);
     expected_debug_caps.master_vol_max = mm3a_protocol::constants::MASTER_VOL_MAX_FINE;
+    expected_debug_caps.firmware_build_rev = Some(mm3a_fot::bundled_v2_build_revision());
     assert_eq!(snap.capabilities, expected_debug_caps);
     assert_eq!(snap.master_volume_max, 100);
     assert!(
@@ -525,4 +526,59 @@ fn popover_debounce_prevents_blur_then_tray_click_reopen_race() {
         ),
         PopoverAction::Show
     );
+}
+
+#[test]
+fn firmware_update_status_covers_all_four_states_and_disconnected_bundled_metadata() {
+    use crate::snapshot::{FirmwareUpdateState, FirmwareUpdateStatusDto};
+
+    let bundled_rev = mm3a_fot::bundled_v2_build_revision();
+    let bundled_tag = mm3a_fot::bundled_v2_release_tag();
+    let bundled_at = mm3a_fot::bundled_v2_released_at();
+    assert!(bundled_rev >= 2, "当前内嵌自定义固件构建号应 >= 2");
+    assert_eq!(bundled_tag, "v2-r2");
+    assert_ne!(bundled_at, "");
+
+    // 1. Disconnected snapshot 依然完整暴露本机内置固件修订信息，不误报 update_available。
+    let disconnected = StudioSnapshotDto::disconnected(PlatformCapabilities::for_os("macos"));
+    assert_eq!(
+        disconnected.firmware_update.state,
+        FirmwareUpdateState::UnknownDisconnected
+    );
+    assert!(!disconnected.firmware_update.update_available);
+    assert_eq!(disconnected.firmware_update.installed_build_rev, None);
+    assert_eq!(disconnected.firmware_update.bundled_build_rev, bundled_rev);
+    assert_eq!(
+        disconnected.firmware_update.bundled_release_tag,
+        bundled_tag
+    );
+    assert_eq!(disconnected.firmware_update.bundled_released_at, bundled_at);
+
+    // 2. Stock125 已连接：StockOptionalUpgrade，绝不置位 update_available 骚扰原厂用户。
+    let stock = FirmwareUpdateStatusDto::evaluate(true, FirmwareTrack::Stock125, None);
+    assert_eq!(stock.state, FirmwareUpdateState::StockOptionalUpgrade);
+    assert!(!stock.update_available);
+    assert_eq!(stock.installed_build_rev, None);
+
+    // 3. 旧版自定义 v2（Some(0) 早期无自报与 Some(1) r1）均触发 UpdateAvailable。
+    for track in [
+        FirmwareTrack::V2Lite,
+        FirmwareTrack::V2Full,
+        FirmwareTrack::V2Debug,
+    ] {
+        for old_rev in [Some(0), Some(1)] {
+            let status = FirmwareUpdateStatusDto::evaluate(true, track, old_rev);
+            assert_eq!(status.state, FirmwareUpdateState::UpdateAvailable);
+            assert!(status.update_available);
+            assert_eq!(status.installed_build_rev, old_rev);
+            assert_eq!(status.bundled_build_rev, bundled_rev);
+            assert_eq!(status.bundled_release_tag, bundled_tag);
+        }
+
+        // 4. 已升级至最新内置修订号（Some(2)）收敛为 UpToDate，关闭全部更新角标。
+        let latest = FirmwareUpdateStatusDto::evaluate(true, track, Some(bundled_rev));
+        assert_eq!(latest.state, FirmwareUpdateState::UpToDate);
+        assert!(!latest.update_available);
+        assert_eq!(latest.installed_build_rev, Some(bundled_rev));
+    }
 }

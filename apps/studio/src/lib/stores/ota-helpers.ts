@@ -596,6 +596,19 @@ export function isLegacyV2VolumeDevice(snapshot: {
   );
 }
 
+/** 判断设备是否已连接自定义 v2 轨道且存在同轨道新版固件可升级（原厂 1.2.5 与未连接恒返回 false）。 */
+export function hasSameTrackFirmwareUpdate(snapshot: {
+  connected: boolean;
+  firmwareTrack: FirmwareTrack;
+  firmwareUpdate?: { updateAvailable: boolean } | null;
+}): boolean {
+  return (
+    snapshot.connected &&
+    isV2FirmwareTrack(snapshot.firmwareTrack) &&
+    Boolean(snapshot.firmwareUpdate?.updateAvailable)
+  );
+}
+
 export function deriveOtaTargetUpgradeNotice(input: {
   connected: boolean;
   firmwareTrack: FirmwareTrack;

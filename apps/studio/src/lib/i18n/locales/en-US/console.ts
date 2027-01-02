@@ -1,6 +1,12 @@
 import type { Messages } from '../../types';
 
 export const consoleMessages = {
+  firmwareUpdateStrip: {
+    summary: (track: string, tag: string) =>
+      `Speaker is running an earlier ${track} build; ${tag} stability update is bundled`,
+    actionButton: 'View Update',
+    dismissAriaLabel: 'Dismiss firmware update notice',
+  },
   offlineGuide: {
     linuxDeniedTitle: 'MM3A Detected · USB Permission Required',
     linuxDeniedBody: 'Authorize USB access with one click to connect automatically.',

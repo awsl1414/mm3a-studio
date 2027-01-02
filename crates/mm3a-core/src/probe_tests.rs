@@ -430,3 +430,75 @@ async fn probe_via_ble_retries_f31_on_transient_timeout_without_downgrading_to_v
         "生产时序下所有 BLE 探针超时均必须 >= 1,000 ms，实际：{timeouts:?}"
     );
 }
+
+#[tokio::test]
+async fn probe_via_usb_and_ble_reports_v2_build_revision_and_handles_legacy_gracefully() {
+    use mm3a_transport::InMemoryMockTransport;
+
+    let timing = ControllerTiming::fast_for_tests();
+
+    // 1. 原厂 Stock125（USB & BLE）必须保持 firmware_build_rev == None，绝不伪造 v2 构建号。
+    let stock_usb = InMemoryMockTransport::new(FirmwareTrack::Stock125);
+    let stock_usb_out = probe_via_usb(&stock_usb, timing).await.unwrap();
+    assert_eq!(stock_usb_out.capabilities.track, FirmwareTrack::Stock125);
+    assert_eq!(stock_usb_out.capabilities.firmware_build_rev, None);
+
+    let stock_ble = InMemoryMockTransport::new(FirmwareTrack::Stock125);
+    let stock_ble_out = probe_via_ble(&stock_ble, timing).await.unwrap();
+    assert_eq!(stock_ble_out.capabilities.track, FirmwareTrack::Stock125);
+    assert_eq!(stock_ble_out.capabilities.firmware_build_rev, None);
+    assert!(
+        !stock_ble.gaia_tx_log().iter().any(|pdu| pdu.len() >= 4
+            && pdu[2] == GaiaFeature::AudioResource.request_byte()
+            && pdu[3] == gaia_ops::F23_GET_BUILD_INFO),
+        "Stock125 探测不应发送 F23 op 0x03"
+    );
+
+    // 2. 旧版 v2（USB p[14..16]==0 或 v2-lite 0x26 p1 超时；BLE F23 op 0x03 NOT_SUPPORTED）
+    //    必须平滑归一化为 Some(0) 且绝不失败。
+    for track in [
+        FirmwareTrack::V2Lite,
+        FirmwareTrack::V2Full,
+        FirmwareTrack::V2Debug,
+    ] {
+        let legacy_usb = InMemoryMockTransport::new(track).with_firmware_build_rev(0);
+        let usb_out = probe_via_usb(&legacy_usb, timing).await.unwrap();
+        assert_eq!(usb_out.capabilities.track, track);
+        assert_eq!(usb_out.capabilities.firmware_build_rev, Some(0));
+
+        let legacy_ble = InMemoryMockTransport::new(track).with_firmware_build_rev(0);
+        let ble_out = probe_via_ble(&legacy_ble, timing).await.unwrap();
+        assert_eq!(ble_out.capabilities.track, track);
+        assert_eq!(ble_out.capabilities.firmware_build_rev, Some(0));
+    }
+
+    // 3. 新版 v2-r2（USB HID 0x26 p1 与 BLE GAIA F23 op 0x03）全三档精确解析为 Some(2)，
+    //    且 V2Full/V2Debug USB 路径复用了已读的 0x26 p1 响应（0 额外 RTT）。
+    for track in [
+        FirmwareTrack::V2Lite,
+        FirmwareTrack::V2Full,
+        FirmwareTrack::V2Debug,
+    ] {
+        let r2_usb = InMemoryMockTransport::new(track).with_firmware_build_rev(2);
+        let usb_out = probe_via_usb(&r2_usb, timing).await.unwrap();
+        assert_eq!(usb_out.capabilities.track, track);
+        assert_eq!(usb_out.capabilities.firmware_build_rev, Some(2));
+        if matches!(track, FirmwareTrack::V2Full | FirmwareTrack::V2Debug) {
+            let p1_reads = r2_usb
+                .hid_tx_log()
+                .iter()
+                .filter(|frame| {
+                    frame[2] == mm3a_protocol::HidCommand::StatusSnapshot.as_u8()
+                        && frame[3] >= 1
+                        && frame[4] == HID_SNAPSHOT_PAGE_VU
+                })
+                .count();
+            assert_eq!(p1_reads, 1, "V2Full/V2Debug 不应重复读 HID 0x26 page=1");
+        }
+
+        let r2_ble = InMemoryMockTransport::new(track).with_firmware_build_rev(2);
+        let ble_out = probe_via_ble(&r2_ble, timing).await.unwrap();
+        assert_eq!(ble_out.capabilities.track, track);
+        assert_eq!(ble_out.capabilities.firmware_build_rev, Some(2));
+    }
+}

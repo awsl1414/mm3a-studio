@@ -244,6 +244,9 @@ const VALID_INPUT_SOURCES = wordSet('Bluetooth Usb Aux Optical Coax');
 const VALID_EQ_PRESETS = wordSet('Monitor Music Cinema Game HiddenFlat4 HiddenFlat5 CustomPeq');
 const VALID_FILTER_TYPES = wordSet('Off LowShelf Peaking HighShelf LowPass HighPass');
 const VALID_FIRMWARE_TRACKS = wordSet('Stock125 V2Lite V2Full V2Debug');
+const VALID_FIRMWARE_UPDATE_STATES = wordSet(
+  'up_to_date update_available stock_optional_upgrade unknown_disconnected',
+);
 const VALID_THEMES = wordSet('starlight-monitor sakura-sky vdsf-overdrive');
 const VALID_AMBIENT_EFFECTS = wordSet(
   'off snowfall sakura-petals starlight-aurora soundwave-fireflies festive-seasonal',
@@ -398,7 +401,22 @@ export function isDeviceCapabilities(value: unknown): value is G.DeviceCapabilit
     Number.isInteger(value.master_vol_max) &&
     value.master_vol_max >= 1 &&
     value.master_vol_max <= 100 &&
+    isOptionalNullable(value.firmware_build_rev, 'number') &&
     hasFieldTypes(value, DEVICE_CAPABILITY_BOOL_KEYS, 'boolean')
+  );
+}
+
+export function isFirmwareUpdateStatusDto(value: unknown): value is G.FirmwareUpdateStatusDto {
+  return (
+    isRecord(value) &&
+    typeof value.state === 'string' &&
+    VALID_FIRMWARE_UPDATE_STATES.has(value.state) &&
+    typeof value.updateAvailable === 'boolean' &&
+    isNullable(value.installedBuildRev, 'number') &&
+    typeof value.bundledBuildRev === 'number' &&
+    Number.isInteger(value.bundledBuildRev) &&
+    typeof value.bundledReleaseTag === 'string' &&
+    typeof value.bundledReleasedAt === 'string'
   );
 }
 
@@ -525,6 +543,7 @@ export function isStudioSnapshotDto(value: unknown): value is G.StudioSnapshotDt
     hasFieldTypes(value, SNAPSHOT_NUM_KEYS, 'number') &&
     typeof value.firmwareTrack === 'string' &&
     VALID_FIRMWARE_TRACKS.has(value.firmwareTrack) &&
+    isFirmwareUpdateStatusDto(value.firmwareUpdate) &&
     isDeviceCapabilities(value.capabilities) &&
     isPlatformCapabilities(value.platform) &&
     typeof value.inputSource === 'string' &&

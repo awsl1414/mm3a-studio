@@ -268,6 +268,7 @@ export function deviceFieldsEqual(a: StudioSnapshotDto, b: StudioSnapshotDto): b
       a.multipointEnabled === b.multipointEnabled &&
       a.promptToneMuted === b.promptToneMuted &&
       shallowRecordEqual(a.capabilities, b.capabilities) &&
+      shallowRecordEqual(a.firmwareUpdate, b.firmwareUpdate) &&
       platformEqual(a.platform, b.platform) &&
       peqBandsEqual(a.peqBands, b.peqBands) &&
       shallowRecordEqual(a.led, b.led) &&

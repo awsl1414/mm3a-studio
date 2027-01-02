@@ -89,6 +89,29 @@ export const firmware = {
     sameTrackStockBody:
       '音箱当前已是原厂 1.2.5 固件。通常无需重复刷写；仅在排查固件完整性时才需覆盖重刷。',
   },
+  bundledStatus: {
+    bundledBadge: (tag: string) => `本机内置固件：${tag}`,
+    upToDateBadge: '已是最新',
+    earlyBuildLabel: '早期版本',
+    buildRevShort: (rev: number) => `r${rev}`,
+    comparisonLine: (
+      currentTrack: string,
+      installedRevLabel: string,
+      latestTrack: string,
+      bundledTag: string,
+    ) =>
+      `当前音箱：${currentTrack}（${installedRevLabel}） → 最新内置：${latestTrack}（${bundledTag}）`,
+    upToDateLine: (currentTrack: string, bundledTag: string) =>
+      `当前音箱：${currentTrack}（${bundledTag}）`,
+    whatsNewTitle: (tag: string) => `本版内置固件更新要点（${tag}）`,
+    oneClickBuildButton: (track: string, tag: string) => `一键生成最新 ${track}（${tag}）`,
+    highlights: [
+      '高采样率音频切换与 18 段参数均衡保真修复',
+      '提示音静音状态与旋钮自动解除静音行为修正',
+      '蓝牙一拖二切换与休眠唤醒连接稳定性提升',
+      '临时音量调节与 0–100 精细档位响应优化',
+    ] as const,
+  },
   builder: {
     title: '离线构建',
     subtitle: '基于官方 1.2.5 本地基线离线构建目标固件',

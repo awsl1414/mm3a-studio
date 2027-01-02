@@ -6,6 +6,7 @@ export interface MobileBottomDockTab {
   readonly iconKey: 'radio' | 'sliders' | 'cpu' | 'settings';
   readonly label: string;
   readonly disabled?: boolean;
+  readonly showUpdateDot?: boolean;
 }
 </script>
 
@@ -236,31 +237,40 @@ $effect(() => {
                 : 'text-studio-muted'
           }`}
         >
-          {#if tabLookup.get(entry.id)?.iconKey === 'radio'}
-            <Radio
-              class="h-5 w-5 shrink-0"
-              strokeWidth={!locked && (active || preview) ? 2.15 : 1.85}
-              aria-hidden="true"
-            />
-          {:else if tabLookup.get(entry.id)?.iconKey === 'sliders'}
-            <Sliders
-              class="h-5 w-5 shrink-0"
-              strokeWidth={!locked && (active || preview) ? 2.15 : 1.85}
-              aria-hidden="true"
-            />
-          {:else if tabLookup.get(entry.id)?.iconKey === 'cpu'}
-            <Cpu
-              class="h-5 w-5 shrink-0"
-              strokeWidth={!locked && (active || preview) ? 2.15 : 1.85}
-              aria-hidden="true"
-            />
-          {:else}
-            <Settings
-              class="h-5 w-5 shrink-0"
-              strokeWidth={!locked && (active || preview) ? 2.15 : 1.85}
-              aria-hidden="true"
-            />
-          {/if}
+          <span class="relative inline-flex shrink-0">
+            {#if tabLookup.get(entry.id)?.iconKey === 'radio'}
+              <Radio
+                class="h-5 w-5 shrink-0"
+                strokeWidth={!locked && (active || preview) ? 2.15 : 1.85}
+                aria-hidden="true"
+              />
+            {:else if tabLookup.get(entry.id)?.iconKey === 'sliders'}
+              <Sliders
+                class="h-5 w-5 shrink-0"
+                strokeWidth={!locked && (active || preview) ? 2.15 : 1.85}
+                aria-hidden="true"
+              />
+            {:else if tabLookup.get(entry.id)?.iconKey === 'cpu'}
+              <Cpu
+                class="h-5 w-5 shrink-0"
+                strokeWidth={!locked && (active || preview) ? 2.15 : 1.85}
+                aria-hidden="true"
+              />
+            {:else}
+              <Settings
+                class="h-5 w-5 shrink-0"
+                strokeWidth={!locked && (active || preview) ? 2.15 : 1.85}
+                aria-hidden="true"
+              />
+            {/if}
+            {#if !locked && tabLookup.get(entry.id)?.showUpdateDot}
+              <span
+                data-testid="mobile-dock-firmware-update-dot"
+                aria-label={localeCommon.firmwareBadge.navUpdateDotAriaLabel}
+                class="absolute -top-0.5 -right-1 h-1.5 w-1.5 rounded-full bg-accent-amber"
+              ></span>
+            {/if}
+          </span>
           <span class="max-w-full truncate text-[10.5px] font-semibold leading-tight tracking-[0.01em]">
             {tabLookup.get(entry.id)?.label ?? entry.id}
           </span>

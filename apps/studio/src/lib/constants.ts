@@ -10,6 +10,7 @@ import type {
   EqPresetMeta,
   FilterType,
   FirmwareTrack,
+  FirmwareUpdateStatusDto,
   FrPointDto,
   InputSource,
   InputSourceMeta,
@@ -938,6 +939,7 @@ export function capabilitiesForTrack(track: FirmwareTrack): DeviceCapabilities {
       track,
       max_peq_bands: 8,
       master_vol_max: PEQ_LIMITS.MASTER_VOL_MAX,
+      firmware_build_rev: null,
       supports_uac_master_vol: false,
       supports_volatile_pre_gain: false,
       supports_explicit_flash_save: false,
@@ -965,6 +967,7 @@ export function capabilitiesForTrack(track: FirmwareTrack): DeviceCapabilities {
       track,
       max_peq_bands: 8,
       master_vol_max: PEQ_LIMITS.MASTER_VOL_MAX,
+      firmware_build_rev: null,
       supports_uac_master_vol: true,
       supports_volatile_pre_gain: true,
       supports_explicit_flash_save: true,
@@ -991,6 +994,7 @@ export function capabilitiesForTrack(track: FirmwareTrack): DeviceCapabilities {
     track,
     max_peq_bands: 18,
     master_vol_max: PEQ_LIMITS.MASTER_VOL_MAX,
+    firmware_build_rev: null,
     supports_uac_master_vol: true,
     supports_volatile_pre_gain: true,
     supports_explicit_flash_save: true,
@@ -1014,6 +1018,53 @@ export function capabilitiesForTrack(track: FirmwareTrack): DeviceCapabilities {
   };
 }
 
+/** 与 `firmware/baselines/manifest.json::v2FirmwareRelease` 对齐的本机内置自定义固件修订元数据。 */
+export const BUNDLED_V2_FIRMWARE_META = {
+  BUILD_REV: 2,
+  RELEASE_TAG: 'v2-r2',
+  RELEASED_AT: '2027-01-02',
+} as const;
+
+export function createFirmwareUpdateStatus(
+  connected: boolean,
+  track: FirmwareTrack,
+  installedBuildRev: number | null = null,
+): FirmwareUpdateStatusDto {
+  const bundledBuildRev = BUNDLED_V2_FIRMWARE_META.BUILD_REV;
+  const bundledReleaseTag = BUNDLED_V2_FIRMWARE_META.RELEASE_TAG;
+  const bundledReleasedAt = BUNDLED_V2_FIRMWARE_META.RELEASED_AT;
+
+  if (!connected) {
+    return {
+      state: 'unknown_disconnected',
+      updateAvailable: false,
+      installedBuildRev: null,
+      bundledBuildRev,
+      bundledReleaseTag,
+      bundledReleasedAt,
+    };
+  }
+  if (track === 'Stock125') {
+    return {
+      state: 'stock_optional_upgrade',
+      updateAvailable: false,
+      installedBuildRev: null,
+      bundledBuildRev,
+      bundledReleaseTag,
+      bundledReleasedAt,
+    };
+  }
+  const updateAvailable = (installedBuildRev ?? 0) < bundledBuildRev;
+  return {
+    state: updateAvailable ? 'update_available' : 'up_to_date',
+    updateAvailable,
+    installedBuildRev,
+    bundledBuildRev,
+    bundledReleaseTag,
+    bundledReleasedAt,
+  };
+}
+
 /** 与 `crates/mm3a-protocol/src/nvram.rs::V2_FLAG_USB_KEEPALIVE` 对齐：USB 模式下保活 BLE 链路标志位（bit5）。 */
 export const V2_FLAG_USB_KEEPALIVE = 0x20;
 
@@ -1029,6 +1080,7 @@ export function createDisconnectedSnapshot(): StudioSnapshotDto {
     deviceName: 'MOONDROP MM3A',
     firmwareVersion: '',
     firmwareTrack: 'Stock125',
+    firmwareUpdate: createFirmwareUpdateStatus(false, 'Stock125', null),
     capabilities: capabilitiesForTrack('Stock125'),
     platform: {
       os: inferInitialPlatformOs(),

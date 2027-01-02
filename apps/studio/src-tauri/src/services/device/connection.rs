@@ -191,7 +191,12 @@ impl StudioState {
             snap.can_control_off_timer = snap.platform.supports_usb_hid;
             snap.firmware_track = track;
             firmware_version_for_track(track).clone_into(&mut snap.firmware_version);
-            snap.capabilities = DeviceCapabilities::for_track(track);
+            let mut caps = DeviceCapabilities::for_track(track);
+            if track != FirmwareTrack::Stock125 {
+                caps.firmware_build_rev = Some(mm3a_fot::bundled_v2_build_revision());
+            }
+            snap.capabilities = caps;
+            snap.refresh_firmware_update();
             snap.refresh_stream();
             Ok(())
         })

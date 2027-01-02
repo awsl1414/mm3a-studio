@@ -6,9 +6,11 @@
 import {
   AUDIO_DEFAULTS,
   BT_CODEC_CODES,
+  BUNDLED_V2_FIRMWARE_META,
   capabilitiesForTrack,
   createDefaultAppUpdatePreferences,
   createDefaultNotificationPreferences,
+  createFirmwareUpdateStatus,
   createFlatPeqBands,
   DEFAULT_THEME_ID,
   FOT_CONSTANTS,
@@ -44,6 +46,7 @@ export function createMockSnapshot(track: FirmwareTrack = 'V2Full'): StudioSnaps
     track === 'Stock125'
       ? AUDIO_DEFAULTS.DEFAULT_MASTER_VOLUME
       : AUDIO_DEFAULTS.DEFAULT_MASTER_VOLUME_FINE;
+  const installedBuildRev = track === 'Stock125' ? null : BUNDLED_V2_FIRMWARE_META.BUILD_REV;
   return {
     revision: 1,
     connected: true,
@@ -54,9 +57,11 @@ export function createMockSnapshot(track: FirmwareTrack = 'V2Full'): StudioSnaps
     deviceName: 'MOONDROP MM3A',
     firmwareVersion: versionMap[track],
     firmwareTrack: track,
+    firmwareUpdate: createFirmwareUpdateStatus(true, track, installedBuildRev),
     capabilities: {
       ...capabilitiesForTrack(track),
       master_vol_max: masterVolumeMax,
+      firmware_build_rev: installedBuildRev,
     },
     platform: {
       os: 'linux',

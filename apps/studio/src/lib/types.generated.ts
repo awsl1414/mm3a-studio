@@ -468,6 +468,7 @@ export interface DebugRingEventDto {
 export type DetectedFotProfile = 'v2-lite' | 'v2-full' | 'v2-debug' | 'stock-1.2.5' | 'unknown';
 
 export interface DeviceCapabilities {
+  firmware_build_rev: number | null;
   has_stock_off_timer_readback_bug: boolean;
   has_stock_pre_gain_flash_wear_bug: boolean;
   master_vol_max: number;
@@ -538,6 +539,18 @@ export interface FetchAiModelsRequest {
 export type FilterType = 'Off' | 'LowShelf' | 'Peaking' | 'HighShelf' | 'LowPass' | 'HighPass';
 
 export type FirmwareTrack = 'Stock125' | 'V2Lite' | 'V2Full' | 'V2Debug';
+
+export type FirmwareUpdateState =
+  'up_to_date' | 'update_available' | 'stock_optional_upgrade' | 'unknown_disconnected';
+
+export interface FirmwareUpdateStatusDto {
+  bundledBuildRev: number;
+  bundledReleaseTag: string;
+  bundledReleasedAt: string;
+  installedBuildRev: number | null;
+  state: FirmwareUpdateState;
+  updateAvailable: boolean;
+}
 
 export type ForegroundMonitorMode = 'active_polling' | 'wayland_limited' | 'unsupported_mobile';
 
@@ -1129,6 +1142,7 @@ export interface StudioSnapshotDto {
   discoveryHint: string | null;
   eqPreset: EqPreset;
   firmwareTrack: FirmwareTrack;
+  firmwareUpdate: FirmwareUpdateStatusDto;
   firmwareVersion: string;
   inputSource: InputSource;
   ldacEnabled: boolean;

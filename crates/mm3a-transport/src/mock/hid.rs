@@ -325,7 +325,7 @@ fn handle_hid_status_snapshot(
     frame: &[u8; HID_REPORT_LEN],
     reply: &mut [u8; HID_REPORT_LEN],
 ) -> bool {
-    if !st.is_v2_full_like() || op != HID_OP_READ {
+    if op != HID_OP_READ || st.track == FirmwareTrack::Stock125 {
         return false;
     }
     if cmd == HidCommand::StatusSnapshot.as_u8() {
@@ -335,6 +335,23 @@ fn handle_hid_status_snapshot(
             HID_SNAPSHOT_PAGE_STATUS
         };
         if page > HID_SNAPSHOT_PAGE_VU {
+            return true;
+        }
+        if st.track == FirmwareTrack::V2Lite {
+            // v2-lite 仅在 v2-r2+ 实现 HID 0x26 page=1 构建修订自报；page=0 与旧版 v2-lite 无响应。
+            if page != HID_SNAPSHOT_PAGE_VU || st.firmware_build_rev == 0 {
+                return true;
+            }
+            reply[3] = HID_SNAPSHOT_PAYLOAD_LEN;
+            reply[4] = V2_SNAPSHOT_PAGE1_MAGIC;
+            reply[5] = HID_SNAPSHOT_PAGE_VU;
+            if st.supports_fine_vol_100() {
+                reply[16] = HID_CAP_FINE_VOL_100;
+                reply[17] = st.master_vol_max;
+            }
+            reply[18..20].copy_from_slice(&st.firmware_build_rev.to_le_bytes());
+            reply[20] = st.profile_id();
+            st.hid_rx_queue.push_back(*reply);
             return true;
         }
         reply[3] = HID_SNAPSHOT_PAYLOAD_LEN;
@@ -362,6 +379,10 @@ fn handle_hid_status_snapshot(
             }
             reply[16] = cap_lo;
             reply[17] = cap_hi;
+            if st.firmware_build_rev > 0 {
+                reply[18..20].copy_from_slice(&st.firmware_build_rev.to_le_bytes());
+                reply[20] = st.profile_id();
+            }
         } else {
             reply[4] = V2_SNAPSHOT_PAGE0_MAGIC;
             reply[5] = st.profile_id();
@@ -391,7 +412,7 @@ fn handle_hid_status_snapshot(
         st.hid_rx_queue.push_back(*reply);
         return true;
     }
-    if cmd == HidCommand::VuTelemetry.as_u8() {
+    if st.is_v2_full_like() && cmd == HidCommand::VuTelemetry.as_u8() {
         let vu = st.encode_vu_v21_payload();
         push_reply(st, reply, &vu);
         return true;

@@ -96,6 +96,29 @@ export const firmware = {
     sameTrackStockBody:
       'Your speaker is already on stock 1.2.5. Reflashing is normally unnecessary unless verifying firmware integrity.',
   },
+  bundledStatus: {
+    bundledBadge: (tag: string) => `Bundled: ${tag}`,
+    upToDateBadge: 'Up to Date',
+    earlyBuildLabel: 'Early build',
+    buildRevShort: (rev: number) => `r${rev}`,
+    comparisonLine: (
+      currentTrack: string,
+      installedRevLabel: string,
+      latestTrack: string,
+      bundledTag: string,
+    ) =>
+      `Speaker: ${currentTrack} (${installedRevLabel}) -> Bundled: ${latestTrack} (${bundledTag})`,
+    upToDateLine: (currentTrack: string, bundledTag: string) =>
+      `Speaker: ${currentTrack} (${bundledTag})`,
+    whatsNewTitle: (tag: string) => `Bundled Firmware Highlights (${tag})`,
+    oneClickBuildButton: (track: string, tag: string) => `Build Latest ${track} (${tag})`,
+    highlights: [
+      'High-sample-rate audio switching and 18-band parametric EQ fidelity fixes',
+      'Prompt tone mute state and rotary knob auto-unmute behavior fixes',
+      'Bluetooth multipoint switching and sleep-wake reconnection stability',
+      'Session-only temporary volume and fine 0-100 step response refinements',
+    ] as const,
+  },
   builder: {
     title: 'Offline Build',
     subtitle: 'Build a verified target image offline from official 1.2.5 baseline',

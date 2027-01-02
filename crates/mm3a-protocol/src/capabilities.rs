@@ -60,6 +60,9 @@ pub struct DeviceCapabilities {
     /// 设备当前固件实测支持的主音量档位上限（原厂 `1.2.5` 与旧版 `v2.0`/`v2.1` 为 `16`，经在线探测确认 `v2.2+` 精细主音量后升级为 `100`）。
     #[serde(default = "default_master_vol_max")]
     pub master_vol_max: u8,
+    /// 自定义固件 `v2` 在线自报的单调构建修订号（`None` = 原厂 `1.2.5` 或未探测，`Some(0)` = 未支持自报的早期 `v2`，`Some(n)` = `v2-r{n}`）。
+    #[serde(default)]
+    pub firmware_build_rev: Option<u16>,
     pub supports_uac_master_vol: bool,
     pub supports_volatile_pre_gain: bool,
     pub supports_explicit_flash_save: bool,
@@ -91,6 +94,7 @@ impl DeviceCapabilities {
                 track,
                 max_peq_bands: 8,
                 master_vol_max: MASTER_VOL_MAX_LEGACY,
+                firmware_build_rev: None,
                 supports_uac_master_vol: false,
                 supports_volatile_pre_gain: false,
                 supports_explicit_flash_save: false,
@@ -116,6 +120,7 @@ impl DeviceCapabilities {
                 track,
                 max_peq_bands: 8,
                 master_vol_max: MASTER_VOL_MAX_LEGACY,
+                firmware_build_rev: None,
                 supports_uac_master_vol: true,
                 supports_volatile_pre_gain: true,
                 supports_explicit_flash_save: true,
@@ -142,6 +147,7 @@ impl DeviceCapabilities {
                 max_peq_bands: 18,
                 // 默认保守为 16 档，避免对旧版 v2.0/v2.1 固件伪造 100 档能力；经 live probe 核验后升级为 100。
                 master_vol_max: MASTER_VOL_MAX_LEGACY,
+                firmware_build_rev: None,
                 supports_uac_master_vol: true,
                 supports_volatile_pre_gain: true,
                 supports_explicit_flash_save: true,

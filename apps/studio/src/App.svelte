@@ -265,15 +265,26 @@ $effect(() => {
               >
                 {#snippet item({ item: entry, active })}
                   <span
-                    class={shell.isOtaNavLocked
-                      ? 'text-studio-disabled'
-                      : active
-                        ? 'text-accent-cyan'
-                        : 'text-studio-muted'}
+                    class={`inline-flex items-center gap-1.5 ${
+                      shell.isOtaNavLocked
+                        ? 'text-studio-disabled'
+                        : active
+                          ? 'text-accent-cyan'
+                          : 'text-studio-muted'
+                    }`}
                   >
-                    {entry.id === 'light_sleep'
-                      ? m.common.nav.light_sleep.label
-                      : m.common.nav.firmware.label}
+                    <span>
+                      {entry.id === 'light_sleep'
+                        ? m.common.nav.light_sleep.label
+                        : m.common.nav.firmware.label}
+                    </span>
+                    {#if entry.id === 'firmware' && deviceStore.snapshot.firmwareUpdate.updateAvailable && !deviceStore.isPreviewMode && !shell.isOtaNavLocked}
+                      <span
+                        data-testid="mobile-device-hub-firmware-update-dot"
+                        aria-label={m.common.firmwareBadge.navUpdateDotAriaLabel}
+                        class="h-1.5 w-1.5 shrink-0 rounded-full bg-accent-amber"
+                      ></span>
+                    {/if}
                   </span>
                 {/snippet}
               </LiquidGlassSegment>
@@ -457,7 +468,13 @@ $effect(() => {
                   >
                     {m.common.nav[entry.id].label}
                   </span>
-                  {#if entry.id === 'settings' && updaterStore.hasVisibleUpdate && !themeStore.pureMonitorMode}
+                  {#if entry.id === 'firmware' && deviceStore.snapshot.firmwareUpdate.updateAvailable && !deviceStore.isPreviewMode && !shell.isOtaNavLocked}
+                    <span
+                      data-testid="firmware-nav-update-dot"
+                      aria-label={m.common.firmwareBadge.navUpdateDotAriaLabel}
+                      class="h-2 w-2 shrink-0 rounded-full bg-accent-amber"
+                    ></span>
+                  {:else if entry.id === 'settings' && updaterStore.hasVisibleUpdate && !themeStore.pureMonitorMode}
                     <span
                       data-testid="settings-nav-update-dot"
                       aria-label={m.settings.appUpdate.navUpdateDotAriaLabel}

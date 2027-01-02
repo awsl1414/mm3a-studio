@@ -32,6 +32,8 @@ pub use model::{
     normalize_display_peq_bands, preset_gains, signed_balance_to_attenuation_pair,
     volume_step_to_db,
 };
+#[cfg(any(test, feature = "dto-schema"))]
+pub use types::{FirmwareUpdateState, FirmwareUpdateStatusDto};
 
 const ENV_DISABLE_NATIVE_DISCOVERY: &str = "MM3A_DISABLE_NATIVE_DISCOVERY";
 

@@ -21,6 +21,7 @@ import { deviceStore, eqWorkbenchStore, quickPeqStore } from '../lib/stores';
 import type { QuickPeqProfile } from '../lib/stores/quick-peq.svelte';
 import { isQuickPeqProfileActive } from '../lib/stores/quick-peq.svelte';
 import { createActiveGate, useViewActive, useViewI18n } from '../lib/view-active-context';
+import ConsoleFirmwareUpdateStrip from './console/ConsoleFirmwareUpdateStrip.svelte';
 import ConsoleMobileOfflineBanner from './console/ConsoleMobileOfflineBanner.svelte';
 import ConsoleQuickPeqSection from './console/ConsoleQuickPeqSection.svelte';
 import PersistencePolicyControl from './PersistencePolicyControl.svelte';
@@ -227,6 +228,8 @@ let formattedVolumeDeltaNotice = $derived.by<string | null>(() => {
 </script>
 
 <PageContainer>
+  <ConsoleFirmwareUpdateStrip />
+
   {#if !__MM3A_MOBILE_BUILD__ && isNarrowViewport && resolvedPlatform.supportsDesktopMascot && LazyAcousticAssistantSlot}
     <div class="md:hidden">
       <LazyAcousticAssistantSlot bubblePlacement="bottom" />

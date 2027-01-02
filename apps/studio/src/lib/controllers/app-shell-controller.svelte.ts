@@ -174,6 +174,11 @@ export class AppShellController {
       id: tab.id,
       iconKey: tab.iconKey,
       label: i18nStore.m.common.mobileTabs[tab.id],
+      showUpdateDot:
+        tab.id === 'device_hub' &&
+        deviceStore.snapshot.firmwareUpdate.updateAvailable &&
+        !deviceStore.isPreviewMode &&
+        !this.isOtaNavLocked,
     })),
   );
 

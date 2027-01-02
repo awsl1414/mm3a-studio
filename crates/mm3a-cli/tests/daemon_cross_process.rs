@@ -905,6 +905,9 @@ fn build_synthetic_patch_inputs() -> (Vec<u8>, PatchBundleSpec) {
     let bundle = PatchBundleSpec {
         profile_id: "v2-lite".to_owned(),
         v2_profile_id: 1,
+        build_revision: 0,
+        release_tag: String::new(),
+        released_at: String::new(),
         baseline_sha256,
         required_caves: vec!["C3".to_owned()],
         patches: chunks,
